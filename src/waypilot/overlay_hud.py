@@ -169,28 +169,52 @@ class SkydiveOverlayApp(Gtk.Application):
         cr.move_to(px + 27, py + 19.5)
         cr.show_text(pill_text)
 
-        # 2. Optional Toast Banner (top-center)
+        # 2. Multi-line HUD Response / Status Card (top-center, word-wrapped up to 4 lines)
         toast = st.get("toast")
         if toast and now < float(toast.get("expires_at", 0.0)):
-            msg = str(toast.get("message", ""))
+            msg = str(toast.get("message", "")).replace("\n", " ").strip()
             lvl = toast.get("level", "info")
             cr.set_font_size(13.5)
-            te = cr.text_extents(msg)
-            tw = te.width + 32
-            th = 34
+            max_line_w = min(680.0, width - 80.0)
+            words = msg.split()
+            lines: list[str] = []
+            cur_line = ""
+            for w in words:
+                cand = f"{cur_line} {w}".strip()
+                if cr.text_extents(cand).width <= max_line_w or not cur_line:
+                    cur_line = cand
+                else:
+                    lines.append(cur_line)
+                    cur_line = w
+                    if len(lines) >= 3:
+                        break
+            if cur_line and len(lines) < 4:
+                lines.append(cur_line)
+            if not lines:
+                lines = [msg[:80]]
+
+            line_h = 20.0
+            content_w = max(cr.text_extents(ln).width for ln in lines)
+            tw = content_w + 34.0
+            th = len(lines) * line_h + 18.0
             tx = (width - tw) / 2.0
-            ty = 54
-            self._rounded_rect(cr, tx, ty, tw, th, 10)
+            ty = 54.0
+            self._rounded_rect(cr, tx, ty, tw, th, 12)
             if lvl == "danger":
                 cr.set_source_rgba(0.75, 0.10, 0.12, 0.92)
             elif lvl == "ok":
-                cr.set_source_rgba(0.08, 0.42, 0.24, 0.90)
+                cr.set_source_rgba(0.08, 0.36, 0.22, 0.90)
             else:
-                cr.set_source_rgba(0.10, 0.20, 0.38, 0.90)
-            cr.fill()
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.98)
-            cr.move_to(tx + 16, ty + 22)
-            cr.show_text(msg)
+                cr.set_source_rgba(0.08, 0.14, 0.24, 0.90)
+            cr.fill_preserve()
+            cr.set_source_rgba(0.35, 0.85, 1.0, 0.45)
+            cr.set_line_width(1.0)
+            cr.stroke()
+
+            cr.set_source_rgba(0.97, 0.99, 1.0, 0.98)
+            for idx, ln in enumerate(lines):
+                cr.move_to(tx + 17.0, ty + 23.0 + idx * line_h)
+                cr.show_text(ln)
 
         # 3. Animated Click Target Reticle
         ret = st.get("reticle")

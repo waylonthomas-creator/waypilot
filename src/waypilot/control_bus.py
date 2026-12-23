@@ -67,7 +67,7 @@ def publish_click_target(x: int, y: int, label: str = "", duration_s: float = 0.
 def publish_toast(message: str, level: str = "info", duration_s: float = 3.0) -> None:
     cur = read_overlay()
     cur["toast"] = {
-        "message": message[:120],
+        "message": message[:320],
         "level": level,
         "expires_at": time.time() + duration_s,
     }

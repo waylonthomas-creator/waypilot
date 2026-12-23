@@ -69,9 +69,20 @@ def cmd_status(_args: argparse.Namespace) -> int:
     _run_script("npu_mode.sh", "status")
     print()
     print("=== Wayland Services ===")
-    for unit in ("waypilot-pipewire.service", "waypilot-hotkeys.service", "waypilot-overlay.service", "lemond.service"):
+    for unit in (
+        "waypilot-agentd.service",
+        "waypilot-pipewire.service",
+        "waypilot-hotkeys.service",
+        "waypilot-overlay.service",
+        "lemond.service",
+    ):
         r = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True)
         print(f"  {unit:28s} {r.stdout.strip() or 'inactive'}")
+    from waypilot.agent_daemon import send_daemon_request
+
+    ping = send_daemon_request({"cmd": "ping"}, timeout_s=1.0)
+    if ping:
+        print(f"  agentd socket:               READY (turns_in_memory={ping.get('turns_in_memory')}, npu={ping.get('npu_connected')})")
     print()
     print("=== Runtime Probe ===")
     print(npu_status())
@@ -79,6 +90,21 @@ def cmd_status(_args: argparse.Namespace) -> int:
 
 
 def cmd_ask(args: argparse.Namespace) -> int:
+    from waypilot.agent_daemon import send_daemon_request
+
+    if not args.no_daemon and not args.model:
+        res = send_daemon_request(
+            {"cmd": "ask", "goal": args.goal, "execute": bool(args.execute), "max_turns": args.max_turns},
+            timeout_s=180.0,
+            wait_reply=True,
+        )
+        if res is not None:
+            if res.get("log"):
+                print(res["log"])
+            elif res.get("final"):
+                print(res["final"])
+            return 0 if res.get("ok") else 1
+
     from waypilot import qwen4_agent
 
     cfg = load_config()
@@ -98,6 +124,24 @@ def cmd_ask(args: argparse.Namespace) -> int:
         qwen4_agent.main()
     finally:
         sys.argv = old_argv
+    return 0
+
+
+def cmd_reset(_args: argparse.Namespace) -> int:
+    from waypilot.agent_daemon import send_daemon_request
+
+    res = send_daemon_request({"cmd": "reset"}, timeout_s=3.0)
+    if res and res.get("ok"):
+        print("Cleared Waypilot warm conversation memory.")
+        return 0
+    print("waypilot-agentd is not running.")
+    return 1
+
+
+def cmd_agentd(_args: argparse.Namespace) -> int:
+    from waypilot.agent_daemon import serve_forever
+
+    serve_forever()
     return 0
 
 
@@ -147,12 +191,19 @@ def main() -> None:
     p_mode.add_argument("model", nargs="?", default=None)
     p_mode.set_defaults(func=cmd_mode)
 
-    p_ask = sub.add_parser("ask", help="Send a command directly to Qwen4 + Waypilot tools")
-    p_ask.add_argument("goal", help="Instruction (e.g. 'Click the Chrome icon')")
+    p_ask = sub.add_parser("ask", help="Send a command to Waypilot (uses warm agentd daemon if running)")
+    p_ask.add_argument("goal", help="Instruction (e.g. 'Open Chrome')")
     p_ask.add_argument("--execute", action="store_true", help="Enable live /dev/uinput clicks/keys (default: dry-run)")
     p_ask.add_argument("--max-turns", type=int, default=None)
     p_ask.add_argument("--model", default=None)
+    p_ask.add_argument("--no-daemon", action="store_true", help="Bypass waypilot-agentd and run one-shot")
     p_ask.set_defaults(func=cmd_ask)
+
+    p_reset = sub.add_parser("reset", help="Clear warm multi-turn conversation memory in waypilot-agentd")
+    p_reset.set_defaults(func=cmd_reset)
+
+    p_agentd = sub.add_parser("agentd", help="Run the persistent warm agent daemon in the foreground")
+    p_agentd.set_defaults(func=cmd_agentd)
 
     p_mcp = sub.add_parser("mcp", help="Run the Waypilot MCP 2.x stdio server")
     p_mcp.set_defaults(func=cmd_mcp)

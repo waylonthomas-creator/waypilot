@@ -161,6 +161,74 @@ class InputController:
                 time.sleep(0.008)
         return rec
 
+    def scroll(self, clicks: int, x: int | None = None, y: int | None = None) -> InputActionRecord:
+        """Scroll mouse wheel (+clicks = scroll up, -clicks = scroll down)."""
+        self._guard()
+        rec = InputActionRecord(time.time(), "scroll", {"clicks": clicks, "x": x, "y": y}, self.dry_run)
+        if self.dry_run:
+            return rec
+        self._ensure_devices()
+        if x is not None and y is not None and self._abs_ui is not None:
+            self._abs_ui.write(e.EV_ABS, e.ABS_X, max(0, min(self.screen_width, int(x))))
+            self._abs_ui.write(e.EV_ABS, e.ABS_Y, max(0, min(self.screen_height, int(y))))
+            self._abs_ui.syn()
+            time.sleep(0.02)
+        assert self._rel_ui is not None
+        step = 1 if clicks > 0 else -1
+        for _ in range(abs(int(clicks))):
+            self._rel_ui.write(e.EV_REL, e.REL_WHEEL, step)
+            self._rel_ui.syn()
+            time.sleep(0.02)
+        return rec
+
+    def drag_abs(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 260, button: str = "left") -> InputActionRecord:
+        """Smooth absolute pointer drag from (x1, y1) to (x2, y2)."""
+        self._guard()
+        publish_click_target(int(x1), int(y1), label=f"drag -> ({x2},{y2})")
+        rec = InputActionRecord(
+            time.time(), "drag_abs",
+            {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration_ms": duration_ms, "button": button},
+            self.dry_run,
+        )
+        if self.dry_run:
+            return rec
+        self._ensure_devices()
+        assert self._abs_ui is not None
+        btn = {"left": e.BTN_LEFT, "right": e.BTN_RIGHT, "middle": e.BTN_MIDDLE}.get(button, e.BTN_LEFT)
+        self._abs_ui.write(e.EV_ABS, e.ABS_X, max(0, min(self.screen_width, int(x1))))
+        self._abs_ui.write(e.EV_ABS, e.ABS_Y, max(0, min(self.screen_height, int(y1))))
+        self._abs_ui.syn()
+        time.sleep(0.03)
+        self._abs_ui.write(e.EV_KEY, btn, 1)
+        self._abs_ui.syn()
+        steps = max(4, int(duration_ms // 15))
+        for i in range(1, steps + 1):
+            t = i / steps
+            cx = int(x1 + (x2 - x1) * t)
+            cy = int(y1 + (y2 - y1) * t)
+            self._abs_ui.write(e.EV_ABS, e.ABS_X, max(0, min(self.screen_width, cx)))
+            self._abs_ui.write(e.EV_ABS, e.ABS_Y, max(0, min(self.screen_height, cy)))
+            self._abs_ui.syn()
+            time.sleep(max(0.008, duration_ms / 1000.0 / steps))
+        self._abs_ui.write(e.EV_KEY, btn, 0)
+        self._abs_ui.syn()
+        return rec
+
+    def paste_text(self, text: str) -> InputActionRecord:
+        """Instant clipboard paste via KDE Klipper + Ctrl+V (handles URLs/symbols/long text)."""
+        from waypilot.desktop_ops import set_clipboard
+
+        self._guard()
+        rec = InputActionRecord(time.time(), "paste_text", {"chars": len(text)}, self.dry_run)
+        if self.dry_run:
+            return rec
+        res = set_clipboard(text)
+        if not res.get("ok"):
+            return self.type_text(text)
+        time.sleep(0.03)
+        self.hold_key("ctrl+v", hold_ms=40)
+        return rec
+
     def hold_key(self, key_name: str, hold_ms: int = 60) -> InputActionRecord:
         """Press and hold a single key or '+' combo (e.g. 'ctrl+s', 'w')."""
         self._guard()
