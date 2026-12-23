@@ -32,6 +32,7 @@ from pathlib import Path
 import evdev
 from evdev import ecodes as e
 
+from waypilot.agent_daemon import send_daemon_request
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import load_config
 from waypilot.control_bus import is_emergency_stopped, publish_npu_badge, publish_toast, set_emergency_stop
@@ -169,11 +170,14 @@ class SkydiveHotkeyDaemon:
 
     def _dispatch_qwen4(self, goal: str, source_label: str) -> None:
         if is_emergency_stopped():
-            publish_toast("Blocked: E-STOP active (Ctrl+Alt+R to resume)", level="danger", duration_s=3.5)
+            publish_toast("Blocked: E-STOP active (⌃⌥R to resume)", level="danger", duration_s=3.5)
             return
         execute = _want_live_execute()
         mode_lbl = "LIVE" if execute else "DRY-RUN"
         publish_toast(f"{source_label} ({mode_lbl}): {goal}", level="info", duration_s=5.0)
+        # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
+        if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute}, timeout_s=1.0, wait_reply=False) is not None:
+            return
         cmd = [str(WAYPILOT_BIN), "ask", goal]
         if execute:
             cmd.insert(2, "--execute")
@@ -305,6 +309,7 @@ class SkydiveHotkeyDaemon:
                                     if ev.code == e.KEY_ESC and self._debounced("estop"):
                                         print("[hotkeys] EMERGENCY STOP TRIGGERED!", flush=True)
                                         set_emergency_stop(True, reason="⌃⌥Esc")
+                                        send_daemon_request({"cmd": "cancel"}, timeout_s=0.3, wait_reply=False)
                                         notify("Waypilot EMERGENCY STOP", "All agent input blocked. Press ⌃⌥R (Ctrl+Win+R) to resume.", "critical")
                                     elif ev.code == e.KEY_R and self._debounced("resume"):
                                         print("[hotkeys] Operator RESUMED.", flush=True)

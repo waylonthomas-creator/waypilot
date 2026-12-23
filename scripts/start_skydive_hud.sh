@@ -13,6 +13,10 @@ LAYER_SO="/usr/lib/libgtk4-layer-shell.so"
 
 "${ROOT_DIR}/scripts/stop_skydive_hud.sh" >/dev/null 2>&1 || true
 
+echo "Starting waypilot-agentd.service (persistent warm Qwen4 + NPU daemon)..."
+systemd-run --user --unit=waypilot-agentd \
+  "${ROOT_DIR}/.venv/bin/waypilot" agentd >/dev/null
+
 echo "Starting waypilot-hotkeys.service..."
 systemd-run --user --unit=waypilot-hotkeys \
   "${ROOT_DIR}/.venv/bin/python" -m waypilot.hotkey_daemon >/dev/null
@@ -33,7 +37,7 @@ else
 fi
 
 sleep 1.5
-echo "=== Skydive HUD & Hotkeys Status ==="
-systemctl --user is-active waypilot-hotkeys.service waypilot-overlay.service || true
+echo "=== Waypilot Services Status ==="
+systemctl --user is-active waypilot-agentd.service waypilot-hotkeys.service waypilot-overlay.service || true
 echo "Hotkeys (Toshy macOS ⌃⌥ = physical Left Ctrl + Left Win):"
 echo "  ⌃⌥Space (Type) | Hold ⌃⌥V (Voice) | ⌃⌥Esc (E-STOP) | ⌃⌥R (Resume) | ⌃⌥B (Repro 45s) | ⌃⌥N (Toggle NPU)"

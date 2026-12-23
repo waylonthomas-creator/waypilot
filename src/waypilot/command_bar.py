@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -28,6 +29,20 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 VENV_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
+AGENTD_SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "waypilot-agentd.sock"
+
+
+def _send_agentd(payload: dict) -> bool:
+    if not AGENTD_SOCK.exists():
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1.0)
+            s.connect(str(AGENTD_SOCK))
+            s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        return True
+    except OSError:
+        return False
 
 
 def _toast(msg: str, level: str = "info", duration_s: float = 4.0) -> None:
@@ -151,6 +166,10 @@ class CommandBarApp(Gtk.Application):
             win.close()
             if not text:
                 return
+            if text.lower() in ("/reset", "reset memory", "/clear"):
+                if _send_agentd({"cmd": "reset"}):
+                    _toast("Waypilot conversation memory cleared", level="info", duration_s=2.5)
+                return
             execute = self.live_exec
             if text.startswith("?"):
                 execute = False
@@ -159,6 +178,8 @@ class CommandBarApp(Gtk.Application):
                 return
             mode_lbl = "LIVE" if execute else "DRY-RUN"
             _toast(f"Typed ({mode_lbl}): {text}", level="info", duration_s=5.0)
+            if _send_agentd({"cmd": "ask", "goal": text, "execute": execute}):
+                return
             cmd = [str(VENV_BIN), "ask", text]
             if execute:
                 cmd.insert(2, "--execute")
