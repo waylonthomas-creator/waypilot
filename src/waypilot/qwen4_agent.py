@@ -333,6 +333,84 @@ def _render_som_image(op: ThreeSpeedOperator, region: str) -> tuple[str, str]:
     return summary, b64
 
 
+def _render_zoom_image(op: ThreeSpeedOperator, center_x: int, center_y: int, size: int = 640) -> tuple[str, str]:
+    """2-stage precision zoom: crop a size x size region around (center_x, center_y),
+    run 4x-res XDNA 2 NPU OmniParser on it, and draw numbered boxes + X & Y pixel rulers.
+    """
+    from waypilot.xdna_vision_client import ScreenElement
+
+    img, cap_ms = op.capturer.capture(active_window=False)
+    op.input.screen_width, op.input.screen_height = img.size
+    op.last_image = img
+    w, h = img.size
+
+    size = max(240, min(1280, int(size)))
+    half = size // 2
+    x0 = max(0, min(w - size, int(center_x) - half))
+    y0 = max(0, min(h - size, int(center_y) - half))
+    x1 = min(w, x0 + size)
+    y1 = min(h, y0 + size)
+    tile = img.crop((x0, y0, x1, y1))
+
+    det = op.parser.detector
+    elements: list[ScreenElement] = []
+    npu_ms = -1.0
+    if det is not None and op.parser.npu_detector_connected:
+        is_omni = det.model_path is not None and "omniparser" in det.model_path.name.lower()
+        labels = ["ui_icon", "unused"] if is_omni else None
+        dets, ms = det.detect(tile, score_threshold=0.22 if is_omni else 0.30, labels=labels)
+        npu_ms = round(ms, 2)
+        dets.sort(key=lambda d: (d["bbox"][1] // 30, d["bbox"][0]))
+        for idx, d in enumerate(dets, start=1):
+            bx1, by1, bx2, by2 = d["bbox"]
+            ax1, ay1, ax2, ay2 = bx1 + x0, by1 + y0, bx2 + x0, by2 + y0
+            elements.append(ScreenElement(
+                id=idx, kind="object", label=d["label"],
+                cx=(ax1 + ax2) // 2, cy=(ay1 + ay2) // 2,
+                bbox=(ax1, ay1, ax2, ay2), score=d["score"],
+            ))
+    op.last_elements = elements
+
+    annot = tile.copy()
+    draw = ImageDraw.Draw(annot)
+    for el in elements:
+        lx1, ly1, lx2, ly2 = el.bbox[0] - x0, el.bbox[1] - y0, el.bbox[2] - x0, el.bbox[3] - y0
+        lcx, lcy = el.cx - x0, el.cy - y0
+        draw.rectangle([lx1, ly1, lx2, ly2], outline=(0, 240, 255), width=2)
+        draw.ellipse([lcx - 4, lcy - 4, lcx + 4, lcy + 4], fill=(255, 40, 40), outline=(255, 255, 255), width=1)
+        tag = str(el.id)
+        bw = 10 + 7 * len(tag)
+        by = max(0, ly1 - 20)
+        draw.rectangle([lx1, by, lx1 + bw, by + 18], fill=(0, 0, 0))
+        draw.text((lx1 + 3, by + 3), tag, fill=(255, 255, 0))
+
+    # Add top X ruler + left Y ruler in exact full-screen physical pixels
+    ruler_top = 24
+    ruler_left = 44
+    canvas = Image.new("RGB", (annot.width + ruler_left, annot.height + ruler_top), (12, 14, 20))
+    canvas.paste(annot, (ruler_left, ruler_top))
+    rdraw = ImageDraw.Draw(canvas)
+    for dx in range(0, annot.width, 80):
+        rdraw.line([(ruler_left + dx, 0), (ruler_left + dx, ruler_top)], fill=(0, 220, 255), width=1)
+        rdraw.text((ruler_left + dx + 3, 5), str(x0 + dx), fill=(255, 255, 255))
+    for dy in range(0, annot.height, 80):
+        rdraw.line([(0, ruler_top + dy), (ruler_left, ruler_top + dy)], fill=(0, 220, 255), width=1)
+        rdraw.text((3, ruler_top + dy + 3), str(y0 + dy), fill=(255, 255, 255))
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=90)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    lines = [el.to_compact_line() for el in elements]
+    summary = (
+        f"Zoomed {size}x{size} region crop=({x0},{y0},{x1},{y1}) on {w}x{h} screen "
+        f"(capture={cap_ms}ms, npu_zoom={npu_ms}ms).\n"
+        f"High-res XDNA 2 NPU boxes ({len(lines)} — IDs map directly to full-screen coords):\n"
+        + ("\n".join(lines) or "(none — read exact X/Y from the rulers and call click_xy)")
+    )
+    return summary, b64
+
+
 def dispatch_tool(
     op: ThreeSpeedOperator,
     flm: FlmVisionClient,

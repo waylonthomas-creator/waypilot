@@ -110,8 +110,8 @@ class InputController:
         time.sleep(0.05)
 
     def _guard(self) -> None:
-        if self.emergency_stopped or is_emergency_stopped():
-            raise RuntimeError("Emergency stop is active (press Ctrl+Alt+R or clear /dev/shm/waypilot-control.json to resume)")
+        if not self.dry_run and (self.emergency_stopped or is_emergency_stopped()):
+            raise RuntimeError("Emergency stop is active (press ⌃⌥R or clear /dev/shm/waypilot-control.json to resume)")
 
     def click_abs(self, x: int, y: int, button: str = "left", double: bool = False, label: str = "") -> InputActionRecord:
         self._guard()
@@ -215,18 +215,24 @@ class InputController:
         return rec
 
     def paste_text(self, text: str) -> InputActionRecord:
-        """Instant clipboard paste via KDE Klipper + Ctrl+V (handles URLs/symbols/long text)."""
-        from waypilot.desktop_ops import set_clipboard
+        """Instant terminal-aware clipboard paste via KDE Klipper (Ctrl+Shift+V in terminals, Ctrl+V in GUI)."""
+        from waypilot.desktop_ops import is_terminal_active, set_clipboard
 
         self._guard()
-        rec = InputActionRecord(time.time(), "paste_text", {"chars": len(text)}, self.dry_run)
+        in_term = is_terminal_active()
+        combo = "ctrl+shift+v" if in_term else "ctrl+v"
+        rec = InputActionRecord(
+            time.time(), "paste_text",
+            {"chars": len(text), "combo": combo, "terminal": in_term},
+            self.dry_run,
+        )
         if self.dry_run:
             return rec
         res = set_clipboard(text)
         if not res.get("ok"):
             return self.type_text(text)
         time.sleep(0.03)
-        self.hold_key("ctrl+v", hold_ms=40)
+        self.hold_key(combo, hold_ms=45)
         return rec
 
     def hold_key(self, key_name: str, hold_ms: int = 60) -> InputActionRecord:
