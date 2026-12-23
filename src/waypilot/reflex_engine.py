@@ -15,10 +15,11 @@ from typing import Any
 
 from PIL import Image
 
-from capture import ScreenCapturer, compute_frame_delta
-from input_ctrl import InputController
-from ring_buffer import DebugRingBuffer
-from xdna_vision_client import FastScreenParser, ScreenElement
+from waypilot.capture import ScreenCapturer, compute_frame_delta
+from waypilot.config import load_config
+from waypilot.input_ctrl import InputController
+from waypilot.ring_buffer import DebugRingBuffer
+from waypilot.xdna_vision_client import FastScreenParser, ScreenElement
 
 ATSPI_HELPER = Path(__file__).resolve().parent / "atspi_helper.py"
 
@@ -89,7 +90,7 @@ class ThreeSpeedOperator:
         self.input = InputController(dry_run=dry_run)
         self.ring = DebugRingBuffer()
         self.diff = ScreenDiffTracker()
-        self.repro_root = repro_root or (Path(__file__).resolve().parent.parent / "repro_bundles")
+        self.repro_root = repro_root or load_config().paths.repro_dir
 
         self.last_image: Image.Image | None = None
         self.last_elements: list[ScreenElement] = []

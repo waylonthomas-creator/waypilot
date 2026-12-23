@@ -32,17 +32,18 @@ from pathlib import Path
 import evdev
 from evdev import ecodes as e
 
-from capture import ScreenCapturer, compute_frame_delta
-from control_bus import is_emergency_stopped, publish_npu_badge, publish_toast, set_emergency_stop
-from ring_buffer import DebugRingBuffer
-from voice_asr import LocalVoiceASR, PushToTalkRecorder
+from waypilot.capture import ScreenCapturer, compute_frame_delta
+from waypilot.config import load_config
+from waypilot.control_bus import is_emergency_stopped, publish_npu_badge, publish_toast, set_emergency_stop
+from waypilot.ring_buffer import DebugRingBuffer
+from waypilot.voice_asr import LocalVoiceASR, PushToTalkRecorder
 
-ROOT = Path(__file__).resolve().parent.parent
-REPRO_ROOT = ROOT / "repro_bundles"
+_CFG = load_config()
+ROOT = _CFG.paths.project_root
+REPRO_ROOT = _CFG.paths.repro_dir
 NPU_MODE_SCRIPT = ROOT / "scripts" / "npu_mode.sh"
-COMMAND_BAR_PY = ROOT / "src" / "command_bar.py"
-AGENT_PY = ROOT / "src" / "qwen4_agent.py"
-VENV_PY = ROOT / ".venv" / "bin" / "python"
+COMMAND_BAR_PY = Path(__file__).resolve().parent / "command_bar.py"
+WAYPILOT_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
 LAYER_SO = "/usr/lib/libgtk4-layer-shell.so"
 
@@ -91,7 +92,7 @@ class SkydiveHotkeyDaemon:
         self._last_trigger: dict[str, float] = {}
         self._npu_toggle_lock = threading.Lock()
         self.recorder = PushToTalkRecorder()
-        self.asr = LocalVoiceASR(model_name="base.en", cpu_threads=8)
+        self.asr = LocalVoiceASR(model_name=_CFG.voice.whisper_model, cpu_threads=_CFG.voice.cpu_threads)
         self._ptt_active = False
 
     def _debounced(self, name: str, cooldown_s: float = 0.6) -> bool:
@@ -173,14 +174,13 @@ class SkydiveHotkeyDaemon:
         execute = _want_live_execute()
         mode_lbl = "LIVE" if execute else "DRY-RUN"
         publish_toast(f"{source_label} ({mode_lbl}): {goal}", level="info", duration_s=5.0)
-        cmd = [str(VENV_PY), str(AGENT_PY), goal]
+        cmd = [str(WAYPILOT_BIN), "ask", goal]
         if execute:
             cmd.insert(2, "--execute")
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
         log_file = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
         log_file.parent.mkdir(parents=True, exist_ok=True)
         with open(log_file, "wb") as lf:
-            subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+            subprocess.Popen(cmd, env=os.environ.copy(), stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
 
     def _start_ptt(self) -> None:
         if self._ptt_active:

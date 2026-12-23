@@ -18,12 +18,10 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from flm_vision_client import FlmVisionClient
-from reflex_engine import ThreeSpeedOperator
-from xdna_vision_client import probe_loom_endpoints
-
-ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_MODEL = ROOT / "models" / "omniparser-icon-320.onnx"
+from waypilot.config import load_config
+from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.xdna_vision_client import probe_loom_endpoints
 
 mcp = MCPServer("waypilot")
 _operator: ThreeSpeedOperator | None = None
@@ -33,18 +31,24 @@ _flm: FlmVisionClient | None = None
 def get_flm() -> FlmVisionClient:
     global _flm
     if _flm is None:
-        _flm = FlmVisionClient()
+        cfg = load_config()
+        _flm = FlmVisionClient(base_url=cfg.npu.option_a_url)
     return _flm
 
 
 def get_op() -> ThreeSpeedOperator:
     global _operator
     if _operator is None:
-        zmq_ep = os.environ.get("XDNA_ZMQ", "tcp://127.0.0.1:5555")
+        cfg = load_config()
         model_env = os.environ.get("XDNA_MODEL_ONNX")
-        model_path = Path(model_env) if model_env else (DEFAULT_MODEL if DEFAULT_MODEL.is_file() else None)
-        dry_run = os.environ.get("XDNA_DRY_RUN", "0") == "1"
-        _operator = ThreeSpeedOperator(zmq_endpoint=zmq_ep, model_path=model_path, dry_run=dry_run)
+        model_path = Path(model_env) if model_env else (cfg.option_b_onnx if cfg.option_b_onnx.is_file() else None)
+        dry_run = not cfg.control.live_execute
+        _operator = ThreeSpeedOperator(
+            zmq_endpoint=cfg.npu.option_b_zmq,
+            model_path=model_path,
+            dry_run=dry_run,
+            repro_root=cfg.paths.repro_dir,
+        )
     return _operator
 
 
@@ -63,7 +67,7 @@ def npu_status() -> str:
         "uinput_writable": op.input.uinput_available,
         "dry_run": op.input.dry_run,
         "last_timings": op.last_timings,
-        "configured_loom_model": os.environ.get("LOOM_MODEL", "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom"),
+        "configured_loom_model": load_config().llm.model,
         "loom_endpoints": probe_loom_endpoints(),
     }, indent=2)
 

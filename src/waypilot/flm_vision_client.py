@@ -109,7 +109,7 @@ def main() -> None:
     ap.add_argument("--url", default=None)
     args = ap.parse_args()
 
-    from xdna_vision_client import make_synthetic_ui_frame
+    from waypilot.xdna_vision_client import make_synthetic_ui_frame
 
     client = FlmVisionClient(base_url=args.url)
     models = client.list_models()

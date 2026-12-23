@@ -15,8 +15,7 @@ LAYER_SO="/usr/lib/libgtk4-layer-shell.so"
 
 echo "Starting waypilot-hotkeys.service..."
 systemd-run --user --unit=waypilot-hotkeys \
-  --setenv="PYTHONPATH=${ROOT_DIR}/src" \
-  "${ROOT_DIR}/.venv/bin/python" "${ROOT_DIR}/src/hotkey_daemon.py" >/dev/null
+  "${ROOT_DIR}/.venv/bin/python" -m waypilot.hotkey_daemon >/dev/null
 
 if [[ -f "${LAYER_SO}" ]]; then
   RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -28,7 +27,7 @@ if [[ -f "${LAYER_SO}" ]]; then
     --setenv="LD_PRELOAD=${LAYER_SO}" \
     --setenv="WAYLAND_DISPLAY=${WAYLAND_DISPLAY}" \
     --setenv="XDG_RUNTIME_DIR=${RUNTIME_DIR}" \
-    /usr/bin/python3 "${ROOT_DIR}/src/overlay_hud.py" >/dev/null
+    /usr/bin/python3 "${ROOT_DIR}/src/waypilot/overlay_hud.py" >/dev/null
 else
   echo "WARNING: ${LAYER_SO} not found; skipping overlay HUD."
 fi
