@@ -24,9 +24,9 @@ import httpx
 from waypilot.capture import compute_frame_delta
 from waypilot.config import load_config
 from waypilot.control_bus import is_emergency_stopped, publish_toast
-from waypilot.desktop_ops import focus_window, launch_app, open_url, show_desktop
+from waypilot.desktop_ops import focus_window, get_window_context_line, launch_app, list_windows, open_url, show_desktop
 from waypilot.flm_vision_client import FlmVisionClient
-from waypilot.qwen4_agent import _render_som_image, _to_bool
+from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
 from waypilot.reflex_engine import ThreeSpeedOperator
 
 SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "waypilot-agentd.sock"
@@ -37,16 +37,16 @@ AGENT_SYSTEM_PROMPT = """You are Waypilot, a fast, smooth local Linux KDE deskto
 Choose the fastest tool for each job:
 1. OS-NATIVE REFLEX FIRST (5-50 ms — prefer over clicking icons!):
    - Open an app -> `launch_app(query="chrome" | "files" | "terminal" | "settings" | ...)`
-   - Switch to an open app -> `focus_window(query="chrome" | "antigravity" | ...)`
+   - Switch to an open app -> check the auto-injected `[Desktop Context]` (or call `list_windows()`) and call `focus_window(query=...)`
    - Open a website -> `open_url(url="https://...")`
-   - Enter text / URLs / symbols -> `paste_text(text="...")` (instant via clipboard; use `type_text` only if paste fails)
+   - Enter text / URLs / symbols -> `paste_text(text="...")` (terminal-aware: automatically uses Ctrl+Shift+V in Konsole/terminals and Ctrl+V in GUI apps!)
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
    - Drag/drop -> `drag(x1, y1, x2, y2)`
    - Shortcuts -> `hold_key(key="enter" | "esc" | "ctrl+l" | "ctrl+t" | "super" | ...)`
 2. VISUAL CLICKING (PipeWire ~3 ms + XDNA 2 NPU OmniParser v2):
    - For taskbar icons, logos, web buttons, or anything visual -> call `see_screen(region="taskbar" | "top" | "left_sidebar" | "full")`.
-   - `see_screen` shows numbered cyan boxes `[id]`, red click dots, and a top pixel X ruler. Click the exact box with `click_element(element_id=id)` or exact coords with `click_xy(x, y)`.
-   - Only call `get_screen_state(include_ocr=true)` when you need dense OCR text extraction; otherwise prefer `see_screen` (much faster!).
+   - For **tiny links, checkboxes, or dense buttons in the middle of the screen** -> call `zoom_region(x, y, size=640)` to get a crisp 4x-resolution NPU crop with both X and Y pixel rulers, then call `click_element(id)` or `click_xy(x, y)`.
+   - Only call `get_screen_state(include_ocr=true)` when you need dense OCR text extraction; otherwise prefer `see_screen` / `zoom_region` (much faster!).
 3. VERIFY & ADAPT:
    - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected something to open, call `see_screen` once and retry accurately.
 4. Keep final responses concise (1-2 short sentences) and stop as soon as the goal is done."""
@@ -62,6 +62,14 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "properties": {"query": {"type": "string"}},
                 "required": ["query"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_windows",
+            "description": "List all currently open KDE desktop windows with title, app class, active, and minimized flags.",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
@@ -98,6 +106,22 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "properties": {
                     "region": {"type": "string", "enum": ["full", "taskbar", "top", "left_sidebar"], "default": "full"},
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "zoom_region",
+            "description": "2-stage precision zoom: crops a size x size square centered at (x, y), runs 4x-res XDNA 2 NPU OmniParser (~28 ms), and returns a razor-sharp image with numbered boxes [id] and full-screen X/Y rulers. Ideal for tiny buttons, links, or checkboxes anywhere on screen.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "size": {"type": "integer", "default": 640},
+                },
+                "required": ["x", "y"],
             },
         },
     },
@@ -342,8 +366,11 @@ class WarmAgentEngine:
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
         # Reconnect NPU sidecar automatically if it was started after daemon boot
-        if name in ("see_screen", "get_screen_state") and self.op.parser.detector is not None and not self.op.parser.npu_detector_connected:
+        if name in ("see_screen", "zoom_region", "get_screen_state") and self.op.parser.detector is not None and not self.op.parser.npu_detector_connected:
             self.op.parser.npu_detector_connected = self.op.parser.detector.connect()
+
+        if name == "list_windows":
+            return json.dumps(list_windows()), None
 
         if name == "launch_app":
             if self.op.input.dry_run:
@@ -363,6 +390,15 @@ class WarmAgentEngine:
         if name == "see_screen":
             region = str(args.get("region", "full"))
             summary, b64 = _render_som_image(self.op, region)
+            return summary, b64
+
+        if name == "zoom_region":
+            summary, b64 = _render_zoom_image(
+                self.op,
+                int(args["x"]),
+                int(args["y"]),
+                int(args.get("size", 640)),
+            )
             return summary, b64
 
         if name == "get_screen_state":
@@ -480,8 +516,12 @@ class WarmAgentEngine:
                 self.op.input.dry_run = not execute
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
-                self.messages.append({"role": "user", "content": goal})
+                ctx_line = get_window_context_line()
+                user_content = f"{ctx_line}\nUser request: {goal}" if ctx_line else goal
+                self.messages.append({"role": "user", "content": user_content})
                 log_lines.append(f"[Waypilot] goal={goal!r} execute={execute} history_msgs={len(self.messages)}")
+                if ctx_line:
+                    log_lines.append(f"  {ctx_line}")
 
                 final_txt = ""
                 turns_used = 0

@@ -19,6 +19,10 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from waypilot.config import load_config
+from waypilot.desktop_ops import focus_window as _focus_window
+from waypilot.desktop_ops import launch_app as _launch_app
+from waypilot.desktop_ops import list_windows as _list_windows
+from waypilot.desktop_ops import open_url as _open_url
 from waypilot.flm_vision_client import FlmVisionClient
 from waypilot.reflex_engine import ThreeSpeedOperator
 from waypilot.xdna_vision_client import probe_loom_endpoints
@@ -107,6 +111,44 @@ def hold_key(key: str, hold_ms: int = 80) -> str:
 def move_mouse_rel(dx: int, dy: int, steps: int = 4) -> str:
     """Relative mouse movement for 3D game camera look."""
     rec = get_op().input.move_rel(dx, dy, steps=steps)
+    return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
+
+
+@mcp.tool()
+def list_windows() -> str:
+    """List currently open KDE Plasma 6 desktop windows (title, app class, active, minimized)."""
+    return json.dumps(_list_windows(), indent=2)
+
+
+@mcp.tool()
+def launch_app(query: str) -> str:
+    """Launch a Linux desktop app directly by name (e.g. 'chrome', 'files', 'terminal', 'settings')."""
+    return json.dumps(_launch_app(query))
+
+
+@mcp.tool()
+def focus_window(query: str) -> str:
+    """Bring an open KDE window to the foreground matching title or app class."""
+    return json.dumps(_focus_window(query))
+
+
+@mcp.tool()
+def open_url(url: str) -> str:
+    """Open a web URL or file path immediately in the default handler."""
+    return json.dumps(_open_url(url))
+
+
+@mcp.tool()
+def scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
+    """Scroll mouse wheel (+clicks = up, -clicks = down), optionally at (x, y)."""
+    rec = get_op().input.scroll(clicks, x=x, y=y)
+    return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
+
+
+@mcp.tool()
+def paste_text(text: str) -> str:
+    """Terminal-aware instant clipboard paste (Ctrl+Shift+V in terminals, Ctrl+V in GUI apps)."""
+    rec = get_op().input.paste_text(text)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 

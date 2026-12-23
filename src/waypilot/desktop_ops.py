@@ -223,6 +223,107 @@ for (let i = 0; i < wins.length; i++) {{
     return {"ok": ok, "query": query, "detail": info}
 
 
+TERMINAL_CLASSES = {
+    "konsole", "org.kde.konsole", "kitty", "alacritty", "wezterm",
+    "org.wezfurlong.wezterm", "foot", "xterm", "uxterm", "ghostty",
+    "com.mitchellh.ghostty", "terminator", "gnome-terminal", "tilix", "rio",
+}
+
+
+def list_windows() -> list[dict[str, Any]]:
+    """Return open KDE Plasma 6 desktop windows [{caption, cls, active, minimized}]."""
+    if not shutil.which("qdbus6"):
+        return []
+    tag = f"WAYPILOT_WL_{os.getpid()}_{int(time.time()*1000)%100000}:"
+    js = f"""
+const wins = workspace.windowList ? workspace.windowList() : [];
+const out = [];
+for (let i = 0; i < wins.length; i++) {{
+    const w = wins[i];
+    if (!w || w.specialWindow || w.skipTaskbar) continue;
+    const cap = (w.caption || "").trim();
+    const cls = (w.resourceClass || "").trim();
+    if (!cap && cls === "plasmashell") continue;
+    out.push({{
+        caption: cap.slice(0, 90),
+        cls: cls,
+        active: (workspace.activeWindow === w),
+        minimized: !!w.minimized
+    }});
+}}
+console.info({json.dumps(tag)} + JSON.stringify(out));
+"""
+    ok, _ = _run_kwin_script(js)
+    if not ok:
+        return []
+    try:
+        proc = subprocess.run(
+            ["journalctl", "--user", "-u", "plasma-kwin_wayland.service", "--since", "5 seconds ago", "--no-pager"],
+            capture_output=True, text=True, timeout=2.0,
+        )
+        for line in reversed(proc.stdout.splitlines()):
+            idx = line.find(tag)
+            if idx != -1:
+                return json.loads(line[idx + len(tag):])
+    except Exception:
+        pass
+    return []
+
+
+def get_active_window() -> dict[str, str]:
+    """Return active window {caption, cls} via KWin window list (with Toshy DBus fast fallback)."""
+    wins = list_windows()
+    for w in wins:
+        if w.get("active"):
+            return {"caption": str(w.get("caption", "")), "cls": str(w.get("cls", ""))}
+    if shutil.which("qdbus6"):
+        try:
+            proc = subprocess.run(
+                ["qdbus6", "org.toshy.Plasma", "/org/toshy/Plasma", "org.toshy.Plasma.GetActiveWindow"],
+                capture_output=True, text=True, timeout=1.0,
+            )
+            if proc.returncode == 0:
+                info: dict[str, str] = {"caption": "", "cls": ""}
+                for line in proc.stdout.splitlines():
+                    if line.startswith("caption:"):
+                        info["caption"] = line.split(":", 1)[1].strip()
+                    elif line.startswith("resource_class:"):
+                        info["cls"] = line.split(":", 1)[1].strip()
+                return info
+        except Exception:
+            pass
+    return {"caption": "", "cls": ""}
+
+
+def is_terminal_active() -> bool:
+    """True when the focused window is a Linux terminal (so paste uses Ctrl+Shift+V)."""
+    active = get_active_window()
+    cls = active.get("cls", "").lower()
+    if cls in TERMINAL_CLASSES:
+        return True
+    return any(t in cls for t in ("konsole", "terminal", "kitty", "alacritty", "wezterm", "ghostty"))
+
+
+def get_window_context_line() -> str:
+    """Compact one-line context summary for auto-injection into every agent turn."""
+    wins = list_windows()
+    if not wins:
+        act = get_active_window()
+        if act.get("cls") or act.get("caption"):
+            return f'[Desktop Context] Active: {act["cls"]} ("{act["caption"]}")'
+        return ""
+    active_str = "none"
+    items: list[str] = []
+    for w in wins[:12]:
+        desc = f'{w["cls"]} ("{w["caption"]}")' if w["caption"] else w["cls"]
+        if w.get("minimized"):
+            desc += " [minimized]"
+        if w.get("active"):
+            active_str = desc
+        items.append(desc)
+    return f"[Desktop Context] Active: {active_str} | Open windows ({len(wins)}): [{', '.join(items)}]"
+
+
 def show_desktop(showing: bool = True) -> dict[str, Any]:
     if not shutil.which("qdbus6"):
         return {"ok": False, "error": "qdbus6 not found"}
