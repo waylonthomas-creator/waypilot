@@ -1,0 +1,31 @@
+# Python / virtualenvs
+.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Local XRT / amdxdna source & compiled binaries
+build/
+opt/
+
+# Compiled XDNA 2 NPU cache (.rai) & container runtime data
+data/
+
+# Large model weights (regenerated via scripts/export_models.py)
+models/*.onnx
+models/*.pt
+models/*.pth
+models/*.safetensors
+models/*.gguf
+models/*.rai
+
+# Privacy-sensitive captures, repro bundles & logs
+repro_bundles/
+*.log
+*.wav
+*.png
+*.jpg
+*.jpeg
+.env

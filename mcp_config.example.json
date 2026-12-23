@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "waypilot": {
+      "command": "/home/way/Projects/Linux General/waypilot/.venv/bin/python",
+      "args": [
+        "/home/way/Projects/Linux General/waypilot/src/desktop_game_mcp.py"
+      ],
+      "env": {
+        "PYTHONPATH": "/home/way/Projects/Linux General/waypilot/src",
+        "LOOM_API": "http://127.0.0.1:13305/api/v1/chat/completions",
+        "LOOM_MODEL": "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom",
+        "XDNA_DRY_RUN": "0"
+      }
+    }
+  }
+}

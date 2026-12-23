@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Starts the full XDNA 2 NPU + PipeWire + Skydive HUD & Hotkeys stack.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MODEL="${1:-omniparser-icon-320}"
+
+notify() {
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -t 4000 "$1" "$2" || true
+  fi
+}
+
+notify "Waypilot" "Starting NPU (${MODEL}), PipeWire, HUD & Hotkeys..."
+
+"${ROOT_DIR}/scripts/npu_mode.sh" option-b "${MODEL}"
+"${ROOT_DIR}/scripts/start_pipewire_capture.sh"
+"${ROOT_DIR}/scripts/start_skydive_hud.sh"
+
+notify "Waypilot Ready" "Option B (${MODEL}), PipeWire, HUD & Hotkeys are LIVE."
