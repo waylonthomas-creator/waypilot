@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "waypilot"
+version = "0.2.0"
+description = "Fast local Wayland desktop & game co-pilot powered by AMD XDNA 2 NPU vision + local LLM (Loom / Lemonade)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "evdev>=1.7",
+    "faster-whisper>=1.1",
+    "httpx>=0.27",
+    "mcp>=2.0",
+    "numpy>=1.26",
+    "onnxruntime>=1.19",
+    "pillow>=10.0",
+    "pyzmq>=26.0",
+    "rapidocr-onnxruntime>=1.4",
+]
+
+[project.optional-dependencies]
+export = [
+    "huggingface-hub>=0.25",
+    "onnx>=1.17",
+    "onnxslim>=0.1",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "ultralytics>=8.3",
+]
+
+[project.scripts]
+waypilot = "waypilot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

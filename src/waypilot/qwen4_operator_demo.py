@@ -14,7 +14,8 @@ from pathlib import Path
 
 import httpx
 
-from reflex_engine import ThreeSpeedOperator
+from waypilot.config import load_config
+from waypilot.reflex_engine import ThreeSpeedOperator
 
 SYSTEM_PROMPT = """You are a fast local desktop & game control operator.
 Given numbered screen elements `[id] kind "label" center=(x,y) ...` and a user goal,
@@ -27,12 +28,13 @@ reply ONLY with a single compact JSON object (no markdown, no explanation):
 
 
 def main() -> None:
+    cfg = load_config()
     ap = argparse.ArgumentParser(description="Qwen4 Loom + XDNA 2 NPU Operator Demo")
     ap.add_argument("goal", help="Instruction for Qwen4 (e.g. 'Click the Review button')")
-    ap.add_argument("--api", default=os.environ.get("LOOM_API", "http://127.0.0.1:13305/api/v1/chat/completions"))
-    ap.add_argument("--model", default=os.environ.get("LOOM_MODEL", "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom"))
+    ap.add_argument("--api", default=cfg.llm.api_url)
+    ap.add_argument("--model", default=cfg.llm.model)
     ap.add_argument("--execute", action="store_true", help="Actually inject uinput action (default: dry-run)")
-    ap.add_argument("--model-onnx", type=Path, default=Path(__file__).resolve().parent.parent / "models" / "omniparser-icon-320.onnx")
+    ap.add_argument("--model-onnx", type=Path, default=cfg.option_b_onnx)
     args = ap.parse_args()
 
     op = ThreeSpeedOperator(dry_run=not args.execute, model_path=args.model_onnx)

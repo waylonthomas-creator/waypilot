@@ -23,9 +23,10 @@ from typing import Any
 import httpx
 from PIL import Image, ImageDraw
 
-from control_bus import publish_toast
-from flm_vision_client import FlmVisionClient
-from reflex_engine import ThreeSpeedOperator
+from waypilot.config import load_config
+from waypilot.control_bus import publish_toast
+from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.reflex_engine import ThreeSpeedOperator
 
 SYSTEM_PROMPT = """You are a fast, precise local Linux KDE desktop & game control operator running on Qwen4-35B-A3B.
 
@@ -193,7 +194,7 @@ def _detect_tiled_region(
     crop_box: tuple[int, int, int, int],
 ) -> tuple[list[Any], float]:
     """Run XDNA 2 NPU OmniParser on 640x640 tiles across a strip/region for 4x sharper small-icon detection."""
-    from xdna_vision_client import ScreenElement
+    from waypilot.xdna_vision_client import ScreenElement
 
     det = op.parser.detector
     if det is None or not op.parser.npu_detector_connected:
@@ -392,17 +393,23 @@ def dispatch_tool(
 
 
 def main() -> None:
+    cfg = load_config()
     ap = argparse.ArgumentParser(description="Qwen4-35B-A3B Loom Multi-Turn Desktop/Game Agent")
     ap.add_argument("goal", help="Task for Qwen4")
-    ap.add_argument("--api", default=os.environ.get("LOOM_API", "http://127.0.0.1:13305/api/v1/chat/completions"))
-    ap.add_argument("--model", default=os.environ.get("LOOM_MODEL", "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom"))
-    ap.add_argument("--max-turns", type=int, default=8)
+    ap.add_argument("--api", default=cfg.llm.api_url)
+    ap.add_argument("--model", default=cfg.llm.model)
+    ap.add_argument("--max-turns", type=int, default=cfg.llm.max_turns)
     ap.add_argument("--execute", action="store_true", help="Enable live uinput clicks/keys (default: dry-run)")
-    ap.add_argument("--model-onnx", type=Path, default=Path(__file__).resolve().parent.parent / "models" / "omniparser-icon-320.onnx")
+    ap.add_argument("--model-onnx", type=Path, default=cfg.option_b_onnx)
     args = ap.parse_args()
 
-    op = ThreeSpeedOperator(dry_run=not args.execute, model_path=args.model_onnx)
-    flm = FlmVisionClient()
+    op = ThreeSpeedOperator(
+        zmq_endpoint=cfg.npu.option_b_zmq,
+        dry_run=not args.execute,
+        model_path=args.model_onnx,
+        repro_root=cfg.paths.repro_dir,
+    )
+    flm = FlmVisionClient(base_url=cfg.npu.option_a_url)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": args.goal},

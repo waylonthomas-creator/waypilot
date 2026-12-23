@@ -1,43 +1,39 @@
-# XDNA 2 NPU Stack (AMD Ryzen AI Max+ 395 / Strix Halo + Loom Qwen4-35B-A3B)
+# Waypilot
 
-Complete, hardware-verified **XDNA 2 (`1022:17f0` / 6×8 AIE2P)** NPU vision & desktop/game control stack on CachyOS Linux alongside **Qwen4-35B-A3B** on Loom/Lemonade.
+Fast local Wayland desktop & game co-pilot powered by **AMD XDNA 2 NPU vision** + **local LLM (Qwen4-35B-A3B on AMD Loom / Lemonade)** on Linux (KDE Plasma 6 Wayland).
 
-## Verified Hardware & Benchmarks
+## Verified Benchmarks (Strix Halo / Ryzen AI Max+ 395)
 
-| Component | Measured Result on Your Strix Halo | GPU Load |
+| Component | Measured Result | GPU Load |
 |---|---|---|
-| **Matched Host XRT** (`opt/xrt/usr`, XRT `2.28.0`) | `xrt-smi validate`: `73.0 µs` latency, `93,567 ops/s` — **PASSED** | 0% |
-| **Option B — XDNA 2 YOLO Sidecar** (`yolov8n-320`, FlexMLRT) | **`9.59 ms` min / `10.80 ms` p50 / `74.0 FPS`** | 0% |
-| **Option B — OmniParser v2 UI Detector** (`omniparser-icon-320`, YOLO11m) | **`26.62 ms` min / `28.65 ms` p50 / `25.9 FPS`** | 0% |
-| **Option A — FastFlowLM NPU VLM** (`minicpm-v-4.7:1b`) | **`0.66–0.82 s` TTFT / `~70 tok/s` decode** (`1.2–2.3 s` total) | 0% |
-| **Loom Native XDNA 2 HAL** (`loom-serve v0.3.0`) | `xdna://0?columns=8` (`amd.xdna.strix_halo.17f0_11`) — **OK** | 0% |
+| **Matched Host XRT `2.28.0`** (`xrt-smi validate`) | `73.0 µs` dispatch · `93,567 ops/s` — **PASSED** | 0% |
+| **Option B — `yolov8n-320` on XDNA 2 NPU** | **`9.59 ms` min / `10.80 ms` p50 (`74.0 FPS`)** | 0% |
+| **Option B — OmniParser v2 (`omniparser-icon-320`) on NPU** | **`26.62 ms` min / `28.65 ms` p50 (`25.9 FPS`)** | 0% |
+| **Option A — FastFlowLM `minicpm-v-4.7:1b` on NPU** | **`0.66–0.82 s` TTFT / `~70 tok/s` decode** | 0% |
+| **PipeWire `/dev/shm` Capture (`2560×1600`)** | **`3.43 ms` p50** | ~0% |
+| **Push-to-Talk ASR (`faster-whisper base.en`, Zen 5)** | **`25–160 ms`** | 0% |
 
-## Switching Between Option A and Option B (`/dev/accel/accel0`)
-
-Only one NPU runtime should actively hold `/dev/accel/accel0` at a time. Switch cleanly in one command:
-
-```bash
-cd "~/Projects/Linux General/waypilot"
-
-./scripts/npu_mode.sh status                    # Check what owns /dev/accel/accel0
-./scripts/npu_mode.sh option-a minicpm-v-4.7:1b # Option A: FastFlowLM NPU VLM (:52625)
-./scripts/npu_mode.sh option-b yolov8n-320      # Option B: 10.8 ms YOLO sidecar (:5555)
-./scripts/npu_mode.sh option-b omniparser-icon-320  # Option B: OmniParser v2 UI icon detector
-./scripts/npu_mode.sh off                       # Stop all NPU services
-```
-
-## Quick Tests
+## CLI Quick Start
 
 ```bash
-# Option A (FastFlowLM NPU VLM) test:
-PYTHONPATH=src .venv/bin/python src/flm_vision_client.py
-
-# Option B + Qwen4 Loom operator demo (dry-run by default; add --execute to click/type):
-PYTHONPATH=src .venv/bin/python src/qwen4_operator_demo.py "Click the Review button"
-
-# Start MCP 2.x stdio server (exposes both Option A & Option B tools to any MCP client):
-PYTHONPATH=src .venv/bin/python src/desktop_game_mcp.py
-
-# Shell helper for matched XRT 2.28.0 + flm:
-source "~/Projects/Linux General/waypilot/env.sh"
+waypilot config --init          # Create/inspect ~/.config/waypilot/config.toml
+waypilot start                  # Start Option B NPU, PipeWire, HUD & global hotkeys
+waypilot status                 # Live status of NPU, Wayland services & Lemonade/Loom
+waypilot ask "Click Chrome"     # Dry-run agent command (add --execute for live clicks)
+waypilot mode option-a          # Switch NPU to Option A (FastFlowLM VLM)
+waypilot mode option-b          # Switch NPU back to Option B (OmniParser v2)
+waypilot mcp                    # Start MCP 2.x stdio server (12 tools)
+waypilot doctor                 # Run full NPU / XRT / Loom hardware diagnostics
+waypilot stop                   # Stop all Waypilot services and NPU runtimes
 ```
+
+## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
+
+- **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN` toggle)
+- **Hold `⌃⌥V`** — Push-to-Talk Voice Control (release `V` to transcribe & dispatch to Qwen4)
+- **`⌃⌥Esc`** — Instant Emergency Stop (<1 ms `/dev/uinput` lock)
+- **`⌃⌥R`** — Resume (`ARMED`)
+- **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames + keystrokes to `repro_bundles/`
+- **`⌃⌥N`** — Toggle NPU mode (Option B ↔ Option A)
+
+See [SETUP_SUMMARY.md](SETUP_SUMMARY.md) for full architecture, services, and operational notes.

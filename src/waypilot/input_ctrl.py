@@ -17,7 +17,7 @@ from typing import Any
 import evdev
 from evdev import AbsInfo, UInput, ecodes as e
 
-from control_bus import is_emergency_stopped, publish_click_target
+from waypilot.control_bus import is_emergency_stopped, publish_click_target
 
 KEY_MAP: dict[str, int] = {
     "enter": e.KEY_ENTER,

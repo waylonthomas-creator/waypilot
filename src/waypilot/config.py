@@ -1,0 +1,155 @@
+"""Unified configuration loader for Waypilot (~/.config/waypilot/config.toml)."""
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "waypilot"
+CONFIG_PATH = CONFIG_DIR / "config.toml"
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "waypilot"
+DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "waypilot"
+
+DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+@dataclass
+class PathsConfig:
+    project_root: Path = field(default_factory=lambda: DEFAULT_PROJECT_ROOT)
+    models_dir: Path = field(default_factory=lambda: DEFAULT_PROJECT_ROOT / "models")
+    repro_dir: Path = field(default_factory=lambda: DEFAULT_PROJECT_ROOT / "repro_bundles")
+
+
+@dataclass
+class LlmConfig:
+    api_url: str = "http://127.0.0.1:13305/api/v1/chat/completions"
+    model: str = "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom"
+    max_turns: int = 8
+    temperature: float = 0.1
+
+
+@dataclass
+class NpuConfig:
+    default_mode: str = "option-b"
+    option_b_model: str = "omniparser-icon-320"
+    option_b_zmq: str = "tcp://127.0.0.1:5555"
+    option_a_model: str = "minicpm-v-4.7:1b"
+    option_a_url: str = "http://127.0.0.1:52625/v1"
+
+
+@dataclass
+class ControlConfig:
+    live_execute: bool = True
+    toshy_mac_shortcuts: bool = True
+
+
+@dataclass
+class VoiceConfig:
+    whisper_model: str = "base.en"
+    cpu_threads: int = 8
+
+
+@dataclass
+class WaypilotConfig:
+    paths: PathsConfig = field(default_factory=PathsConfig)
+    llm: LlmConfig = field(default_factory=LlmConfig)
+    npu: NpuConfig = field(default_factory=NpuConfig)
+    control: ControlConfig = field(default_factory=ControlConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
+
+    @property
+    def option_b_onnx(self) -> Path:
+        stem = self.npu.option_b_model.removesuffix(".onnx")
+        return self.paths.models_dir / f"{stem}.onnx"
+
+    def to_toml(self) -> str:
+        return (
+            "# Waypilot configuration (~/.config/waypilot/config.toml)\n"
+            "# Environment overrides: LOOM_API, LOOM_MODEL, XDNA_ZMQ, FLM_URL, WAYPILOT_DRY_RUN\n\n"
+            "[paths]\n"
+            f'project_root = "{self.paths.project_root}"\n'
+            f'models_dir = "{self.paths.models_dir}"\n'
+            f'repro_dir = "{self.paths.repro_dir}"\n\n'
+            "[llm]\n"
+            f'api_url = "{self.llm.api_url}"\n'
+            f'model = "{self.llm.model}"\n'
+            f"max_turns = {self.llm.max_turns}\n"
+            f"temperature = {self.llm.temperature}\n\n"
+            "[npu]\n"
+            f'default_mode = "{self.npu.default_mode}"\n'
+            f'option_b_model = "{self.npu.option_b_model}"\n'
+            f'option_b_zmq = "{self.npu.option_b_zmq}"\n'
+            f'option_a_model = "{self.npu.option_a_model}"\n'
+            f'option_a_url = "{self.npu.option_a_url}"\n\n'
+            "[control]\n"
+            f"live_execute = {'true' if self.control.live_execute else 'false'}\n"
+            f"toshy_mac_shortcuts = {'true' if self.control.toshy_mac_shortcuts else 'false'}\n\n"
+            "[voice]\n"
+            f'whisper_model = "{self.voice.whisper_model}"\n'
+            f"cpu_threads = {self.voice.cpu_threads}\n"
+        )
+
+
+def _expand(p: str | Path) -> Path:
+    return Path(os.path.expanduser(str(p)))
+
+
+def ensure_default_config(overwrite: bool = False) -> Path:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if overwrite or not CONFIG_PATH.is_file():
+        CONFIG_PATH.write_text(WaypilotConfig().to_toml(), encoding="utf-8")
+    return CONFIG_PATH
+
+
+def load_config(path: Path | None = None) -> WaypilotConfig:
+    cfg = WaypilotConfig()
+    cfg_file = path or CONFIG_PATH
+    if cfg_file.is_file():
+        try:
+            raw: dict[str, Any] = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+        p = raw.get("paths", {})
+        if "project_root" in p:
+            cfg.paths.project_root = _expand(p["project_root"])
+        if "models_dir" in p:
+            cfg.paths.models_dir = _expand(p["models_dir"])
+        if "repro_dir" in p:
+            cfg.paths.repro_dir = _expand(p["repro_dir"])
+
+        l = raw.get("llm", {})
+        cfg.llm.api_url = str(l.get("api_url", cfg.llm.api_url))
+        cfg.llm.model = str(l.get("model", cfg.llm.model))
+        cfg.llm.max_turns = int(l.get("max_turns", cfg.llm.max_turns))
+        cfg.llm.temperature = float(l.get("temperature", cfg.llm.temperature))
+
+        n = raw.get("npu", {})
+        cfg.npu.default_mode = str(n.get("default_mode", cfg.npu.default_mode))
+        cfg.npu.option_b_model = str(n.get("option_b_model", cfg.npu.option_b_model))
+        cfg.npu.option_b_zmq = str(n.get("option_b_zmq", cfg.npu.option_b_zmq))
+        cfg.npu.option_a_model = str(n.get("option_a_model", cfg.npu.option_a_model))
+        cfg.npu.option_a_url = str(n.get("option_a_url", cfg.npu.option_a_url))
+
+        c = raw.get("control", {})
+        cfg.control.live_execute = bool(c.get("live_execute", cfg.control.live_execute))
+        cfg.control.toshy_mac_shortcuts = bool(c.get("toshy_mac_shortcuts", cfg.control.toshy_mac_shortcuts))
+
+        v = raw.get("voice", {})
+        cfg.voice.whisper_model = str(v.get("whisper_model", cfg.voice.whisper_model))
+        cfg.voice.cpu_threads = int(v.get("cpu_threads", cfg.voice.cpu_threads))
+
+    # Environment overrides
+    if os.environ.get("LOOM_API"):
+        cfg.llm.api_url = os.environ["LOOM_API"]
+    if os.environ.get("LOOM_MODEL"):
+        cfg.llm.model = os.environ["LOOM_MODEL"]
+    if os.environ.get("XDNA_ZMQ"):
+        cfg.npu.option_b_zmq = os.environ["XDNA_ZMQ"]
+    if os.environ.get("FLM_URL"):
+        cfg.npu.option_a_url = os.environ["FLM_URL"]
+    if os.environ.get("WAYPILOT_DRY_RUN") == "1" or os.environ.get("XDNA_DRY_RUN") == "1":
+        cfg.control.live_execute = False
+
+    return cfg

@@ -24,9 +24,8 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
-VENV_PY = ROOT / ".venv" / "bin" / "python"
-AGENT_PY = ROOT / "src" / "qwen4_agent.py"
+ROOT = Path(__file__).resolve().parent.parent.parent
+VENV_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
 
@@ -160,14 +159,13 @@ class CommandBarApp(Gtk.Application):
                 return
             mode_lbl = "LIVE" if execute else "DRY-RUN"
             _toast(f"Typed ({mode_lbl}): {text}", level="info", duration_s=5.0)
-            cmd = [str(VENV_PY), str(AGENT_PY), text]
+            cmd = [str(VENV_BIN), "ask", text]
             if execute:
                 cmd.insert(2, "--execute")
-            env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
             log_file = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
             log_file.parent.mkdir(parents=True, exist_ok=True)
             with open(log_file, "wb") as lf:
-                subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+                subprocess.Popen(cmd, env=os.environ.copy(), stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
 
         entry.connect("activate", _submit)
 
