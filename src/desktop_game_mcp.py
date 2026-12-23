@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Local MCP Server for 3-Speed Desktop & Game Control (XDNA 2 NPU + Loom Qwen4).
+
+Run over stdio (for MCP clients / Qwen-Agent / Antigravity):
+  .venv/bin/python src/desktop_game_mcp.py
+
+Environment variables:
+  XDNA_ZMQ         ZMQ endpoint for XDNA 2 FlexMLRT YOLO sidecar (default tcp://127.0.0.1:5555)
+  XDNA_MODEL_ONNX  Local ONNX path for ZMQ handshake (default models/yolov8n-320.onnx)
+  XDNA_DRY_RUN     Set to 1 to disable actual mouse/keyboard injection (default 0)
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from flm_vision_client import FlmVisionClient
+from reflex_engine import ThreeSpeedOperator
+from xdna_vision_client import probe_loom_endpoints
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MODEL = ROOT / "models" / "omniparser-icon-320.onnx"
+
+mcp = MCPServer("waypilot")
+_operator: ThreeSpeedOperator | None = None
+_flm: FlmVisionClient | None = None
+
+
+def get_flm() -> FlmVisionClient:
+    global _flm
+    if _flm is None:
+        _flm = FlmVisionClient()
+    return _flm
+
+
+def get_op() -> ThreeSpeedOperator:
+    global _operator
+    if _operator is None:
+        zmq_ep = os.environ.get("XDNA_ZMQ", "tcp://127.0.0.1:5555")
+        model_env = os.environ.get("XDNA_MODEL_ONNX")
+        model_path = Path(model_env) if model_env else (DEFAULT_MODEL if DEFAULT_MODEL.is_file() else None)
+        dry_run = os.environ.get("XDNA_DRY_RUN", "0") == "1"
+        _operator = ThreeSpeedOperator(zmq_endpoint=zmq_ep, model_path=model_path, dry_run=dry_run)
+    return _operator
+
+
+@mcp.tool()
+def npu_status() -> str:
+    """Return live status of the XDNA 2 NPU vision sidecar, uinput, and local Loom endpoints."""
+    op = get_op()
+    if op.parser.detector is not None and not op.parser.npu_detector_connected:
+        op.parser.npu_detector_connected = op.parser.detector.connect()
+    flm = get_flm()
+    flm_online = flm.is_online()
+    return json.dumps({
+        "waypilot_option_b_zmq_connected": op.parser.npu_detector_connected,
+        "waypilot_option_a_flm_online": flm_online,
+        "waypilot_option_a_flm_model": flm.active_model() if flm_online else None,
+        "uinput_writable": op.input.uinput_available,
+        "dry_run": op.input.dry_run,
+        "last_timings": op.last_timings,
+        "configured_loom_model": os.environ.get("LOOM_MODEL", "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom"),
+        "loom_endpoints": probe_loom_endpoints(),
+    }, indent=2)
+
+
+@mcp.tool()
+def get_screen_state(diff_only: bool = False, include_ocr: bool = True, active_window: bool = False) -> str:
+    """Capture desktop/game screen and return compact numbered Set-of-Marks elements (or incremental diff)."""
+    op = get_op()
+    obs = op.observe(active_window=active_window, diff_only=diff_only, include_ocr=include_ocr)
+    return (
+        f"screen={obs['screen_size']} npu={obs['npu_connected']} timings={obs['timings']}\n"
+        f"{obs['text']}"
+    )
+
+
+@mcp.tool()
+def click_element(element_id: int, button: str = "left", double: bool = False) -> str:
+    """Click the center of an element ID from the latest get_screen_state()."""
+    return json.dumps(get_op().click_element(element_id, button=button, double=double))
+
+
+@mcp.tool()
+def click_xy(x: int, y: int, button: str = "left", double: bool = False) -> str:
+    """Click absolute screen coordinates (x, y)."""
+    rec = get_op().input.click_abs(x, y, button=button, double=double)
+    return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
+
+
+@mcp.tool()
+def hold_key(key: str, hold_ms: int = 80) -> str:
+    """Press and hold a key or combo (e.g. 'w', 'space', 'ctrl+s') for hold_ms milliseconds."""
+    rec = get_op().input.hold_key(key, hold_ms=hold_ms)
+    return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
+
+
+@mcp.tool()
+def move_mouse_rel(dx: int, dy: int, steps: int = 4) -> str:
+    """Relative mouse movement for 3D game camera look."""
+    rec = get_op().input.move_rel(dx, dy, steps=steps)
+    return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
+
+
+@mcp.tool()
+def type_text(text: str) -> str:
+    """Type ASCII text into the focused desktop or game field."""
+    rec = get_op().input.type_text(text)
+    return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
+
+
+@mcp.tool()
+def inspect_crop(element_id: int, pad: int = 16) -> str:
+    """Return a tight base64 PNG crop around element_id (VLM escape hatch for ambiguous UI/glitches)."""
+    return json.dumps(get_op().inspect_crop_b64(element_id, pad=pad))
+
+
+@mcp.tool()
+def run_reflex_procedure(steps_json: str, max_iterations: int = 1) -> str:
+    """Run a compiled-once JSON list of reflex steps at native NPU+CPU speed without per-step LLM calls."""
+    steps: list[dict[str, Any]] = json.loads(steps_json)
+    return json.dumps(get_op().run_reflex_procedure(steps, max_iterations=max_iterations), indent=2)
+
+
+@mcp.tool()
+def get_debug_history(seconds: float = 15.0) -> str:
+    """Inspect recent frames, actions, and frame-delta motion scores from the rolling 45s debug ring buffer."""
+    return json.dumps(get_op().ring.recent_summary(seconds=seconds), indent=2)
+
+
+@mcp.tool()
+def analyze_screen_flm(prompt: str, element_id: int | None = None, active_window: bool = False) -> str:
+    """Option A (FastFlowLM NPU VLM): Visually analyze the current screen or a cropped element on the XDNA 2 NPU."""
+    op = get_op()
+    flm = get_flm()
+    if not flm.is_online():
+        return json.dumps({
+            "error": "FastFlowLM NPU server is not running. Switch NPU mode with: ./scripts/npu_mode.sh option-a"
+        })
+    if element_id is not None and op.last_image is not None:
+        el = op.find_element(element_id)
+        w, h = op.last_image.size
+        x1, y1, x2, y2 = el.bbox
+        img = op.last_image.crop((max(0, x1 - 24), max(0, y1 - 24), min(w, x2 + 24), min(h, y2 + 24)))
+    else:
+        img, _ = op.capturer.capture(active_window=active_window)
+    res = flm.analyze_image(img, prompt)
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def save_repro_bundle(reason: str = "bug_capture") -> str:
+    """Dump the rolling 45s debug ring buffer (JPEG frames + timeline JSON) to disk for bug investigation."""
+    op = get_op()
+    bundle = op.ring.dump_repro_bundle(op.repro_root, reason=reason)
+    return json.dumps({"bundle_path": str(bundle)})
+
+
+if __name__ == "__main__":
+    mcp.run()
