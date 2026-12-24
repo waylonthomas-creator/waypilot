@@ -59,11 +59,13 @@ Workloads are split across your three compute engines to avoid GPU/NPU contentio
 | **Matched Host XRT `2.28.0`** (`xrt-smi validate`) | `73.0 µs` dispatch latency · `93,567 ops/s` · `gemm` PASSED | 0% |
 | **Option B — `yolov8n-320` on XDNA 2 NPU** | **`9.59 ms` min / `10.80 ms` p50 / `12.25 ms` p95 (`74.0 FPS`)** | 0% |
 | **Option B — OmniParser v2 (`omniparser-icon-320`) on NPU** | **`26.62 ms` min / `28.65 ms` p50 / `30.99 ms` p95 (`25.9 FPS`)** | 0% |
+| **Option B — OmniParser v2 (`omniparser-icon-640`) on NPU (Default)** | **`61.93 ms` min / `63.14 ms` p50 / `64.15 ms` p95 (`15.8 FPS`)** · 20 vs 0 boxes on 4K! | 0% |
 | **Option B — 4× Tiled Taskbar NPU Detection** | `~133 ms` across full `2560px` taskbar (29–30 crisp individual icon boxes) | 0% |
 | **Option A — FastFlowLM `minicpm-v-4.7:1b` on NPU** | **`0.66–0.82 s` TTFT · `340–414 tok/s` prefill · `~70 tok/s` decode** (`1.2–2.3 s` total) | 0% |
-| **PipeWire `/dev/shm` Capture (`2560×1600` RGB)** | **`3.43 ms` p50** *(72× faster than `spectacle` ~245 ms)* | ~0% |
+| **PipeWire `/dev/shm` Capture (`2560×1600` / `3840×2160`)** | **`3.43 ms` – `7.15 ms`** *(~70× faster than `spectacle`)* | ~0% |
 | **AT-SPI2 Accessibility Tree (Layer 0)** | **`3.4–8.4 ms`** | 0% |
 | **Push-to-Talk ASR (`faster-whisper base.en` INT8, Zen 5)** | **`24.9 ms`** (VAD short) / **`159.9 ms`** (2 s full audio) | 0% |
+| **Spoken Voice Replies (`piper-tts en_US-lessac-medium`, Zen 5)** | **`~74 ms` warm CPU synthesis (`pw-play`, auto-interrupted on `⌃⌥Esc` / `⌃⌥V`)** | 0% |
 | **Live Click Accuracy (`see_screen` + Tiled NPU + Qwen4)** | Start button `(52, 1567)` & Chrome icon `(575, 1563)` — **dead-center** | Loom GPU |
 
 ---
@@ -105,8 +107,12 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 
 Registered globally for Antigravity in `~/.gemini/config/mcp_config.json` (portable copy in `waypilot/mcp_config.example.json`) under server name **`waypilot`**, pointing at `Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom` (`http://127.0.0.1:13305/api/v1/chat/completions`).
 
-**12 exposed MCP tools:**
-`npu_status`, `get_screen_state`, `click_element`, `click_xy`, `hold_key`, `move_mouse_rel`, `type_text`, `inspect_crop`, `run_reflex_procedure`, `get_debug_history`, `analyze_screen_flm`, `save_repro_bundle`.
+**33 exposed MCP tools:**
+- **Perception & Visual Control:** `npu_status`, `get_screen_state`, `click_element`, `click_xy`, `hold_key`, `move_mouse_rel`, `scroll`, `paste_text`, `type_text`, `inspect_crop`, `analyze_screen_flm`, `run_reflex_procedure`, `get_debug_history`, `save_repro_bundle`
+- **OS-Native Desktop:** `list_windows`, `launch_app`, `focus_window`, `open_url`
+- **Chrome CDP Bridge (`127.0.0.1:9222`):** `browser_list_tabs`, `browser_switch_tab`, `browser_navigate`, `browser_get_elements`, `browser_click`, `browser_fill`, `browser_read_page`
+- **Context & Memory:** `read_clipboard`, `find_recent_files`, `remember_fact`, `forget_fact`
+- **Saved Reflex Workflows:** `save_workflow`, `list_workflows`, `run_workflow`, `delete_workflow`
 
 ---
 
@@ -127,14 +133,17 @@ Registered globally for Antigravity in `~/.gemini/config/mcp_config.json` (porta
   - `start_skydive_hud.sh` / `stop_skydive_hud.sh` — Hotkey daemon + GTK4 Layer-Shell overlay.
   - `export_models.py` — Downloads & exports OmniParser v2 (padded `nc=1→2` in Conv2d head) & YOLOv8n to static ONNX.
   - `install_host_deps.sh`, `fix_host_npu_prereqs.sh`, `build_xrt_matched.sh`, `install_mlir_aie.sh` — Host setup/build helpers.
-- **`src/`**:
-  - `qwen4_agent.py` — Multi-turn Qwen4-35B-A3B-Uncensored tool-calling agent with `see_screen` Set-of-Marks & 4× tiled NPU detection.
-  - `desktop_game_mcp.py` — MCP 2.x stdio server.
-  - `reflex_engine.py` — 3-speed controller (diff tracker, AT-SPI2 Layer 0, compiled-once reflex procedures, soft-lock detector).
-  - `xdna_vision_client.py` & `flm_vision_client.py` — Option B ZMQ + RapidOCR client & Option A FastFlowLM OpenAI client.
-  - `capture.py`, `pipewire_capture_daemon.py`, `atspi_helper.py` — PipeWire `/dev/shm` reader (`~3 ms`), `spectacle` fallback, AT-SPI2 extractor.
-  - `input_ctrl.py`, `control_bus.py`, `ring_buffer.py` — Native `/dev/uinput` control (`INPUT_PROP_DIRECT`), `/dev/shm` E-stop & reticle IPC, 45 s debug ring buffer.
-  - `hotkey_daemon.py`, `voice_asr.py`, `command_bar.py`, `overlay_hud.py` — Skydive global hotkeys, PipeWire mic + Zen 5 `faster-whisper`, Type-to-Control bar, and transparent click-through HUD.
+- **`src/waypilot/`**:
+  - `agent_daemon.py` — Persistent warm Unix-socket daemon (`waypilot-agentd.service`) with multi-turn KV memory, auto-injected `[Desktop Context]` + `[User Memory]`, `frame_delta` verification, instant interruption, and local Piper TTS.
+  - `cli.py` & `config.py` — Unified `waypilot` CLI (`start/stop/status/ask/chrome/workflow/memory/say/mode/mcp/config/doctor`) and `~/.config/waypilot/config.toml` loader.
+  - `browser_cdp.py` — Chrome DevTools Protocol (`127.0.0.1:9222`) tab/DOM bridge + `waypilot chrome` persistent-profile launcher.
+  - `memory_store.py` & `workflows.py` — Persistent personal memory (`memory.json`), recent files, clipboard read, and deterministic saved reflex workflows (`workflows.json`, `/run <macro>`).
+  - `voice_asr.py` & `voice_tts.py` — Zen 5 CPU `faster-whisper` PTT ASR + `piper-tts` (`pw-play`) spoken replies (0% GPU/NPU).
+  - `desktop_ops.py` — KDE Plasma 6 KWin scripting (`list_windows`, `focus_window`, `is_terminal_active`), `launch_app`, `open_url`, Klipper clipboard.
+  - `qwen4_agent.py` — One-shot Qwen4 agent + `see_screen` Set-of-Marks & `zoom_region` precision NPU renderer.
+  - `desktop_game_mcp.py` — MCP 2.x stdio server (33 tools).
+  - `reflex_engine.py`, `xdna_vision_client.py`, `flm_vision_client.py` — 3-speed controller, auto-sizing XDNA 2 ZMQ client (`320`/`640`), FastFlowLM VLM client.
+  - `capture.py`, `pipewire_capture_daemon.py`, `atspi_helper.py`, `input_ctrl.py`, `control_bus.py`, `ring_buffer.py`, `hotkey_daemon.py`, `command_bar.py`, `overlay_hud.py` — PipeWire capture, AT-SPI2, `/dev/uinput`, E-stop/reticle bus, 45 s ring buffer, Toshy hotkeys, command bar, and transparent HUD.
 
 ---
 

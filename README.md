@@ -9,29 +9,35 @@ Fast local Wayland desktop & game co-pilot powered by **AMD XDNA 2 NPU vision** 
 | **Matched Host XRT `2.28.0`** (`xrt-smi validate`) | `73.0 µs` dispatch · `93,567 ops/s` — **PASSED** | 0% |
 | **Option B — `yolov8n-320` on XDNA 2 NPU** | **`9.59 ms` min / `10.80 ms` p50 (`74.0 FPS`)** | 0% |
 | **Option B — OmniParser v2 (`omniparser-icon-320`) on NPU** | **`26.62 ms` min / `28.65 ms` p50 (`25.9 FPS`)** | 0% |
+| **Option B — OmniParser v2 (`omniparser-icon-640`) on NPU** | **`61.93 ms` min / `63.14 ms` p50 (`15.8 FPS`)** · 20 vs 0 boxes on 4K! | 0% |
 | **Option A — FastFlowLM `minicpm-v-4.7:1b` on NPU** | **`0.66–0.82 s` TTFT / `~70 tok/s` decode** | 0% |
-| **PipeWire `/dev/shm` Capture (`2560×1600`)** | **`3.43 ms` p50** | ~0% |
+| **PipeWire `/dev/shm` Capture (`2560×1600` / `3840×2160`)** | **`3.43 ms` – `7.15 ms`** | ~0% |
 | **Push-to-Talk ASR (`faster-whisper base.en`, Zen 5)** | **`25–160 ms`** | 0% |
+| **Spoken Voice Replies (`piper-tts en_US-lessac-medium`, Zen 5)** | **`~74 ms` warm synthesis (`pw-play`)** | 0% |
 
 ## CLI Quick Start
 
 ```bash
 waypilot config --init          # Create/inspect ~/.config/waypilot/config.toml
-waypilot start                  # Start Option B NPU, PipeWire, HUD & global hotkeys
-waypilot status                 # Live status of NPU, Wayland services & Lemonade/Loom
+waypilot start                  # Start Option B NPU (640), PipeWire, agentd, HUD & hotkeys
+waypilot status                 # Live status of NPU, Wayland services, CDP & Loom
 waypilot ask "Click Chrome"     # Dry-run agent command (add --execute for live clicks)
+waypilot chrome                 # Launch Chrome with CDP (127.0.0.1:9222) & persistent profile
+waypilot workflow list          # List / run / delete saved reflex workflows (/run <macro>)
+waypilot memory list            # View / set / forget persistent personal memory
+waypilot say "Ready!"           # Test local CPU Piper TTS spoken reply
 waypilot mode option-a          # Switch NPU to Option A (FastFlowLM VLM)
 waypilot mode option-b          # Switch NPU back to Option B (OmniParser v2)
-waypilot mcp                    # Start MCP 2.x stdio server (12 tools)
+waypilot mcp                    # Start MCP 2.x stdio server (33 tools)
 waypilot doctor                 # Run full NPU / XRT / Loom hardware diagnostics
 waypilot stop                   # Stop all Waypilot services and NPU runtimes
 ```
 
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
 
-- **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN` toggle)
-- **Hold `⌃⌥V`** — Push-to-Talk Voice Control (release `V` to transcribe & dispatch to Qwen4)
-- **`⌃⌥Esc`** — Instant Emergency Stop (<1 ms `/dev/uinput` lock)
+- **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN`, `/run <macro>`, `/workflows`, `/reset`)
+- **Hold `⌃⌥V`** — Push-to-Talk Voice Control (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
+- **`⌃⌥Esc`** — Instant Emergency Stop (<1 ms `/dev/uinput` lock + stops TTS & active task)
 - **`⌃⌥R`** — Resume (`ARMED`)
 - **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames + keystrokes to `repro_bundles/`
 - **`⌃⌥N`** — Toggle NPU mode (Option B ↔ Option A)

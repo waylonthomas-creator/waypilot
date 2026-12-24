@@ -21,13 +21,25 @@ from typing import Any
 
 import httpx
 
+from waypilot.browser_cdp import (
+    browser_click,
+    browser_fill,
+    browser_get_elements,
+    browser_list_tabs,
+    browser_navigate,
+    browser_read_page,
+    browser_switch_tab,
+)
 from waypilot.capture import compute_frame_delta
 from waypilot.config import load_config
 from waypilot.control_bus import is_emergency_stopped, publish_toast
 from waypilot.desktop_ops import focus_window, get_window_context_line, launch_app, list_windows, open_url, show_desktop
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
 from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.voice_tts import LocalVoiceTTS
+from waypilot.workflows import delete_workflow, list_workflows, run_workflow, save_workflow
 
 SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "waypilot-agentd.sock"
 LOG_FILE = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
@@ -39,17 +51,26 @@ Choose the fastest tool for each job:
    - Open an app -> `launch_app(query="chrome" | "files" | "terminal" | "settings" | ...)`
    - Switch to an open app -> check the auto-injected `[Desktop Context]` (or call `list_windows()`) and call `focus_window(query=...)`
    - Open a website -> `open_url(url="https://...")`
-   - Enter text / URLs / symbols -> `paste_text(text="...")` (terminal-aware: automatically uses Ctrl+Shift+V in Konsole/terminals and Ctrl+V in GUI apps!)
+   - Enter text / URLs / symbols -> `paste_text(text="...")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
    - Drag/drop -> `drag(x1, y1, x2, y2)`
    - Shortcuts -> `hold_key(key="enter" | "esc" | "ctrl+l" | "ctrl+t" | "super" | ...)`
-2. VISUAL CLICKING (PipeWire ~3 ms + XDNA 2 NPU OmniParser v2):
-   - For taskbar icons, logos, web buttons, or anything visual -> call `see_screen(region="taskbar" | "top" | "left_sidebar" | "full")`.
-   - For **tiny links, checkboxes, or dense buttons in the middle of the screen** -> call `zoom_region(x, y, size=640)` to get a crisp 4x-resolution NPU crop with both X and Y pixel rulers, then call `click_element(id)` or `click_xy(x, y)`.
-   - Only call `get_screen_state(include_ocr=true)` when you need dense OCR text extraction; otherwise prefer `see_screen` / `zoom_region` (much faster!).
-3. VERIFY & ADAPT:
-   - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected something to open, call `see_screen` once and retry accurately.
-4. Keep final responses concise (1-2 short sentences) and stop as soon as the goal is done."""
+2. CHROME DOM BRIDGE (CDP on 127.0.0.1:9222 — zero vision needed when available!):
+   - For browser tab switching, clicking web links/buttons, filling forms, or reading articles -> try `browser_list_tabs`, `browser_switch_tab`, `browser_navigate`, `browser_get_elements` -> `browser_click`/`browser_fill`, or `browser_read_page`.
+   - If a `browser_*` tool returns `cdp_available: false`, smoothly fall back to `open_url` / `focus_window("chrome")` / `see_screen` without complaining.
+3. CONTEXT, CLIPBOARD, FILES & MEMORY:
+   - Check what the user copied -> `read_clipboard()`
+   - Find recent files -> `find_recent_files(folder="Downloads" | "Desktop" | "Documents" | "Projects", pattern="*")`
+   - Persist preferences/paths/facts across restarts -> `remember_fact(key, value)` / `forget_fact(key)` (auto-injected in `[User Memory]`).
+4. SAVED REFLEX WORKFLOWS (MACROS):
+   - When the user asks to save or run a repeatable routine -> `save_workflow(name, description, steps)` / `list_workflows()` / `run_workflow(name)` / `delete_workflow(name)`.
+5. VISUAL CLICKING (PipeWire ~3 ms + XDNA 2 NPU OmniParser v2):
+   - For taskbar icons, logos, non-CDP web buttons, or anything visual -> call `see_screen(region="taskbar" | "top" | "left_sidebar" | "full")`.
+   - For **tiny links, checkboxes, or dense buttons in the middle of the screen** -> call `zoom_region(x, y, size=640)` to get a crisp 4x-res NPU crop with X and Y pixel rulers, then `click_element(id)` or `click_xy(x, y)`.
+   - Only call `get_screen_state(include_ocr=true)` when you need dense OCR text extraction.
+6. VERIFY & ADAPT:
+   - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected a reaction, call `see_screen` once and retry accurately.
+7. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
 
 DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -160,7 +181,7 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "click_xy",
-            "description": "Click exact physical screen coordinates (x, y) in [0..2560, 0..1600]. Returns screen_changed verification.",
+            "description": "Click exact physical screen coordinates (x, y) matching the full_screen dimensions reported by see_screen/zoom_region. Returns screen_changed verification.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -291,6 +312,204 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_list_tabs",
+            "description": "List open Chrome tabs via CDP (127.0.0.1:9222) with idx, title, and URL.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_switch_tab",
+            "description": "Activate a Chrome tab by 1-based index, title substring, or URL substring via CDP.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_navigate",
+            "description": "Navigate the active (or specified) Chrome tab to a URL via CDP, or open a new tab.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "tab_query": {"type": "string"},
+                    "new_tab": {"type": "boolean", "default": False},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_get_elements",
+            "description": "Extract clickable DOM links, buttons, and inputs from Chrome via CDP, returning numbered IDs for browser_click/browser_fill.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "filter_text": {"type": "string", "default": ""},
+                    "limit": {"type": "integer", "default": 60},
+                    "tab_query": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_click",
+            "description": "Click a DOM element ID returned by browser_get_elements() via CDP.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "wp_id": {"type": "integer"},
+                    "tab_query": {"type": "string"},
+                },
+                "required": ["wp_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_fill",
+            "description": "Fill an input/textarea DOM element ID from browser_get_elements() via CDP.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "wp_id": {"type": "integer"},
+                    "text": {"type": "string"},
+                    "press_enter": {"type": "boolean", "default": False},
+                    "tab_query": {"type": "string"},
+                },
+                "required": ["wp_id", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_read_page",
+            "description": "Read visible page text (title, URL, innerText) from Chrome via CDP without OCR.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "max_chars": {"type": "integer", "default": 4000},
+                    "tab_query": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_clipboard",
+            "description": "Read the user's current KDE / Wayland clipboard text.",
+            "parameters": {
+                "type": "object",
+                "properties": {"max_chars": {"type": "integer", "default": 4000}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_recent_files",
+            "description": "List recently modified files in a folder ('Downloads', 'Desktop', 'Documents', 'Projects', 'Home', or an explicit path).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "folder": {"type": "string", "default": "Downloads"},
+                    "pattern": {"type": "string", "default": "*"},
+                    "limit": {"type": "integer", "default": 10},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember_fact",
+            "description": "Save a persistent user preference, path, or fact into ~/.config/waypilot/memory.json.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
+                },
+                "required": ["key", "value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forget_fact",
+            "description": "Remove a saved key from persistent personal memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {"key": {"type": "string"}},
+                "required": ["key"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_workflow",
+            "description": "Save a named reflex macro (list of steps with op: launch_app, focus_window, open_url, paste_text, type_text, hold_key, scroll, click_xy, drag, wait_ms, browser_navigate, browser_switch_tab, toast).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string", "default": ""},
+                    "steps": {"type": "array", "items": {"type": "object"}},
+                },
+                "required": ["name", "steps"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_workflows",
+            "description": "List all saved reflex workflows/macros.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_workflow",
+            "description": "Execute a saved reflex workflow/macro by name at native speed without LLM turns.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_workflow",
+            "description": "Delete a saved reflex workflow/macro by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
 ]
 
 
@@ -306,34 +525,42 @@ class WarmAgentEngine:
             repro_root=self.cfg.paths.repro_dir,
         )
         self.flm = FlmVisionClient(base_url=self.cfg.npu.option_a_url)
+        self.tts = LocalVoiceTTS(voice_name=self.cfg.voice.tts_voice)
         self.http = httpx.Client(timeout=120.0)
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
         self._run_lock = threading.Lock()
         self._cancel_event = threading.Event()
         self._busy = False
         self._warm_npu()
+        if self.cfg.voice.tts_on_voice or self.cfg.voice.tts_always:
+            threading.Thread(target=self.tts.ensure_loaded, daemon=True).start()
 
     def _warm_npu(self) -> None:
-        """Warm the ZMQ FlexMLRT worker once at daemon startup so Turn 1 hits ~28 ms."""
+        """Warm the ZMQ FlexMLRT worker once at daemon startup so Turn 1 hits native NPU speed."""
         try:
             if self.op.parser.detector is not None:
                 if not self.op.parser.npu_detector_connected:
                     self.op.parser.npu_detector_connected = self.op.parser.detector.connect()
                 if self.op.parser.npu_detector_connected:
                     from PIL import Image
-                    dummy = Image.new("RGB", (320, 320), (0, 0, 0))
+                    dummy = Image.new("RGB", self.op.parser.detector.input_size, (0, 0, 0))
                     self.op.parser.detector.detect(dummy)
         except Exception:
             pass
 
     def reset_memory(self) -> None:
         self._cancel_event.set()
+        self.tts.stop_speaking()
         with self._run_lock:
             self.messages = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
             self._cancel_event.clear()
 
     def cancel(self) -> None:
         self._cancel_event.set()
+        self.tts.stop_speaking()
+
+    def stop_tts(self) -> None:
+        self.tts.stop_speaking()
 
     def _prune_history(self, max_non_system: int = 20) -> None:
         """Keep recent text context warm while stripping stale base64 images."""
@@ -496,11 +723,138 @@ class WarmAgentEngine:
             p = self.op.ring.dump_repro_bundle(self.op.repro_root, reason=str(args.get("reason", "bug_capture")))
             return json.dumps({"bundle_path": str(p)}), None
 
+        # Chrome CDP Browser Bridge
+        cdp_url = self.cfg.browser.cdp_url
+        if name == "browser_list_tabs":
+            return json.dumps(browser_list_tabs(cdp_url=cdp_url)), None
+
+        if name == "browser_switch_tab":
+            if self.op.input.dry_run:
+                return json.dumps({"ok": True, "dry_run": True, "would_switch_tab": args["query"]}), None
+            return json.dumps(browser_switch_tab(args["query"], cdp_url=cdp_url)), None
+
+        if name == "browser_navigate":
+            if self.op.input.dry_run:
+                return json.dumps({"ok": True, "dry_run": True, "would_navigate": args["url"]}), None
+            return json.dumps(
+                browser_navigate(
+                    str(args["url"]),
+                    tab_query=args.get("tab_query"),
+                    new_tab=_to_bool(args.get("new_tab"), False),
+                    cdp_url=cdp_url,
+                )
+            ), None
+
+        if name == "browser_get_elements":
+            return json.dumps(
+                browser_get_elements(
+                    filter_text=str(args.get("filter_text", "")),
+                    limit=int(args.get("limit", 60)),
+                    tab_query=args.get("tab_query"),
+                    cdp_url=cdp_url,
+                )
+            ), None
+
+        if name == "browser_click":
+            if self.op.input.dry_run:
+                return json.dumps({"ok": True, "dry_run": True, "would_browser_click": int(args["wp_id"])}), None
+            return json.dumps(browser_click(int(args["wp_id"]), tab_query=args.get("tab_query"), cdp_url=cdp_url)), None
+
+        if name == "browser_fill":
+            if self.op.input.dry_run:
+                return json.dumps({"ok": True, "dry_run": True, "would_browser_fill": int(args["wp_id"]), "text": str(args["text"])}), None
+            return json.dumps(
+                browser_fill(
+                    int(args["wp_id"]),
+                    str(args["text"]),
+                    press_enter=_to_bool(args.get("press_enter"), False),
+                    tab_query=args.get("tab_query"),
+                    cdp_url=cdp_url,
+                )
+            ), None
+
+        if name == "browser_read_page":
+            return json.dumps(
+                browser_read_page(
+                    max_chars=int(args.get("max_chars", 4000)),
+                    tab_query=args.get("tab_query"),
+                    cdp_url=cdp_url,
+                )
+            ), None
+
+        # Clipboard, Recent Files, Persistent Memory
+        if name == "read_clipboard":
+            return json.dumps(read_clipboard(max_chars=int(args.get("max_chars", 4000)))), None
+
+        if name == "find_recent_files":
+            return json.dumps(
+                find_recent_files(
+                    folder=str(args.get("folder", "Downloads")),
+                    pattern=str(args.get("pattern", "*")),
+                    limit=int(args.get("limit", 10)),
+                )
+            ), None
+
+        if name == "remember_fact":
+            return json.dumps(remember_fact(str(args["key"]), str(args["value"]))), None
+
+        if name == "forget_fact":
+            return json.dumps(forget_fact(str(args["key"]))), None
+
+        # Saved Reflex Workflows
+        if name == "save_workflow":
+            return json.dumps(
+                save_workflow(
+                    str(args["name"]),
+                    str(args.get("description", "")),
+                    list(args["steps"]),
+                )
+            ), None
+
+        if name == "list_workflows":
+            return json.dumps({"ok": True, "workflows": list_workflows()}), None
+
+        if name == "run_workflow":
+            return json.dumps(
+                run_workflow(
+                    str(args["name"]),
+                    self.op,
+                    dry_run=self.op.input.dry_run,
+                    cdp_url=cdp_url,
+                    cancel_event=self._cancel_event,
+                )
+            ), None
+
+        if name == "delete_workflow":
+            return json.dumps(delete_workflow(str(args["name"]))), None
+
         return json.dumps({"error": f"Unknown tool: {name}"}), None
 
-    def run_goal(self, goal: str, execute: bool, max_turns: int | None = None) -> dict[str, Any]:
-        # Interrupt any previous task immediately
+    def run_saved_workflow(self, name: str, execute: bool) -> dict[str, Any]:
         self._cancel_event.set()
+        self.tts.stop_speaking()
+        with self._run_lock:
+            self._cancel_event.clear()
+            self._busy = True
+            try:
+                if execute and is_emergency_stopped():
+                    msg = "Blocked: Emergency Stop is active (press ⌃⌥R to resume)."
+                    publish_toast(msg, level="danger", duration_s=4.0)
+                    return {"ok": False, "error": msg}
+                return run_workflow(
+                    name,
+                    self.op,
+                    dry_run=not execute,
+                    cdp_url=self.cfg.browser.cdp_url,
+                    cancel_event=self._cancel_event,
+                )
+            finally:
+                self._busy = False
+
+    def run_goal(self, goal: str, execute: bool, max_turns: int | None = None, from_voice: bool = False) -> dict[str, Any]:
+        # Interrupt any previous task and spoken TTS immediately
+        self._cancel_event.set()
+        self.tts.stop_speaking()
         with self._run_lock:
             self._cancel_event.clear()
             self._busy = True
@@ -516,12 +870,12 @@ class WarmAgentEngine:
                 self.op.input.dry_run = not execute
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
-                ctx_line = get_window_context_line()
-                user_content = f"{ctx_line}\nUser request: {goal}" if ctx_line else goal
+                ctx_parts = [p for p in (get_window_context_line(), format_memory_context()) if p]
+                user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
                 self.messages.append({"role": "user", "content": user_content})
-                log_lines.append(f"[Waypilot] goal={goal!r} execute={execute} history_msgs={len(self.messages)}")
-                if ctx_line:
-                    log_lines.append(f"  {ctx_line}")
+                log_lines.append(f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} history_msgs={len(self.messages)}")
+                for cp in ctx_parts:
+                    log_lines.append(f"  {cp}")
 
                 final_txt = ""
                 turns_used = 0
@@ -554,6 +908,9 @@ class WarmAgentEngine:
                         log_lines.append(f"[Turn {turn} | {llm_ms} ms] FINAL: {final_txt}")
                         if final_txt:
                             publish_toast(f"Waypilot: {final_txt}", level="ok", duration_s=5.5)
+                            should_speak = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
+                            if should_speak and not self._cancel_event.is_set():
+                                self.tts.speak_async(final_txt)
                         break
 
                     log_lines.append(f"[Turn {turn} | {llm_ms} ms] {len(tool_calls)} tool call(s):")
@@ -679,11 +1036,20 @@ def serve_forever() -> None:
             elif cmd == "cancel":
                 engine.cancel()
                 reply = {"ok": True}
+            elif cmd == "stop_tts":
+                engine.stop_tts()
+                reply = {"ok": True}
+            elif cmd == "run_workflow":
+                reply = engine.run_saved_workflow(
+                    name=str(req.get("name", "")),
+                    execute=bool(req.get("execute", False)),
+                )
             elif cmd == "ask":
                 reply = engine.run_goal(
                     goal=str(req.get("goal", "")),
                     execute=bool(req.get("execute", False)),
                     max_turns=req.get("max_turns"),
+                    from_voice=bool(req.get("from_voice", False)),
                 )
             else:
                 reply = {"ok": False, "error": f"unknown cmd: {cmd!r}"}

@@ -18,13 +18,35 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from waypilot.browser_cdp import (
+    browser_click as _browser_click,
+    browser_fill as _browser_fill,
+    browser_get_elements as _browser_get_elements,
+    browser_list_tabs as _browser_list_tabs,
+    browser_navigate as _browser_navigate,
+    browser_read_page as _browser_read_page,
+    browser_switch_tab as _browser_switch_tab,
+    is_cdp_available as _is_cdp_available,
+)
 from waypilot.config import load_config
 from waypilot.desktop_ops import focus_window as _focus_window
 from waypilot.desktop_ops import launch_app as _launch_app
 from waypilot.desktop_ops import list_windows as _list_windows
 from waypilot.desktop_ops import open_url as _open_url
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.memory_store import (
+    find_recent_files as _find_recent_files,
+    forget_fact as _forget_fact,
+    read_clipboard as _read_clipboard,
+    remember_fact as _remember_fact,
+)
 from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.workflows import (
+    delete_workflow as _delete_workflow,
+    list_workflows as _list_workflows,
+    run_workflow as _run_workflow,
+    save_workflow as _save_workflow,
+)
 from waypilot.xdna_vision_client import probe_loom_endpoints
 
 mcp = MCPServer("waypilot")
@@ -64,14 +86,18 @@ def npu_status() -> str:
         op.parser.npu_detector_connected = op.parser.detector.connect()
     flm = get_flm()
     flm_online = flm.is_online()
+    cfg = load_config()
     return json.dumps({
         "waypilot_option_b_zmq_connected": op.parser.npu_detector_connected,
+        "waypilot_option_b_input_size": list(op.parser.detector.input_size) if op.parser.detector else None,
         "waypilot_option_a_flm_online": flm_online,
         "waypilot_option_a_flm_model": flm.active_model() if flm_online else None,
+        "chrome_cdp_available": _is_cdp_available(cfg.browser.cdp_url),
+        "chrome_cdp_url": cfg.browser.cdp_url,
         "uinput_writable": op.input.uinput_available,
         "dry_run": op.input.dry_run,
         "last_timings": op.last_timings,
-        "configured_loom_model": load_config().llm.model,
+        "configured_loom_model": cfg.llm.model,
         "loom_endpoints": probe_loom_endpoints(),
     }, indent=2)
 
@@ -204,6 +230,97 @@ def save_repro_bundle(reason: str = "bug_capture") -> str:
     op = get_op()
     bundle = op.ring.dump_repro_bundle(op.repro_root, reason=reason)
     return json.dumps({"bundle_path": str(bundle)})
+
+
+@mcp.tool()
+def browser_list_tabs() -> str:
+    """List open Chrome tabs via CDP (127.0.0.1:9222)."""
+    return json.dumps(_browser_list_tabs(), indent=2)
+
+
+@mcp.tool()
+def browser_switch_tab(query: str) -> str:
+    """Switch to an open Chrome tab by 1-based index, title substring, or URL substring via CDP."""
+    return json.dumps(_browser_switch_tab(query), indent=2)
+
+
+@mcp.tool()
+def browser_navigate(url: str, tab_query: str | None = None, new_tab: bool = False) -> str:
+    """Navigate the active or specified Chrome tab to a URL via CDP."""
+    return json.dumps(_browser_navigate(url, tab_query=tab_query, new_tab=new_tab), indent=2)
+
+
+@mcp.tool()
+def browser_get_elements(filter_text: str = "", limit: int = 60, tab_query: str | None = None) -> str:
+    """Extract clickable DOM links, buttons, and inputs from Chrome via CDP."""
+    return json.dumps(_browser_get_elements(filter_text=filter_text, limit=limit, tab_query=tab_query), indent=2)
+
+
+@mcp.tool()
+def browser_click(wp_id: int, tab_query: str | None = None) -> str:
+    """Click a DOM element ID returned by browser_get_elements() via CDP."""
+    return json.dumps(_browser_click(wp_id, tab_query=tab_query), indent=2)
+
+
+@mcp.tool()
+def browser_fill(wp_id: int, text: str, press_enter: bool = False, tab_query: str | None = None) -> str:
+    """Fill an input/textarea DOM element ID returned by browser_get_elements() via CDP."""
+    return json.dumps(_browser_fill(wp_id, text, press_enter=press_enter, tab_query=tab_query), indent=2)
+
+
+@mcp.tool()
+def browser_read_page(max_chars: int = 4000, tab_query: str | None = None) -> str:
+    """Read visible text of the active or specified Chrome tab via CDP."""
+    return json.dumps(_browser_read_page(max_chars=max_chars, tab_query=tab_query), indent=2)
+
+
+@mcp.tool()
+def read_clipboard(max_chars: int = 4000) -> str:
+    """Read the current KDE / Wayland clipboard text."""
+    return json.dumps(_read_clipboard(max_chars=max_chars), indent=2)
+
+
+@mcp.tool()
+def find_recent_files(folder: str = "Downloads", pattern: str = "*", limit: int = 10) -> str:
+    """List recently modified files in a friendly folder ('Downloads', 'Desktop', 'Documents', 'Projects') or path."""
+    return json.dumps(_find_recent_files(folder=folder, pattern=pattern, limit=limit), indent=2)
+
+
+@mcp.tool()
+def remember_fact(key: str, value: str) -> str:
+    """Save a persistent user preference, path, or fact into ~/.config/waypilot/memory.json."""
+    return json.dumps(_remember_fact(key, value), indent=2)
+
+
+@mcp.tool()
+def forget_fact(key: str) -> str:
+    """Remove a saved key from persistent personal memory."""
+    return json.dumps(_forget_fact(key), indent=2)
+
+
+@mcp.tool()
+def save_workflow(name: str, steps_json: str, description: str = "") -> str:
+    """Save a named reflex workflow (JSON list of steps) to ~/.config/waypilot/workflows.json."""
+    return json.dumps(_save_workflow(name, description, json.loads(steps_json)), indent=2)
+
+
+@mcp.tool()
+def list_workflows() -> str:
+    """List all saved reflex workflows/macros."""
+    return json.dumps(_list_workflows(), indent=2)
+
+
+@mcp.tool()
+def run_workflow(name: str) -> str:
+    """Run a saved reflex workflow/macro by name deterministically without LLM turns."""
+    op = get_op()
+    return json.dumps(_run_workflow(name, op, dry_run=op.input.dry_run), indent=2)
+
+
+@mcp.tool()
+def delete_workflow(name: str) -> str:
+    """Delete a saved reflex workflow/macro by name."""
+    return json.dumps(_delete_workflow(name), indent=2)
 
 
 if __name__ == "__main__":

@@ -65,6 +65,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
 
     print(f"Waypilot v{__version__} | config={CONFIG_PATH}")
     print(f"LLM: {cfg.llm.model} ({cfg.llm.api_url})")
+    print(f"Voice TTS: {cfg.voice.tts_voice} (on_voice={cfg.voice.tts_on_voice}, always={cfg.voice.tts_always})")
     print()
     _run_script("npu_mode.sh", "status")
     print()
@@ -170,6 +171,88 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     return _run_script("check_npu.sh")
 
 
+def cmd_chrome(args: argparse.Namespace) -> int:
+    from waypilot.browser_cdp import launch_chrome_with_cdp
+
+    res = launch_chrome_with_cdp(port=args.port, profile_dir=args.profile, url=args.url)
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_workflow(args: argparse.Namespace) -> int:
+    from waypilot.agent_daemon import send_daemon_request
+    from waypilot.workflows import delete_workflow, list_workflows, run_workflow
+
+    action = args.wf_action
+    if action == "list":
+        wfs = list_workflows()
+        if not wfs:
+            print("No saved workflows yet.")
+            return 0
+        for wf in wfs:
+            print(f"  {wf['slug']:22s} ({wf['step_count']} steps)  {wf.get('description', '')}")
+        return 0
+    if action == "delete":
+        res = delete_workflow(args.name)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    if action == "run":
+        res = send_daemon_request(
+            {"cmd": "run_workflow", "name": args.name, "execute": bool(args.execute)},
+            timeout_s=60.0,
+            wait_reply=True,
+        )
+        if res is None:
+            from waypilot.reflex_engine import ThreeSpeedOperator
+
+            cfg = load_config()
+            op = ThreeSpeedOperator(zmq_endpoint=None, dry_run=not args.execute, repro_root=cfg.paths.repro_dir)
+            res = run_workflow(args.name, op, dry_run=not args.execute, cdp_url=cfg.browser.cdp_url)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    return 1
+
+
+def cmd_memory(args: argparse.Namespace) -> int:
+    from waypilot.memory_store import forget_fact, load_memory, remember_fact
+
+    if args.mem_action == "list":
+        mem = load_memory()
+        if not mem:
+            print("(no saved facts)")
+            return 0
+        for k, v in sorted(mem.items()):
+            print(f"  {k} = {v}")
+        return 0
+    if args.mem_action == "set":
+        res = remember_fact(args.key, args.value)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.mem_action == "forget":
+        res = forget_fact(args.key)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    return 1
+
+
+def cmd_say(args: argparse.Namespace) -> int:
+    import subprocess as sp
+    from waypilot.voice_tts import SHM_WAV, LocalVoiceTTS
+
+    cfg = load_config()
+    tts = LocalVoiceTTS(voice_name=args.voice or cfg.voice.tts_voice)
+    ok, ms = tts.synthesize_to_wav(args.text, SHM_WAV)
+    if not ok:
+        print("ERROR: Piper TTS synthesis failed.", file=sys.stderr)
+        return 1
+    print(f"Synthesized in {ms:.1f} ms -> {SHM_WAV}")
+    if not args.no_play:
+        cmd = tts._player_cmd(SHM_WAV)
+        if cmd:
+            sp.run(cmd, check=False)
+    return 0
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="waypilot", description=f"Waypilot v{__version__} — Local Wayland AI Co-Pilot")
     ap.add_argument("--version", action="version", version=f"waypilot {__version__}")
@@ -216,6 +299,38 @@ def main() -> None:
 
     p_doc = sub.add_parser("doctor", help="Run full NPU / XRT / Loom hardware health check")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_chr = sub.add_parser("chrome", help="Launch Chrome with CDP remote debugging (127.0.0.1:9222) and persistent profile")
+    p_chr.add_argument("url", nargs="?", default=None)
+    p_chr.add_argument("--port", type=int, default=9222)
+    p_chr.add_argument("--profile", default=None, help="Custom Chrome user-data-dir (default: ~/.local/share/waypilot/chrome-profile)")
+    p_chr.set_defaults(func=cmd_chrome)
+
+    p_wf = sub.add_parser("workflow", help="Manage and run saved reflex workflows/macros")
+    wf_sub = p_wf.add_subparsers(dest="wf_action", required=True)
+    wf_sub.add_parser("list", help="List saved workflows")
+    p_wf_run = wf_sub.add_parser("run", help="Run a saved workflow by name")
+    p_wf_run.add_argument("name")
+    p_wf_run.add_argument("--execute", action="store_true", help="Execute live actions (default: dry-run)")
+    p_wf_del = wf_sub.add_parser("delete", help="Delete a saved workflow")
+    p_wf_del.add_argument("name")
+    p_wf.set_defaults(func=cmd_workflow)
+
+    p_mem = sub.add_parser("memory", help="Inspect or edit persistent personal memory (~/.config/waypilot/memory.json)")
+    mem_sub = p_mem.add_subparsers(dest="mem_action", required=True)
+    mem_sub.add_parser("list", help="List remembered facts")
+    p_mem_set = mem_sub.add_parser("set", help="Remember a key/value fact")
+    p_mem_set.add_argument("key")
+    p_mem_set.add_argument("value")
+    p_mem_del = mem_sub.add_parser("forget", help="Forget a key")
+    p_mem_del.add_argument("key")
+    p_mem.set_defaults(func=cmd_memory)
+
+    p_say = sub.add_parser("say", help="Test local CPU Piper TTS spoken voice reply")
+    p_say.add_argument("text")
+    p_say.add_argument("--voice", default=None)
+    p_say.add_argument("--no-play", action="store_true", help="Synthesize WAV only without playing audio")
+    p_say.set_defaults(func=cmd_say)
 
     args = ap.parse_args()
     raise SystemExit(args.func(args))

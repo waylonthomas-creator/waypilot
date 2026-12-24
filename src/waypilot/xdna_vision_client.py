@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,17 @@ class ScreenElement:
         return f'[{self.id}] {self.kind} "{self.label}" center=({self.cx},{self.cy}) box=({x1},{y1},{x2},{y2}) conf={self.score:.2f}'
 
 
+def infer_model_input_size(model_path: Path | None, default: tuple[int, int] = (320, 320)) -> tuple[int, int]:
+    """Infer square YOLO ONNX input resolution (e.g. 640 or 320) from filename or ONNX metadata."""
+    if model_path is None:
+        return default
+    m = re.search(r"(?:^|[-_])(320|416|512|640|768|960|1024)(?:$|[-_.])", model_path.stem)
+    if m:
+        sz = int(m.group(1))
+        return (sz, sz)
+    return default
+
+
 class XdnaZmqDetector:
     """Client for the XDNA 2 FlexMLRT YOLO ZMQ sidecar (frigate-xdna protocol)."""
 
@@ -47,12 +59,12 @@ class XdnaZmqDetector:
         self,
         endpoint: str = "tcp://127.0.0.1:5555",
         model_path: str | Path | None = None,
-        input_size: tuple[int, int] = (320, 320),
+        input_size: tuple[int, int] | None = None,
         timeout_ms: int = 2000,
     ) -> None:
         self.endpoint = endpoint
         self.model_path = Path(model_path) if model_path else None
-        self.input_size = input_size
+        self.input_size = input_size if input_size is not None else infer_model_input_size(self.model_path)
         self.timeout_ms = timeout_ms
         self._ctx = zmq.Context.instance()
         self._sock: zmq.Socket | None = None
@@ -71,6 +83,13 @@ class XdnaZmqDetector:
         try:
             sock.send_multipart([json.dumps({"model_request": True}).encode()])
             reply = json.loads(sock.recv().decode())
+            if isinstance(reply.get("input_shape"), list) and len(reply["input_shape"]) == 4:
+                self.input_size = (int(reply["input_shape"][3]), int(reply["input_shape"][2]))
+            elif reply.get("width") and reply.get("height"):
+                self.input_size = (int(reply["width"]), int(reply["height"]))
+            elif isinstance(reply.get("model_name"), str):
+                inferred = infer_model_input_size(Path(reply["model_name"]), default=self.input_size)
+                self.input_size = inferred
             if reply.get("model_loaded"):
                 self._ready = True
                 return True
