@@ -33,7 +33,7 @@ class LlmConfig:
 @dataclass
 class NpuConfig:
     default_mode: str = "option-b"
-    option_b_model: str = "omniparser-icon-320"
+    option_b_model: str = "omniparser-icon-640"
     option_b_zmq: str = "tcp://127.0.0.1:5555"
     option_a_model: str = "minicpm-v-4.7:1b"
     option_a_url: str = "http://127.0.0.1:52625/v1"
@@ -49,6 +49,14 @@ class ControlConfig:
 class VoiceConfig:
     whisper_model: str = "base.en"
     cpu_threads: int = 8
+    tts_on_voice: bool = True
+    tts_always: bool = False
+    tts_voice: str = "en_US-lessac-medium"
+
+
+@dataclass
+class BrowserConfig:
+    cdp_url: str = "http://127.0.0.1:9222"
 
 
 @dataclass
@@ -58,6 +66,7 @@ class WaypilotConfig:
     npu: NpuConfig = field(default_factory=NpuConfig)
     control: ControlConfig = field(default_factory=ControlConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    browser: BrowserConfig = field(default_factory=BrowserConfig)
 
     @property
     def option_b_onnx(self) -> Path:
@@ -89,6 +98,11 @@ class WaypilotConfig:
             "[voice]\n"
             f'whisper_model = "{self.voice.whisper_model}"\n'
             f"cpu_threads = {self.voice.cpu_threads}\n"
+            f"tts_on_voice = {'true' if self.voice.tts_on_voice else 'false'}\n"
+            f"tts_always = {'true' if self.voice.tts_always else 'false'}\n"
+            f'tts_voice = "{self.voice.tts_voice}"\n\n'
+            "[browser]\n"
+            f'cdp_url = "{self.browser.cdp_url}"\n'
         )
 
 
@@ -139,6 +153,12 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         v = raw.get("voice", {})
         cfg.voice.whisper_model = str(v.get("whisper_model", cfg.voice.whisper_model))
         cfg.voice.cpu_threads = int(v.get("cpu_threads", cfg.voice.cpu_threads))
+        cfg.voice.tts_on_voice = bool(v.get("tts_on_voice", cfg.voice.tts_on_voice))
+        cfg.voice.tts_always = bool(v.get("tts_always", cfg.voice.tts_always))
+        cfg.voice.tts_voice = str(v.get("tts_voice", cfg.voice.tts_voice))
+
+        b = raw.get("browser", {})
+        cfg.browser.cdp_url = str(b.get("cdp_url", cfg.browser.cdp_url))
 
     # Environment overrides
     if os.environ.get("LOOM_API"):
@@ -149,6 +169,8 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.npu.option_b_zmq = os.environ["XDNA_ZMQ"]
     if os.environ.get("FLM_URL"):
         cfg.npu.option_a_url = os.environ["FLM_URL"]
+    if os.environ.get("WAYPILOT_CDP_URL"):
+        cfg.browser.cdp_url = os.environ["WAYPILOT_CDP_URL"]
     if os.environ.get("WAYPILOT_DRY_RUN") == "1" or os.environ.get("XDNA_DRY_RUN") == "1":
         cfg.control.live_execute = False
 

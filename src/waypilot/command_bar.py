@@ -154,7 +154,7 @@ class CommandBarApp(Gtk.Application):
         row.append(mode_btn)
         outer.append(row)
 
-        hint = Gtk.Label(label="Qwen4-35B-A3B-Uncensored + XDNA 2 NPU  ·  Prefix '?' for dry-run  ·  ⌃⌥Esc (Ctrl+Win+Esc) = Instant E-Stop")
+        hint = Gtk.Label(label="Qwen4 + XDNA 2 NPU  ·  /run <macro>  ·  /reset  ·  '?' dry-run  ·  ⌃⌥Esc E-Stop")
         hint.add_css_class("hint")
         hint.set_xalign(0.0)
         outer.append(hint)
@@ -169,6 +169,27 @@ class CommandBarApp(Gtk.Application):
             if text.lower() in ("/reset", "reset memory", "/clear"):
                 if _send_agentd({"cmd": "reset"}):
                     _toast("Waypilot conversation memory cleared", level="info", duration_s=2.5)
+                return
+            if text.lower() in ("/workflows", "/macros"):
+                wf_file = Path.home() / ".config" / "waypilot" / "workflows.json"
+                names = []
+                if wf_file.is_file():
+                    try:
+                        names = sorted(json.loads(wf_file.read_text(encoding="utf-8")).keys())
+                    except Exception:
+                        names = []
+                msg = f"Saved macros: {', '.join(names)}" if names else "No saved workflows yet (ask Waypilot to save one!)"
+                _toast(msg, level="info", duration_s=5.0)
+                return
+            if text.lower().startswith("/run "):
+                wf_name = text[5:].strip()
+                if wf_name:
+                    _toast(f"Running workflow '{wf_name}'...", level="info", duration_s=3.0)
+                    if not _send_agentd({"cmd": "run_workflow", "name": wf_name, "execute": self.live_exec}):
+                        cmd = [str(VENV_BIN), "workflow", "run", wf_name]
+                        if self.live_exec:
+                            cmd.append("--execute")
+                        subprocess.Popen(cmd, env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 return
             execute = self.live_exec
             if text.startswith("?"):

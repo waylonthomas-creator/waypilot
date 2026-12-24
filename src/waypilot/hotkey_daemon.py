@@ -168,7 +168,7 @@ class SkydiveHotkeyDaemon:
             start_new_session=True,
         )
 
-    def _dispatch_qwen4(self, goal: str, source_label: str) -> None:
+    def _dispatch_qwen4(self, goal: str, source_label: str, from_voice: bool = False) -> None:
         if is_emergency_stopped():
             publish_toast("Blocked: E-STOP active (⌃⌥R to resume)", level="danger", duration_s=3.5)
             return
@@ -176,7 +176,7 @@ class SkydiveHotkeyDaemon:
         mode_lbl = "LIVE" if execute else "DRY-RUN"
         publish_toast(f"{source_label} ({mode_lbl}): {goal}", level="info", duration_s=5.0)
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
-        if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute}, timeout_s=1.0, wait_reply=False) is not None:
+        if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice}, timeout_s=1.0, wait_reply=False) is not None:
             return
         cmd = [str(WAYPILOT_BIN), "ask", goal]
         if execute:
@@ -190,6 +190,7 @@ class SkydiveHotkeyDaemon:
         if self._ptt_active:
             return
         self._ptt_active = True
+        send_daemon_request({"cmd": "stop_tts"}, timeout_s=0.2, wait_reply=False)
         self.recorder.start()
         publish_toast("LISTENING... (hold V, release to send to Qwen4)", level="info", duration_s=30.0)
         print("[hotkeys] PTT recording started...", flush=True)
@@ -211,7 +212,7 @@ class SkydiveHotkeyDaemon:
                 if not text:
                     publish_toast("No speech detected", level="info", duration_s=2.5)
                     return
-                self._dispatch_qwen4(text, source_label=f"Voice ({ms:.0f}ms)")
+                self._dispatch_qwen4(text, source_label=f"Voice ({ms:.0f}ms)", from_voice=True)
             except Exception as ex:
                 print(f"[hotkeys] PTT error: {ex}", flush=True)
                 publish_toast(f"Voice error: {ex}", level="danger", duration_s=4.0)
@@ -240,10 +241,11 @@ class SkydiveHotkeyDaemon:
                     publish_npu_badge("Opt-A: minicpm-v-4.7:1b")
                     publish_toast("XDNA2 NPU active: Option A (FastFlowLM)", level="ok", duration_s=3.5)
                 else:
-                    publish_toast("Switching XDNA2 NPU -> Option B (OmniParser v2)...", level="info", duration_s=4.0)
-                    subprocess.run([str(NPU_MODE_SCRIPT), "option-b", "omniparser-icon-320"], check=False)
-                    publish_npu_badge("Opt-B: XDNA2 Sidecar")
-                    publish_toast("XDNA2 NPU active: Option B (OmniParser v2)", level="ok", duration_s=3.5)
+                    cfg_now = load_config()
+                    publish_toast(f"Switching XDNA2 NPU -> Option B ({cfg_now.npu.option_b_model})...", level="info", duration_s=4.0)
+                    subprocess.run([str(NPU_MODE_SCRIPT), "option-b", cfg_now.npu.option_b_model], check=False)
+                    publish_npu_badge(f"Opt-B: {cfg_now.npu.option_b_model}")
+                    publish_toast(f"XDNA2 NPU active: Option B ({cfg_now.npu.option_b_model})", level="ok", duration_s=3.5)
             finally:
                 self._npu_toggle_lock.release()
 

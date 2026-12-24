@@ -3,7 +3,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODEL="${1:-omniparser-icon-320}"
+if [[ -n "${1:-}" ]]; then
+  MODEL="$1"
+else
+  MODEL="$("${ROOT_DIR}/.venv/bin/python" -c 'from waypilot.config import load_config; print(load_config().npu.option_b_model)' 2>/dev/null || echo omniparser-icon-320)"
+fi
 
 notify() {
   if command -v notify-send >/dev/null 2>&1; then
