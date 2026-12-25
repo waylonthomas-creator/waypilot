@@ -77,8 +77,9 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 
 | Physical Keys | macOS Label | Action |
 |---|---|---|
-| **`Left Ctrl` + `Left Win` + `Space`** | **`⌃⌥Space`** | **Type-to-Control** floating command bar (`LIVE EXEC` / `DRY-RUN` toggle; prefix `?` for one-off dry-run) |
-| **Hold `Left Ctrl` + `Left Win` + `V`** | **Hold `⌃⌥V`** | **Push-to-Talk Voice Control** (release `V` to transcribe & send to Qwen4) |
+| **`Left Ctrl` + `Left Win` + `Space`** | **`⌃⌥Space`** | **Type-to-Control** floating command bar (`LIVE EXEC` / `DRY-RUN`, `/dev`, `/scan`, `/run <macro>`, `/reset`) |
+| **Hold `Left Ctrl` + `Left Win` + `V`** | **Hold `⌃⌥V`** | **Push-to-Talk Voice Control** (release `V` to transcribe & send to Qwen4; replies spoken via Piper TTS) |
+| **`Left Ctrl` + `Left Win` + `D`** | **`⌃⌥D`** | **Developer Overlay Mode** (draws live click-through cyan NPU + green OCR boxes, red click dots & X/Y edge rulers on screen) |
 | **`Left Ctrl` + `Left Win` + `Esc`** | **`⌃⌥Esc`** | **Instant Emergency Stop** (blocks all `/dev/uinput` output in <1 ms) |
 | **`Left Ctrl` + `Left Win` + `R`** | **`⌃⌥R`** | **Resume** (`ARMED`) |
 | **`Left Ctrl` + `Left Win` + `B`** | **`⌃⌥B`** | **Bookmark Last 45 s** (dumps frames + keystrokes to `repro_bundles/`) |

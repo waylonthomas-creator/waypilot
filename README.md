@@ -26,6 +26,8 @@ waypilot chrome                 # Launch Chrome with CDP (127.0.0.1:9222) & pers
 waypilot workflow list          # List / run / delete saved reflex workflows (/run <macro>)
 waypilot memory list            # View / set / forget persistent personal memory
 waypilot say "Ready!"           # Test local CPU Piper TTS spoken reply
+waypilot dev on                 # Live Developer Overlay: draw clickable NPU + OCR boxes on screen
+waypilot dev watch              # Continuously refresh live clicking boxes on screen (Ctrl+C to stop)
 waypilot mode option-a          # Switch NPU to Option A (FastFlowLM VLM)
 waypilot mode option-b          # Switch NPU back to Option B (OmniParser v2)
 waypilot mcp                    # Start MCP 2.x stdio server (33 tools)
@@ -35,8 +37,9 @@ waypilot stop                   # Stop all Waypilot services and NPU runtimes
 
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
 
-- **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN`, `/run <macro>`, `/workflows`, `/reset`)
+- **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN`, `/dev`, `/scan`, `/run <macro>`, `/workflows`, `/reset`)
 - **Hold `⌃⌥V`** — Push-to-Talk Voice Control (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
+- **`⌃⌥D`** — Toggle **Developer Overlay Mode** (draws live cyan NPU icon boxes + green OCR text boxes + red click dots + X/Y rulers directly on screen, 100% click-through)
 - **`⌃⌥Esc`** — Instant Emergency Stop (<1 ms `/dev/uinput` lock + stops TTS & active task)
 - **`⌃⌥R`** — Resume (`ARMED`)
 - **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames + keystrokes to `repro_bundles/`

@@ -106,6 +106,9 @@ class SkydiveOverlayApp(Gtk.Application):
             "pw_h": int(pw_meta.get("height", 1600)) if pw_meta else 1600,
             "reticle": ov.get("reticle"),
             "toast": ov.get("toast"),
+            "dev_mode": bool(ov.get("dev_mode", False)),
+            "dev_boxes": ov.get("dev_boxes"),
+            "dev_boxes_hidden_until": float(ov.get("dev_boxes_hidden_until", 0.0) or 0.0),
         }
         if self.area is not None:
             self.area.queue_draw()
@@ -132,9 +135,111 @@ class SkydiveOverlayApp(Gtk.Application):
         npu_badge = st.get("npu_badge", "XDNA2")
         pw_txt = "PW LIVE" if st.get("pw_live") else "PW OFF"
         status_txt = "E-STOP" if estop else "ARMED"
+        dev_mode = bool(st.get("dev_mode", False))
+        dev_boxes = st.get("dev_boxes")
+        hidden_until = float(st.get("dev_boxes_hidden_until", 0.0) or 0.0)
+
+        # 0. Developer / Test Mode Live Virtual Clicking Boxes (drawn underneath pill/toast, 100% click-through)
+        if now >= hidden_until:
+            if dev_mode:
+                # Subtle physical-pixel coordinate edge ticks along top and left edges
+                phys_w = int((dev_boxes or {}).get("screen_w") or st.get("pw_w", 2560))
+                phys_h = int((dev_boxes or {}).get("screen_h") or st.get("pw_h", 1600))
+                sx_r = width / max(1, phys_w)
+                sy_r = height / max(1, phys_h)
+                cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                cr.set_font_size(9.5)
+                cr.set_line_width(1.0)
+                for px_val in range(0, phys_w, 200):
+                    lx = px_val * sx_r
+                    cr.set_source_rgba(0.0, 0.88, 1.0, 0.45)
+                    cr.move_to(lx, 0)
+                    cr.line_to(lx, 10)
+                    cr.stroke()
+                    cr.set_source_rgba(0.85, 0.96, 1.0, 0.65)
+                    cr.move_to(lx + 2, 10)
+                    cr.show_text(str(px_val))
+                for py_val in range(200, phys_h, 200):
+                    ly = py_val * sy_r
+                    cr.set_source_rgba(1.0, 0.78, 0.20, 0.45)
+                    cr.move_to(0, ly)
+                    cr.line_to(10, ly)
+                    cr.stroke()
+                    cr.set_source_rgba(1.0, 0.90, 0.55, 0.70)
+                    cr.move_to(3, ly + 11)
+                    cr.show_text(str(py_val))
+
+            if isinstance(dev_boxes, dict) and now < float(dev_boxes.get("expires_at", 0.0)):
+                items = dev_boxes.get("items") or []
+                sw = max(1, int(dev_boxes.get("screen_w", st.get("pw_w", width))))
+                sh = max(1, int(dev_boxes.get("screen_h", st.get("pw_h", height))))
+                sx = width / sw
+                sy = height / sh
+                rem = float(dev_boxes.get("expires_at", now)) - now
+                fade = min(1.0, max(0.25, rem / 1.5))
+
+                cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                for item in items:
+                    x1 = float(item["x1"]) * sx
+                    y1 = float(item["y1"]) * sy
+                    x2 = float(item["x2"]) * sx
+                    y2 = float(item["y2"]) * sy
+                    cx = float(item["cx"]) * sx
+                    cy = float(item["cy"]) * sy
+                    bw = max(2.0, x2 - x1)
+                    bh = max(2.0, y2 - y1)
+                    kind = str(item.get("kind", "object"))
+                    is_text = kind == "text"
+
+                    # Subtle box fill + crisp border (cyan = NPU icon, lime-green = OCR text)
+                    if is_text:
+                        cr.set_source_rgba(0.18, 0.94, 0.45, 0.07 * fade)
+                    else:
+                        cr.set_source_rgba(0.0, 0.90, 1.0, 0.06 * fade)
+                    cr.rectangle(x1, y1, bw, bh)
+                    cr.fill()
+
+                    if is_text:
+                        cr.set_source_rgba(0.22, 0.96, 0.48, 0.82 * fade)
+                    else:
+                        cr.set_source_rgba(0.0, 0.92, 1.0, 0.85 * fade)
+                    cr.set_line_width(1.6)
+                    cr.rectangle(x1, y1, bw, bh)
+                    cr.stroke()
+
+                    # Exact click-center red dot with white halo
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.90 * fade)
+                    cr.arc(cx, cy, 3.6, 0, 2 * math.pi)
+                    cr.fill()
+                    cr.set_source_rgba(1.0, 0.20, 0.30, 0.95 * fade)
+                    cr.arc(cx, cy, 2.5, 0, 2 * math.pi)
+                    cr.fill()
+
+                    # Compact [id] badge (+ short text preview for OCR boxes)
+                    lbl = str(item.get("label", ""))
+                    if is_text and lbl:
+                        tag = f"{item['id']}:{lbl[:16]}"
+                    else:
+                        tag = str(item["id"])
+                    cr.set_font_size(10.0)
+                    te = cr.text_extents(tag)
+                    tw = te.width + 7.0
+                    th = 13.5
+                    bx = max(2.0, min(width - tw - 2.0, x1))
+                    by = max(2.0, y1 - th - 1.0)
+                    cr.set_source_rgba(0.04, 0.06, 0.10, 0.84 * fade)
+                    cr.rectangle(bx, by, tw, th)
+                    cr.fill()
+                    if is_text:
+                        cr.set_source_rgba(0.55, 1.0, 0.65, 0.98 * fade)
+                    else:
+                        cr.set_source_rgba(1.0, 0.95, 0.25, 0.98 * fade)
+                    cr.move_to(bx + 3.5, by + 10.2)
+                    cr.show_text(tag)
 
         # 1. Top-right translucent HUD pill
-        pill_text = f"{status_txt}  |  {npu_badge}  |  {pw_txt}  |  ^⌥Space Type · ^⌥V Voice · ^⌥Esc Stop"
+        dev_tag = "  |  DEV BOXES" if dev_mode else ""
+        pill_text = f"{status_txt}  |  {npu_badge}  |  {pw_txt}{dev_tag}  |  ^⌥Space Type · ^⌥V Voice · ^⌥D Dev · ^⌥Esc Stop"
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         cr.set_font_size(12.5)
         ext = cr.text_extents(pill_text)

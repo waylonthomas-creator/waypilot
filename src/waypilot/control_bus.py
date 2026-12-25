@@ -79,3 +79,94 @@ def publish_npu_badge(badge: str) -> None:
     cur["npu_badge"] = badge[:48]
     cur["badge_ts"] = time.time()
     _atomic_write(OVERLAY_PATH, cur)
+
+
+def is_dev_overlay_enabled() -> bool:
+    cur = read_overlay()
+    if "dev_mode" in cur:
+        return bool(cur["dev_mode"])
+    try:
+        from waypilot.config import load_config
+        return bool(load_config().control.dev_overlay)
+    except Exception:
+        return False
+
+
+def set_dev_overlay(enabled: bool, clear_boxes: bool = True) -> bool:
+    cur = read_overlay()
+    cur["dev_mode"] = bool(enabled)
+    if not enabled and clear_boxes:
+        cur.pop("dev_boxes", None)
+    _atomic_write(OVERLAY_PATH, cur)
+    publish_toast(
+        "Developer Overlay ON (cyan=NPU icons, green=OCR text, ⌃⌥D to toggle)"
+        if enabled
+        else "Developer Overlay OFF",
+        level="ok" if enabled else "info",
+        duration_s=3.0,
+    )
+    return bool(enabled)
+
+
+def has_visible_dev_boxes() -> bool:
+    cur = read_overlay()
+    db = cur.get("dev_boxes")
+    if not isinstance(db, dict):
+        return False
+    now = time.time()
+    return bool(db.get("items")) and now < float(db.get("expires_at", 0.0))
+
+
+def temporarily_hide_dev_boxes(hide_s: float = 0.25) -> bool:
+    """Briefly hide live dev boxes during screenshot capture so NPU/OCR never see drawn boxes."""
+    if not has_visible_dev_boxes():
+        return False
+    cur = read_overlay()
+    cur["dev_boxes_hidden_until"] = time.time() + max(0.05, float(hide_s))
+    _atomic_write(OVERLAY_PATH, cur)
+    return True
+
+
+def publish_dev_boxes(
+    elements: list[Any],
+    screen_size: tuple[int, int],
+    region: str = "full",
+    duration_s: float = 15.0,
+    force: bool = False,
+) -> bool:
+    """Publish clickable NPU + OCR boxes to the live click-through Wayland HUD overlay."""
+    if not force and not is_dev_overlay_enabled():
+        return False
+    cur = read_overlay()
+    items: list[dict[str, Any]] = []
+    for el in elements[:120]:
+        x1, y1, x2, y2 = el.bbox
+        items.append({
+            "id": int(el.id),
+            "kind": str(el.kind),
+            "label": str(el.label)[:36],
+            "x1": int(x1),
+            "y1": int(y1),
+            "x2": int(x2),
+            "y2": int(y2),
+            "cx": int(el.cx),
+            "cy": int(el.cy),
+            "score": round(float(el.score), 2),
+        })
+    cur["dev_boxes"] = {
+        "screen_w": int(screen_size[0]),
+        "screen_h": int(screen_size[1]),
+        "region": str(region),
+        "expires_at": time.time() + float(duration_s),
+        "items": items,
+    }
+    cur["dev_boxes_hidden_until"] = 0.0
+    _atomic_write(OVERLAY_PATH, cur)
+    return True
+
+
+def clear_dev_boxes() -> None:
+    cur = read_overlay()
+    if "dev_boxes" in cur:
+        cur.pop("dev_boxes", None)
+        _atomic_write(OVERLAY_PATH, cur)

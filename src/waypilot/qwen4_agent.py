@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -21,10 +22,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 from PIL import Image, ImageDraw
 
 from waypilot.config import load_config
-from waypilot.control_bus import publish_toast
+from waypilot.control_bus import publish_dev_boxes, publish_toast, temporarily_hide_dev_boxes
 from waypilot.flm_vision_client import FlmVisionClient
 from waypilot.reflex_engine import ThreeSpeedOperator
 
@@ -263,9 +265,112 @@ def _detect_tiled_region(
     return elements, round(total_ms, 2)
 
 
-def _render_som_image(op: ThreeSpeedOperator, region: str) -> tuple[str, str]:
-    """Capture screen + run XDNA 2 NPU OmniParser (tiled 4x res for taskbar/bars) + draw Set-of-Marks."""
-    img, cap_ms = op.capturer.capture(active_window=False)
+def _capture_clean_frame(op: ThreeSpeedOperator) -> tuple[Image.Image, float]:
+    """Capture screen via PipeWire; briefly hides live dev boxes first to prevent feedback loops."""
+    if temporarily_hide_dev_boxes(hide_s=0.30):
+        time.sleep(0.08)
+    return op.capturer.capture(active_window=False)
+
+
+def _detect_ocr_region(
+    op: ThreeSpeedOperator,
+    img: Image.Image,
+    crop_box: tuple[int, int, int, int],
+) -> tuple[list[Any], float]:
+    """Run fast Zen 5 RapidOCR on crop_box (downscaled <=1280px wide) and return full-screen ScreenElements."""
+    from waypilot.xdna_vision_client import ScreenElement
+
+    cx1, cy1, cx2, cy2 = crop_box
+    sub = img.crop(crop_box).convert("RGB")
+    sw, sh = sub.size
+    max_w = 1280
+    if sw > max_w:
+        scale = max_w / sw
+        ocr_img = sub.resize((max_w, max(1, int(sh * scale))), Image.Resampling.BILINEAR)
+        inv = 1.0 / scale
+    else:
+        ocr_img = sub
+        inv = 1.0
+
+    t0 = time.perf_counter()
+    ocr_res, _ = op.parser.ocr(np.asarray(ocr_img))
+    ocr_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    out: list[ScreenElement] = []
+    if not ocr_res:
+        return out, ocr_ms
+
+    for box, text, score in ocr_res:
+        txt = str(text).strip()
+        if not txt or float(score) < 0.55:
+            continue
+        xs = [cx1 + int(pt[0] * inv) for pt in box]
+        ys = [cy1 + int(pt[1] * inv) for pt in box]
+        x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+        if (x2 - x1) < 8 or (y2 - y1) < 8:
+            continue
+        out.append(ScreenElement(
+            id=0,
+            kind="text",
+            label=txt[:64],
+            cx=(x1 + x2) // 2,
+            cy=(y1 + y2) // 2,
+            bbox=(x1, y1, x2, y2),
+            score=float(score),
+        ))
+    return out, ocr_ms
+
+
+def _merge_npu_and_ocr(npu_elements: list[Any], ocr_elements: list[Any]) -> list[Any]:
+    """Merge XDNA 2 NPU icon boxes + RapidOCR text boxes cleanly without duplicates."""
+    from waypilot.xdna_vision_client import ScreenElement
+
+    merged: list[ScreenElement] = [
+        ScreenElement(
+            id=0,
+            kind=el.kind,
+            label=el.label,
+            cx=el.cx,
+            cy=el.cy,
+            bbox=el.bbox,
+            score=el.score,
+        )
+        for el in npu_elements
+    ]
+
+    for ocr_el in ocr_elements:
+        matched_parent: ScreenElement | None = None
+        for obj in merged:
+            if obj.kind != "object":
+                continue
+            ox1, oy1, ox2, oy2 = obj.bbox
+            area = max(1, (ox2 - ox1) * (oy2 - oy1))
+            if area > 140000:
+                continue
+            if ox1 - 6 <= ocr_el.cx <= ox2 + 6 and oy1 - 6 <= ocr_el.cy <= oy2 + 6:
+                matched_parent = obj
+                break
+        if matched_parent is not None:
+            if matched_parent.label == "ui_icon":
+                matched_parent.label = f"ui_icon:{ocr_el.label[:28]}"
+        else:
+            merged.append(ocr_el)
+
+    merged.sort(key=lambda el: (el.bbox[1] // 36, el.bbox[0]))
+    for idx, el in enumerate(merged, start=1):
+        el.id = idx
+    return merged
+
+
+def _render_som_image(
+    op: ThreeSpeedOperator,
+    region: str,
+    include_ocr: bool = True,
+    publish_dev_force: bool = False,
+    dev_duration_s: float = 15.0,
+) -> tuple[str, str]:
+    """Capture screen + run XDNA 2 NPU OmniParser (parallel with RapidOCR text boxes) + draw X/Y rulers & grid."""
+    img, cap_ms = _capture_clean_frame(op)
     op.input.screen_width, op.input.screen_height = img.size
     op.last_image = img
     w, h = img.size
@@ -273,49 +378,88 @@ def _render_som_image(op: ThreeSpeedOperator, region: str) -> tuple[str, str]:
     if region == "taskbar":
         crop_box = (0, max(0, h - 130), w, h)
     elif region == "top":
-        crop_box = (0, 0, w, min(h, 240))
+        crop_box = (0, 0, w, min(h, 300))
     elif region == "left_sidebar":
         crop_box = (0, 0, min(w, 520), h)
     else:
         crop_box = (0, 0, w, h)
 
-    if region in ("taskbar", "top", "left_sidebar"):
-        elements, npu_ms = _detect_tiled_region(op, img, crop_box)
-        op.last_elements = elements
-        timings = {"capture_ms": cap_ms, "capture_source": op.capturer.last_source, "xdna_tiled_ms": npu_ms}
-    else:
-        obs = op.observe(image=img, active_window=False, diff_only=False, include_ocr=False, include_atspi=False, note=f"see:{region}")
-        elements = op.last_elements
-        timings = obs["timings"]
-        timings["capture_ms"] = cap_ms
+    run_ocr = bool(include_ocr and region != "taskbar")
 
-    annot = img.copy()
-    draw = ImageDraw.Draw(annot)
-    for el in elements:
-        x1, y1, x2, y2 = el.bbox
-        draw.rectangle([x1, y1, x2, y2], outline=(0, 240, 255), width=3)
-        draw.ellipse([el.cx - 4, el.cy - 4, el.cx + 4, el.cy + 4], fill=(255, 40, 40), outline=(255, 255, 255), width=1)
-        tag = str(el.id)
-        bw = 10 + 8 * len(tag)
-        by = max(crop_box[1], y1 - 22)
-        draw.rectangle([x1, by, x1 + bw, by + 20], fill=(0, 0, 0))
-        draw.text((x1 + 4, by + 4), tag, fill=(255, 255, 0))
+    def _run_npu():
+        if region in ("taskbar", "top", "left_sidebar"):
+            return _detect_tiled_region(op, img, crop_box)
+        obs = op.observe(image=img, active_window=False, diff_only=False, include_ocr=False, include_atspi=False, note=f"see:{region}")
+        return list(op.last_elements), float(obs["timings"].get("xdna_yolo_ms", -1.0))
+
+    if run_ocr:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_npu = pool.submit(_run_npu)
+            f_ocr = pool.submit(_detect_ocr_region, op, img, crop_box)
+            npu_els, npu_ms = f_npu.result()
+            ocr_els, ocr_ms = f_ocr.result()
+        elements = _merge_npu_and_ocr(npu_els, ocr_els)
+    else:
+        npu_els, npu_ms = _run_npu()
+        ocr_ms = 0.0
+        elements = npu_els
+
+    op.last_elements = elements
+    timings = {
+        "capture_ms": cap_ms,
+        "capture_source": op.capturer.last_source,
+        "xdna_npu_ms": npu_ms,
+        "ocr_ms": ocr_ms,
+    }
+
+    # Publish boxes to live click-through Wayland HUD when Developer Overlay Mode is enabled
+    publish_dev_boxes(elements, (w, h), region=region, duration_s=dev_duration_s, force=publish_dev_force)
 
     cx1, cy1, cx2, cy2 = crop_box
-    cropped = annot.crop(crop_box)
+    cropped_rgba = img.crop(crop_box).convert("RGBA")
 
-    # Add top coordinate ruler strip so Qwen4 can also read exact physical X pixels
-    ruler_h = 26
-    canvas = Image.new("RGB", (cropped.width, cropped.height + ruler_h), (12, 14, 20))
-    canvas.paste(cropped, (0, ruler_h))
-    rdraw = ImageDraw.Draw(canvas)
+    # Subtle semi-transparent coordinate grid so Qwen4 can trace unboxed search bars directly to X & Y rulers
+    grid_layer = Image.new("RGBA", cropped_rgba.size, (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(grid_layer)
     step_x = 100 if region == "taskbar" else 200
-    for x in range(0, cropped.width, step_x):
-        abs_x = cx1 + x
-        rdraw.line([(x, 0), (x, ruler_h)], fill=(0, 220, 255), width=1)
-        rdraw.text((x + 3, 6), str(abs_x), fill=(255, 255, 255))
+    step_y = 60 if region in ("taskbar", "top") else 200
+    for gx in range(step_x, cropped_rgba.width, step_x):
+        gdraw.line([(gx, 0), (gx, cropped_rgba.height)], fill=(0, 220, 255, 42), width=1)
+    for gy in range(step_y, cropped_rgba.height, step_y):
+        gdraw.line([(0, gy), (cropped_rgba.width, gy)], fill=(255, 200, 60, 42), width=1)
+    annot = Image.alpha_composite(cropped_rgba, grid_layer).convert("RGB")
 
-    max_w = 1800 if region == "taskbar" else 1152
+    draw = ImageDraw.Draw(annot)
+    for el in elements:
+        x1, y1, x2, y2 = el.bbox[0] - cx1, el.bbox[1] - cy1, el.bbox[2] - cx1, el.bbox[3] - cy1
+        lcx, lcy = el.cx - cx1, el.cy - cy1
+        is_text = el.kind == "text"
+        box_color = (45, 235, 115) if is_text else (0, 240, 255)
+        tag_color = (140, 255, 170) if is_text else (255, 255, 0)
+        draw.rectangle([x1, y1, x2, y2], outline=box_color, width=2 if is_text else 3)
+        draw.ellipse([lcx - 4, lcy - 4, lcx + 4, lcy + 4], fill=(255, 40, 40), outline=(255, 255, 255), width=1)
+        tag = str(el.id)
+        bw = 10 + 8 * len(tag)
+        by = max(0, y1 - 21)
+        draw.rectangle([x1, by, x1 + bw, by + 19], fill=(0, 0, 0))
+        draw.text((x1 + 4, by + 4), tag, fill=tag_color)
+
+    # Add BOTH top X pixel ruler AND left Y pixel ruler in exact full-screen physical pixels
+    ruler_top = 26
+    ruler_left = 48
+    canvas = Image.new("RGB", (annot.width + ruler_left, annot.height + ruler_top), (12, 14, 20))
+    canvas.paste(annot, (ruler_left, ruler_top))
+    rdraw = ImageDraw.Draw(canvas)
+    for x in range(0, annot.width, step_x):
+        abs_x = cx1 + x
+        rdraw.line([(ruler_left + x, 0), (ruler_left + x, ruler_top)], fill=(0, 220, 255), width=1)
+        rdraw.text((ruler_left + x + 3, 6), str(abs_x), fill=(240, 248, 255))
+    for y in range(0, annot.height, step_y):
+        abs_y = cy1 + y
+        rdraw.line([(0, ruler_top + y), (ruler_left, ruler_top + y)], fill=(255, 195, 55), width=1)
+        rdraw.text((4, ruler_top + y + 4), str(abs_y), fill=(255, 224, 130))
+
+    max_w = 1800 if region == "taskbar" else 1280
     if canvas.width > max_w:
         scale = max_w / canvas.width
         canvas = canvas.resize((max_w, max(1, int(canvas.height * scale))), Image.Resampling.BILINEAR)
@@ -327,8 +471,8 @@ def _render_som_image(op: ThreeSpeedOperator, region: str) -> tuple[str, str]:
     lines = [el.to_compact_line() for el in elements]
     summary = (
         f"Annotated {region} image (full_screen={w}x{h}, crop=({cx1},{cy1},{cx2},{cy2}), "
-        f"timings={timings}).\n"
-        f"XDNA 2 NPU boxes in this region ({len(lines)}):\n" + ("\n".join(lines) or "(none)")
+        f"timings={timings}). Cyan=NPU icon, Green=OCR text/input, Red dot=exact click center.\n"
+        f"Detected boxes in this region ({len(lines)}):\n" + ("\n".join(lines) or "(none)")
     )
     return summary, b64
 
@@ -339,7 +483,7 @@ def _render_zoom_image(op: ThreeSpeedOperator, center_x: int, center_y: int, siz
     """
     from waypilot.xdna_vision_client import ScreenElement
 
-    img, cap_ms = op.capturer.capture(active_window=False)
+    img, cap_ms = _capture_clean_frame(op)
     op.input.screen_width, op.input.screen_height = img.size
     op.last_image = img
     w, h = img.size
@@ -353,40 +497,43 @@ def _render_zoom_image(op: ThreeSpeedOperator, center_x: int, center_y: int, siz
     tile = img.crop((x0, y0, x1, y1))
 
     det = op.parser.detector
-    elements: list[ScreenElement] = []
+    npu_els: list[ScreenElement] = []
     npu_ms = -1.0
     if det is not None and op.parser.npu_detector_connected:
         is_omni = det.model_path is not None and "omniparser" in det.model_path.name.lower()
         labels = ["ui_icon", "unused"] if is_omni else None
         dets, ms = det.detect(tile, score_threshold=0.22 if is_omni else 0.30, labels=labels)
         npu_ms = round(ms, 2)
-        dets.sort(key=lambda d: (d["bbox"][1] // 30, d["bbox"][0]))
-        for idx, d in enumerate(dets, start=1):
+        for d in dets:
             bx1, by1, bx2, by2 = d["bbox"]
             ax1, ay1, ax2, ay2 = bx1 + x0, by1 + y0, bx2 + x0, by2 + y0
-            elements.append(ScreenElement(
-                id=idx, kind="object", label=d["label"],
+            npu_els.append(ScreenElement(
+                id=0, kind="object", label=d["label"],
                 cx=(ax1 + ax2) // 2, cy=(ay1 + ay2) // 2,
                 bbox=(ax1, ay1, ax2, ay2), score=d["score"],
             ))
+    ocr_els, ocr_ms = _detect_ocr_region(op, img, (x0, y0, x1, y1))
+    elements = _merge_npu_and_ocr(npu_els, ocr_els)
     op.last_elements = elements
+    publish_dev_boxes(elements, (w, h), region="zoom", duration_s=15.0)
 
     annot = tile.copy()
     draw = ImageDraw.Draw(annot)
     for el in elements:
         lx1, ly1, lx2, ly2 = el.bbox[0] - x0, el.bbox[1] - y0, el.bbox[2] - x0, el.bbox[3] - y0
         lcx, lcy = el.cx - x0, el.cy - y0
-        draw.rectangle([lx1, ly1, lx2, ly2], outline=(0, 240, 255), width=2)
+        is_text = el.kind == "text"
+        draw.rectangle([lx1, ly1, lx2, ly2], outline=(45, 235, 115) if is_text else (0, 240, 255), width=2)
         draw.ellipse([lcx - 4, lcy - 4, lcx + 4, lcy + 4], fill=(255, 40, 40), outline=(255, 255, 255), width=1)
         tag = str(el.id)
         bw = 10 + 7 * len(tag)
         by = max(0, ly1 - 20)
         draw.rectangle([lx1, by, lx1 + bw, by + 18], fill=(0, 0, 0))
-        draw.text((lx1 + 3, by + 3), tag, fill=(255, 255, 0))
+        draw.text((lx1 + 3, by + 3), tag, fill=(140, 255, 170) if is_text else (255, 255, 0))
 
     # Add top X ruler + left Y ruler in exact full-screen physical pixels
     ruler_top = 24
-    ruler_left = 44
+    ruler_left = 48
     canvas = Image.new("RGB", (annot.width + ruler_left, annot.height + ruler_top), (12, 14, 20))
     canvas.paste(annot, (ruler_left, ruler_top))
     rdraw = ImageDraw.Draw(canvas)
@@ -394,8 +541,8 @@ def _render_zoom_image(op: ThreeSpeedOperator, center_x: int, center_y: int, siz
         rdraw.line([(ruler_left + dx, 0), (ruler_left + dx, ruler_top)], fill=(0, 220, 255), width=1)
         rdraw.text((ruler_left + dx + 3, 5), str(x0 + dx), fill=(255, 255, 255))
     for dy in range(0, annot.height, 80):
-        rdraw.line([(0, ruler_top + dy), (ruler_left, ruler_top + dy)], fill=(0, 220, 255), width=1)
-        rdraw.text((3, ruler_top + dy + 3), str(y0 + dy), fill=(255, 255, 255))
+        rdraw.line([(0, ruler_top + dy), (ruler_left, ruler_top + dy)], fill=(255, 195, 55), width=1)
+        rdraw.text((4, ruler_top + dy + 3), str(y0 + dy), fill=(255, 224, 130))
 
     buf = io.BytesIO()
     canvas.save(buf, format="JPEG", quality=90)
@@ -404,8 +551,8 @@ def _render_zoom_image(op: ThreeSpeedOperator, center_x: int, center_y: int, siz
     lines = [el.to_compact_line() for el in elements]
     summary = (
         f"Zoomed {size}x{size} region crop=({x0},{y0},{x1},{y1}) on {w}x{h} screen "
-        f"(capture={cap_ms}ms, npu_zoom={npu_ms}ms).\n"
-        f"High-res XDNA 2 NPU boxes ({len(lines)} — IDs map directly to full-screen coords):\n"
+        f"(capture={cap_ms}ms, npu_zoom={npu_ms}ms, ocr={ocr_ms}ms).\n"
+        f"High-res boxes ({len(lines)} — IDs map directly to full-screen coords):\n"
         + ("\n".join(lines) or "(none — read exact X/Y from the rulers and call click_xy)")
     )
     return summary, b64
@@ -504,7 +651,7 @@ def main() -> None:
                     "messages": messages,
                     "tools": TOOLS_SCHEMA,
                     "temperature": 0.1,
-                    "max_tokens": 512,
+                    "max_tokens": 1536,
                 },
             )
             resp.raise_for_status()

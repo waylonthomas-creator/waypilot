@@ -35,7 +35,14 @@ from evdev import ecodes as e
 from waypilot.agent_daemon import send_daemon_request
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import load_config
-from waypilot.control_bus import is_emergency_stopped, publish_npu_badge, publish_toast, set_emergency_stop
+from waypilot.control_bus import (
+    is_dev_overlay_enabled,
+    is_emergency_stopped,
+    publish_npu_badge,
+    publish_toast,
+    set_dev_overlay,
+    set_emergency_stop,
+)
 from waypilot.ring_buffer import DebugRingBuffer
 from waypilot.voice_asr import LocalVoiceASR, PushToTalkRecorder
 
@@ -229,6 +236,21 @@ class SkydiveHotkeyDaemon:
         publish_toast(msg, level="ok", duration_s=4.0)
         notify("Waypilot Repro Bookmarked", str(bundle))
 
+    def _handle_toggle_dev(self) -> None:
+        def _worker():
+            res = send_daemon_request({"cmd": "dev_toggle", "scan": True, "duration_s": 25.0}, timeout_s=8.0, wait_reply=True)
+            if res is None:
+                set_dev_overlay(not is_dev_overlay_enabled())
+            elif res.get("dev_mode") and res.get("scan"):
+                sc = res["scan"]
+                publish_toast(
+                    f"DEV BOXES ON: {sc.get('npu_boxes', 0)} NPU (cyan) + {sc.get('ocr_boxes', 0)} OCR (green) in {sc.get('elapsed_ms', 0):.0f} ms",
+                    level="ok",
+                    duration_s=4.0,
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _handle_toggle_npu(self) -> None:
         def _worker():
             if not self._npu_toggle_lock.acquire(blocking=False):
@@ -290,7 +312,7 @@ class SkydiveHotkeyDaemon:
         for dev in kbds:
             sel.register(dev, selectors.EVENT_READ)
         print(f"[hotkeys] Watching {len(kbds)} keyboard(s): {[d.name for d in kbds]}", flush=True)
-        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | Hold ⌃⌥V=Voice | ⌃⌥Esc=E-STOP | ⌃⌥R=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
+        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | Hold ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥R=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
 
         try:
             while not self.stop_event.is_set():
@@ -325,6 +347,8 @@ class SkydiveHotkeyDaemon:
                                         threading.Thread(target=self._handle_bookmark, daemon=True).start()
                                     elif ev.code == e.KEY_N and self._debounced("npu_toggle", 2.0):
                                         self._handle_toggle_npu()
+                                    elif ev.code == e.KEY_D and self._debounced("dev_toggle", 0.6):
+                                        self._handle_toggle_dev()
                             elif ev.value == 0:  # key up
                                 self.pressed.discard(ev.code)
                                 if ev.code == e.KEY_V and self._ptt_active:
