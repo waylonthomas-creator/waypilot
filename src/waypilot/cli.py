@@ -253,6 +253,65 @@ def cmd_say(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dev(args: argparse.Namespace) -> int:
+    import time
+    from waypilot.agent_daemon import send_daemon_request
+    from waypilot.control_bus import is_dev_overlay_enabled, set_dev_overlay
+
+    action = args.dev_action
+    if action in ("on", "off", "toggle"):
+        wanted = True if action == "on" else (False if action == "off" else None)
+        res = send_daemon_request(
+            {"cmd": "dev_toggle", "enabled": wanted, "scan": (wanted is not False), "duration_s": 25.0},
+            timeout_s=10.0,
+            wait_reply=True,
+        )
+        if res is None:
+            new_state = (not is_dev_overlay_enabled()) if wanted is None else wanted
+            set_dev_overlay(new_state)
+            res = {"ok": True, "dev_mode": new_state}
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if action == "scan":
+        res = send_daemon_request(
+            {"cmd": "dev_scan", "region": args.region, "duration_s": args.duration, "include_ocr": not args.no_ocr},
+            timeout_s=15.0,
+            wait_reply=True,
+        )
+        if res is None:
+            print("ERROR: waypilot-agentd is not running (run 'waypilot start').", file=sys.stderr)
+            return 1
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if action == "watch":
+        set_dev_overlay(True, clear_boxes=False)
+        print(f"Live Developer Overlay active (region={args.region}, every {args.interval:.1f}s). Press Ctrl+C to stop.")
+        try:
+            while True:
+                res = send_daemon_request(
+                    {"cmd": "dev_scan", "region": args.region, "duration_s": max(3.0, args.interval + 2.0), "include_ocr": not args.no_ocr},
+                    timeout_s=15.0,
+                    wait_reply=True,
+                )
+                if res and res.get("ok"):
+                    print(
+                        f"  [dev watch] {res['npu_boxes']} NPU (cyan) + {res['ocr_boxes']} OCR (green) "
+                        f"in {res['elapsed_ms']} ms",
+                        flush=True,
+                    )
+                else:
+                    print("  [dev watch] agentd offline or busy", flush=True)
+                time.sleep(max(0.4, args.interval))
+        except KeyboardInterrupt:
+            set_dev_overlay(False, clear_boxes=True)
+            print("\nDeveloper Overlay stopped.")
+        return 0
+
+    return 1
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="waypilot", description=f"Waypilot v{__version__} — Local Wayland AI Co-Pilot")
     ap.add_argument("--version", action="version", version=f"waypilot {__version__}")
@@ -331,6 +390,21 @@ def main() -> None:
     p_say.add_argument("--voice", default=None)
     p_say.add_argument("--no-play", action="store_true", help="Synthesize WAV only without playing audio")
     p_say.set_defaults(func=cmd_say)
+
+    p_dev = sub.add_parser("dev", help="Developer / Test Mode: draw live NPU + OCR clicking boxes on screen")
+    dev_sub = p_dev.add_subparsers(dest="dev_action", required=True)
+    dev_sub.add_parser("on", help="Enable Developer Overlay Mode and run an immediate scan")
+    dev_sub.add_parser("off", help="Disable Developer Overlay Mode and clear boxes")
+    dev_sub.add_parser("toggle", help="Toggle Developer Overlay Mode")
+    p_dev_scan = dev_sub.add_parser("scan", help="Run a one-shot NPU + OCR scan and display boxes on screen")
+    p_dev_scan.add_argument("--region", choices=["full", "top", "taskbar", "left_sidebar"], default="full")
+    p_dev_scan.add_argument("--duration", type=float, default=15.0)
+    p_dev_scan.add_argument("--no-ocr", action="store_true")
+    p_dev_watch = dev_sub.add_parser("watch", help="Continuously refresh live clicking boxes on screen until Ctrl+C")
+    p_dev_watch.add_argument("--region", choices=["full", "top", "taskbar", "left_sidebar"], default="full")
+    p_dev_watch.add_argument("--interval", type=float, default=1.8)
+    p_dev_watch.add_argument("--no-ocr", action="store_true")
+    p_dev.set_defaults(func=cmd_dev)
 
     args = ap.parse_args()
     raise SystemExit(args.func(args))

@@ -68,10 +68,40 @@ def _scan_desktop_entries() -> list[dict[str, str]]:
 
 
 def launch_app(query: str) -> dict[str, Any]:
-    """Launch a desktop application by friendly name or .desktop ID (~15 ms)."""
+    """Launch a desktop application by friendly name or .desktop ID (~15 ms).
+
+    When ``[browser] auto_cdp_on_launch = true`` and launching Chrome, launches
+    (or focuses) the CDP-enabled Chrome window on port 9222 so DOM tab/form
+    control works seamlessly on websites like Amazon, Gmail, and YouTube.
+    """
     q = query.strip().lower()
     if not q:
         return {"ok": False, "error": "empty app query"}
+
+    if q in ("chrome", "google chrome", "google-chrome", "browser"):
+        try:
+            from waypilot.browser_cdp import is_cdp_available, launch_chrome_with_cdp
+            from waypilot.config import load_config
+
+            cfg = load_config()
+            if cfg.browser.auto_cdp_on_launch:
+                if is_cdp_available(cfg.browser.cdp_url):
+                    focus_window("chrome")
+                    return {
+                        "ok": True,
+                        "launched": "Google Chrome (CDP active)",
+                        "cdp_available": True,
+                        "cdp_url": cfg.browser.cdp_url,
+                    }
+                port = 9222
+                m = re.search(r":(\d+)", cfg.browser.cdp_url)
+                if m:
+                    port = int(m.group(1))
+                res = launch_chrome_with_cdp(port=port)
+                if res.get("ok"):
+                    return {**res, "cdp_available": True}
+        except Exception:
+            pass
 
     entries = _scan_desktop_entries()
     by_id = {e["id"].lower(): e for e in entries}
@@ -119,12 +149,27 @@ def launch_app(query: str) -> dict[str, Any]:
 
 
 def open_url(url: str) -> dict[str, Any]:
-    """Open a URL or local path in the default handler via xdg-open."""
+    """Open a URL or local path (prefers active CDP Chrome tab when available)."""
     u = url.strip()
     if not u:
         return {"ok": False, "error": "empty url"}
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", u) and not u.startswith("/"):
         u = "https://" + u
+
+    if u.startswith(("http://", "https://")):
+        try:
+            from waypilot.browser_cdp import browser_navigate, is_cdp_available
+            from waypilot.config import load_config
+
+            cfg = load_config()
+            if is_cdp_available(cfg.browser.cdp_url):
+                nav = browser_navigate(u, new_tab=True, cdp_url=cfg.browser.cdp_url)
+                if nav.get("ok"):
+                    focus_window("chrome")
+                    return {"ok": True, "opened": u, "via": "chrome_cdp", "cdp_available": True}
+        except Exception:
+            pass
+
     subprocess.Popen(
         ["xdg-open", u],
         stdout=subprocess.DEVNULL,

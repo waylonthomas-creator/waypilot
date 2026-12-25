@@ -154,7 +154,7 @@ class CommandBarApp(Gtk.Application):
         row.append(mode_btn)
         outer.append(row)
 
-        hint = Gtk.Label(label="Qwen4 + XDNA 2 NPU  ·  /run <macro>  ·  /reset  ·  '?' dry-run  ·  ⌃⌥Esc E-Stop")
+        hint = Gtk.Label(label="Qwen4 + XDNA 2 NPU  ·  /dev Boxes  ·  /run <macro>  ·  /reset  ·  '?' dry-run  ·  ⌃⌥Esc Stop")
         hint.add_css_class("hint")
         hint.set_xalign(0.0)
         outer.append(hint)
@@ -169,6 +169,13 @@ class CommandBarApp(Gtk.Application):
             if text.lower() in ("/reset", "reset memory", "/clear"):
                 if _send_agentd({"cmd": "reset"}):
                     _toast("Waypilot conversation memory cleared", level="info", duration_s=2.5)
+                return
+            if text.lower() in ("/dev", "/boxes", "/dev toggle"):
+                _send_agentd({"cmd": "dev_toggle", "scan": True, "duration_s": 25.0})
+                return
+            if text.lower() in ("/scan", "/dev scan"):
+                _toast("Scanning screen (XDNA 2 NPU + OCR)...", level="info", duration_s=2.0)
+                _send_agentd({"cmd": "dev_scan", "region": "full", "duration_s": 20.0})
                 return
             if text.lower() in ("/workflows", "/macros"):
                 wf_file = Path.home() / ".config" / "waypilot" / "workflows.json"

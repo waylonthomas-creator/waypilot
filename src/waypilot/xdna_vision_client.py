@@ -168,7 +168,7 @@ class FastScreenParser:
         zmq_endpoint: str | None = "tcp://127.0.0.1:5555",
         model_path: str | Path | None = None,
     ) -> None:
-        self.ocr = RapidOCR()
+        self.ocr = RapidOCR(use_cls=False, intra_op_num_threads=8)
         self.detector = XdnaZmqDetector(endpoint=zmq_endpoint, model_path=model_path) if zmq_endpoint else None
         self.npu_detector_connected = False
         if self.detector is not None:

@@ -32,7 +32,12 @@ from waypilot.browser_cdp import (
 )
 from waypilot.capture import compute_frame_delta
 from waypilot.config import load_config
-from waypilot.control_bus import is_emergency_stopped, publish_toast
+from waypilot.control_bus import (
+    is_dev_overlay_enabled,
+    is_emergency_stopped,
+    publish_toast,
+    set_dev_overlay,
+)
 from waypilot.desktop_ops import focus_window, get_window_context_line, launch_app, list_windows, open_url, show_desktop
 from waypilot.flm_vision_client import FlmVisionClient
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
@@ -64,10 +69,10 @@ Choose the fastest tool for each job:
    - Persist preferences/paths/facts across restarts -> `remember_fact(key, value)` / `forget_fact(key)` (auto-injected in `[User Memory]`).
 4. SAVED REFLEX WORKFLOWS (MACROS):
    - When the user asks to save or run a repeatable routine -> `save_workflow(name, description, steps)` / `list_workflows()` / `run_workflow(name)` / `delete_workflow(name)`.
-5. VISUAL CLICKING (PipeWire ~3 ms + XDNA 2 NPU OmniParser v2):
-   - For taskbar icons, logos, non-CDP web buttons, or anything visual -> call `see_screen(region="taskbar" | "top" | "left_sidebar" | "full")`.
-   - For **tiny links, checkboxes, or dense buttons in the middle of the screen** -> call `zoom_region(x, y, size=640)` to get a crisp 4x-res NPU crop with X and Y pixel rulers, then `click_element(id)` or `click_xy(x, y)`.
-   - Only call `get_screen_state(include_ocr=true)` when you need dense OCR text extraction.
+5. VISUAL CLICKING (PipeWire ~3 ms + XDNA 2 NPU OmniParser 640 + parallel RapidOCR):
+   - Call `see_screen(region="full" | "top" | "taskbar" | "left_sidebar")`. It returns an annotated image with **cyan NPU icon boxes**, **green OCR text/search-bar boxes** (e.g. `"Search Amazon"`), **red click-center dots**, AND **both Top X & Left Y pixel rulers + faint grid**.
+   - Prefer `click_element(id)` whenever a cyan or green box's red dot sits on your target; otherwise read exact X from the top ruler and Y from the left ruler and call `click_xy(x, y)`.
+   - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
    - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected a reaction, call `see_screen` once and retry accurately.
 7. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
@@ -121,11 +126,12 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "see_screen",
-            "description": "Fast visual capture via PipeWire (~3 ms) + XDNA 2 NPU OmniParser v2 Set-of-Marks boxes [id] + red click dots + pixel X ruler. Use region='taskbar' for bottom panel icons, 'top' for tabs/address bar, 'left_sidebar' for sidebars, or 'full' for the whole screen.",
+            "description": "Fast visual capture via PipeWire (~3 ms) + XDNA 2 NPU OmniParser 640 (cyan icon boxes) + parallel RapidOCR (green text/search-bar boxes) + red click dots + Top X & Left Y pixel rulers + grid. Use region='top' for search/address bars, 'taskbar' for bottom panel icons, 'left_sidebar' for sidebars, or 'full' for the whole screen.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "region": {"type": "string", "enum": ["full", "taskbar", "top", "left_sidebar"], "default": "full"},
+                    "include_ocr": {"type": "boolean", "default": True},
                 },
             },
         },
@@ -532,6 +538,8 @@ class WarmAgentEngine:
         self._cancel_event = threading.Event()
         self._busy = False
         self._warm_npu()
+        if self.cfg.control.dev_overlay:
+            set_dev_overlay(True, clear_boxes=False)
         if self.cfg.voice.tts_on_voice or self.cfg.voice.tts_always:
             threading.Thread(target=self.tts.ensure_loaded, daemon=True).start()
 
@@ -562,7 +570,7 @@ class WarmAgentEngine:
     def stop_tts(self) -> None:
         self.tts.stop_speaking()
 
-    def _prune_history(self, max_non_system: int = 20) -> None:
+    def _prune_history(self, max_non_system: int = 14) -> None:
         """Keep recent text context warm while stripping stale base64 images."""
         sys_msg = self.messages[0]
         rest = self.messages[1:]
@@ -616,7 +624,8 @@ class WarmAgentEngine:
 
         if name == "see_screen":
             region = str(args.get("region", "full"))
-            summary, b64 = _render_som_image(self.op, region)
+            include_ocr = _to_bool(args.get("include_ocr"), True)
+            summary, b64 = _render_som_image(self.op, region, include_ocr=include_ocr)
             return summary, b64
 
         if name == "zoom_region":
@@ -830,6 +839,32 @@ class WarmAgentEngine:
 
         return json.dumps({"error": f"Unknown tool: {name}"}), None
 
+    def dev_scan(self, region: str = "full", duration_s: float = 15.0, include_ocr: bool = True) -> dict[str, Any]:
+        """Run an instant NPU 640 + RapidOCR scan and render clickable boxes onto the live desktop overlay."""
+        with self._run_lock:
+            if self.op.parser.detector is not None and not self.op.parser.npu_detector_connected:
+                self.op.parser.npu_detector_connected = self.op.parser.detector.connect()
+            t0 = time.perf_counter()
+            summary, _b64 = _render_som_image(
+                self.op,
+                region,
+                include_ocr=include_ocr,
+                publish_dev_force=True,
+                dev_duration_s=duration_s,
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            npu_count = sum(1 for el in self.op.last_elements if el.kind == "object")
+            ocr_count = sum(1 for el in self.op.last_elements if el.kind == "text")
+            return {
+                "ok": True,
+                "region": region,
+                "total_boxes": len(self.op.last_elements),
+                "npu_boxes": npu_count,
+                "ocr_boxes": ocr_count,
+                "elapsed_ms": elapsed_ms,
+                "summary_head": summary.splitlines()[0] if summary else "",
+            }
+
     def run_saved_workflow(self, name: str, execute: bool) -> dict[str, Any]:
         self._cancel_event.set()
         self.tts.stop_speaking()
@@ -894,7 +929,7 @@ class WarmAgentEngine:
                             "messages": self.messages,
                             "tools": DAEMON_TOOLS_SCHEMA,
                             "temperature": self.cfg.llm.temperature,
-                            "max_tokens": 512,
+                            "max_tokens": 1536,
                         },
                     )
                     resp.raise_for_status()
@@ -905,6 +940,8 @@ class WarmAgentEngine:
                     tool_calls = msg.get("tool_calls") or []
                     if not tool_calls:
                         final_txt = (msg.get("content") or "").strip()
+                        if not final_txt and msg.get("reasoning_content"):
+                            final_txt = str(msg["reasoning_content"]).strip().splitlines()[-1][:220]
                         log_lines.append(f"[Turn {turn} | {llm_ms} ms] FINAL: {final_txt}")
                         if final_txt:
                             publish_toast(f"Waypilot: {final_txt}", level="ok", duration_s=5.5)
@@ -938,7 +975,7 @@ class WarmAgentEngine:
 
                     if pending_images:
                         parts: list[dict[str, Any]] = [
-                            {"type": "text", "text": "Here is the annotated Set-of-Marks image with numbered NPU boxes, red click dots, and top pixel X ruler. Execute the next action."}
+                            {"type": "text", "text": "Here is the annotated Set-of-Marks image with cyan NPU boxes, green OCR text boxes, red click dots, and both Top X & Left Y pixel rulers + grid. Execute the next action."}
                         ]
                         for _fn, b64 in pending_images:
                             parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
@@ -1039,6 +1076,20 @@ def serve_forever() -> None:
             elif cmd == "stop_tts":
                 engine.stop_tts()
                 reply = {"ok": True}
+            elif cmd == "dev_toggle":
+                wanted = req.get("enabled")
+                new_state = (not is_dev_overlay_enabled()) if wanted is None else bool(wanted)
+                set_dev_overlay(new_state, clear_boxes=not new_state)
+                scan_res = None
+                if new_state and req.get("scan", True):
+                    scan_res = engine.dev_scan(region=str(req.get("region", "full")), duration_s=float(req.get("duration_s", 20.0)))
+                reply = {"ok": True, "dev_mode": new_state, "scan": scan_res}
+            elif cmd == "dev_scan":
+                reply = engine.dev_scan(
+                    region=str(req.get("region", "full")),
+                    duration_s=float(req.get("duration_s", 15.0)),
+                    include_ocr=bool(req.get("include_ocr", True)),
+                )
             elif cmd == "run_workflow":
                 reply = engine.run_saved_workflow(
                     name=str(req.get("name", "")),

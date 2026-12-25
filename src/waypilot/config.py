@@ -43,6 +43,7 @@ class NpuConfig:
 class ControlConfig:
     live_execute: bool = True
     toshy_mac_shortcuts: bool = True
+    dev_overlay: bool = False
 
 
 @dataclass
@@ -57,6 +58,7 @@ class VoiceConfig:
 @dataclass
 class BrowserConfig:
     cdp_url: str = "http://127.0.0.1:9222"
+    auto_cdp_on_launch: bool = True
 
 
 @dataclass
@@ -94,7 +96,8 @@ class WaypilotConfig:
             f'option_a_url = "{self.npu.option_a_url}"\n\n'
             "[control]\n"
             f"live_execute = {'true' if self.control.live_execute else 'false'}\n"
-            f"toshy_mac_shortcuts = {'true' if self.control.toshy_mac_shortcuts else 'false'}\n\n"
+            f"toshy_mac_shortcuts = {'true' if self.control.toshy_mac_shortcuts else 'false'}\n"
+            f"dev_overlay = {'true' if self.control.dev_overlay else 'false'}\n\n"
             "[voice]\n"
             f'whisper_model = "{self.voice.whisper_model}"\n'
             f"cpu_threads = {self.voice.cpu_threads}\n"
@@ -103,6 +106,7 @@ class WaypilotConfig:
             f'tts_voice = "{self.voice.tts_voice}"\n\n'
             "[browser]\n"
             f'cdp_url = "{self.browser.cdp_url}"\n'
+            f"auto_cdp_on_launch = {'true' if self.browser.auto_cdp_on_launch else 'false'}\n"
         )
 
 
@@ -149,6 +153,7 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         c = raw.get("control", {})
         cfg.control.live_execute = bool(c.get("live_execute", cfg.control.live_execute))
         cfg.control.toshy_mac_shortcuts = bool(c.get("toshy_mac_shortcuts", cfg.control.toshy_mac_shortcuts))
+        cfg.control.dev_overlay = bool(c.get("dev_overlay", cfg.control.dev_overlay))
 
         v = raw.get("voice", {})
         cfg.voice.whisper_model = str(v.get("whisper_model", cfg.voice.whisper_model))
@@ -159,6 +164,7 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
 
         b = raw.get("browser", {})
         cfg.browser.cdp_url = str(b.get("cdp_url", cfg.browser.cdp_url))
+        cfg.browser.auto_cdp_on_launch = bool(b.get("auto_cdp_on_launch", cfg.browser.auto_cdp_on_launch))
 
     # Environment overrides
     if os.environ.get("LOOM_API"):
