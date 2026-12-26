@@ -95,6 +95,7 @@ class WaypilotConfig:
             f'option_a_model = "{self.npu.option_a_model}"\n'
             f'option_a_url = "{self.npu.option_a_url}"\n\n'
             "[control]\n"
+            "# Master switch: false forces dry-run everywhere (typed, voice, CLI, MCP, workflows)\n"
             f"live_execute = {'true' if self.control.live_execute else 'false'}\n"
             f"toshy_mac_shortcuts = {'true' if self.control.toshy_mac_shortcuts else 'false'}\n"
             f"dev_overlay = {'true' if self.control.dev_overlay else 'false'}\n\n"
@@ -128,7 +129,9 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         try:
             raw: dict[str, Any] = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
         except Exception:
+            # Unreadable config: the user may have asked for dry-run, so never assume live.
             raw = {}
+            cfg.control.live_execute = False
         p = raw.get("paths", {})
         if "project_root" in p:
             cfg.paths.project_root = _expand(p["project_root"])
@@ -151,7 +154,8 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.npu.option_a_url = str(n.get("option_a_url", cfg.npu.option_a_url))
 
         c = raw.get("control", {})
-        cfg.control.live_execute = bool(c.get("live_execute", cfg.control.live_execute))
+        # Only a real TOML `true` enables live actions (bool("false") would be True).
+        cfg.control.live_execute = c.get("live_execute", cfg.control.live_execute) is True
         cfg.control.toshy_mac_shortcuts = bool(c.get("toshy_mac_shortcuts", cfg.control.toshy_mac_shortcuts))
         cfg.control.dev_overlay = bool(c.get("dev_overlay", cfg.control.dev_overlay))
 
@@ -181,3 +185,16 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.control.live_execute = False
 
     return cfg
+
+
+def live_execution_allowed() -> bool:
+    """Master switch: False means nothing in Waypilot may act for real.
+
+    Re-reads the config on every call so long-running daemons obey an edit without a
+    restart. ``--execute``, the command bar button, and the saved exec_mode preference
+    can only choose dry-run on top of this; they can never override it.
+    """
+    try:
+        return load_config().control.live_execute
+    except Exception:
+        return False

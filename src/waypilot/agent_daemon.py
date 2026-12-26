@@ -31,7 +31,7 @@ from waypilot.browser_cdp import (
     browser_switch_tab,
 )
 from waypilot.capture import compute_frame_delta
-from waypilot.config import load_config
+from waypilot.config import live_execution_allowed, load_config
 from waypilot.control_bus import (
     is_dev_overlay_enabled,
     is_emergency_stopped,
@@ -866,6 +866,7 @@ class WarmAgentEngine:
             }
 
     def run_saved_workflow(self, name: str, execute: bool) -> dict[str, Any]:
+        execute = execute and live_execution_allowed()
         self._cancel_event.set()
         self.tts.stop_speaking()
         with self._run_lock:
@@ -887,6 +888,7 @@ class WarmAgentEngine:
                 self._busy = False
 
     def run_goal(self, goal: str, execute: bool, max_turns: int | None = None, from_voice: bool = False) -> dict[str, Any]:
+        execute = execute and live_execution_allowed()
         # Interrupt any previous task and spoken TTS immediately
         self._cancel_event.set()
         self.tts.stop_speaking()
