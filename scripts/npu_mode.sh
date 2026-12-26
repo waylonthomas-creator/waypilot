@@ -4,7 +4,7 @@
 # Usage:
 #   ./scripts/npu_mode.sh status
 #   ./scripts/npu_mode.sh option-a [minicpm-v-4.7:1b | qwen3vl-flash:4b | ...]
-#   ./scripts/npu_mode.sh option-b [yolov8n-320 | omniparser-icon-320 | ...]
+#   ./scripts/npu_mode.sh option-b [omniparser-icon-640 (default) | omniparser-icon-320 | yolov8n-320 | ...]
 #   ./scripts/npu_mode.sh loom [path/to/npu_model/model.json]
 #   ./scripts/npu_mode.sh off
 set -euo pipefail
@@ -39,7 +39,7 @@ case "$MODE" in
   option-b)
     "${ROOT_DIR}/scripts/stop_flm_vision.sh" >/dev/null 2>&1 || true
     "${ROOT_DIR}/scripts/stop_loom_npu.sh" >/dev/null 2>&1 || true
-    "${ROOT_DIR}/scripts/start_xdna_vision.sh" "${ARG:-yolov8n-320}"
+    "${ROOT_DIR}/scripts/start_xdna_vision.sh" "${ARG:-omniparser-icon-640}"
     ;;
   loom)
     "${ROOT_DIR}/scripts/stop_flm_vision.sh" >/dev/null 2>&1 || true
