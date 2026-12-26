@@ -55,7 +55,10 @@ def cmd_stop(_args: argparse.Namespace) -> int:
 
 
 def cmd_mode(args: argparse.Namespace) -> int:
-    extra = [args.model] if args.model else []
+    model = args.model
+    if not model and args.target == "option-b":
+        model = load_config().npu.option_b_model
+    extra = [model] if model else []
     return _run_script("npu_mode.sh", args.target, *extra)
 
 
