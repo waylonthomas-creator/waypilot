@@ -15,13 +15,15 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from waypilot.browser_cdp import browser_navigate, browser_switch_tab
 from waypilot.config import CONFIG_DIR
 from waypilot.control_bus import is_emergency_stopped, publish_toast
 from waypilot.desktop_ops import focus_window, launch_app, open_url
-from waypilot.reflex_engine import ThreeSpeedOperator
+
+if TYPE_CHECKING:
+    from waypilot.reflex_engine import ThreeSpeedOperator
 
 WORKFLOWS_PATH = CONFIG_DIR / "workflows.json"
 
@@ -143,6 +145,91 @@ def delete_workflow(name: str) -> dict[str, Any]:
     return {"ok": False, "error": f"No workflow named {name!r}", "available": sorted(data.keys())}
 
 
+def _run_step(
+    step: dict[str, Any],
+    wf: dict[str, Any],
+    op: ThreeSpeedOperator,
+    dry_run: bool,
+    cdp_url: str | None,
+) -> dict[str, Any]:
+    """Execute one workflow step and return its result (``ok`` is False when it failed)."""
+    kind = step["op"]
+    if kind == "wait_ms":
+        ms = max(0, min(15000, int(step.get("ms", 250))))
+        if not dry_run:
+            time.sleep(ms / 1000.0)
+        res = {"ok": True, "waited_ms": ms, "dry_run": dry_run}
+    elif kind == "launch_app":
+        q = str(step.get("query", ""))
+        res = {"ok": True, "dry_run": True, "would_launch": q} if dry_run else launch_app(q)
+    elif kind == "focus_window":
+        q = str(step.get("query", ""))
+        res = {"ok": True, "dry_run": True, "would_focus": q} if dry_run else focus_window(q)
+    elif kind == "open_url":
+        u = str(step.get("url", ""))
+        res = {"ok": True, "dry_run": True, "would_open": u} if dry_run else open_url(u)
+    elif kind == "browser_navigate":
+        u = str(step.get("url", ""))
+        if dry_run:
+            res = {"ok": True, "dry_run": True, "would_navigate": u}
+        else:
+            res = browser_navigate(u, tab_query=step.get("tab_query"), new_tab=bool(step.get("new_tab", False)), cdp_url=cdp_url)
+    elif kind == "browser_switch_tab":
+        q = step.get("query", "")
+        res = {"ok": True, "dry_run": True, "would_switch_tab": q} if dry_run else browser_switch_tab(q, cdp_url=cdp_url)
+    elif kind == "paste_text":
+        rec = op.input.paste_text(str(step.get("text", "")))
+        if step.get("press_enter") and not dry_run:
+            time.sleep(0.04)
+            op.input.hold_key("enter", hold_ms=40)
+        res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
+    elif kind == "type_text":
+        rec = op.input.type_text(str(step.get("text", "")))
+        res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
+    elif kind == "hold_key":
+        rec = op.input.hold_key(str(step.get("key", "")), hold_ms=int(step.get("hold_ms", 60)))
+        res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
+    elif kind == "scroll":
+        rec = op.input.scroll(
+            int(step.get("clicks", -3)),
+            x=int(step["x"]) if step.get("x") is not None else None,
+            y=int(step["y"]) if step.get("y") is not None else None,
+        )
+        res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
+    elif kind == "click_xy":
+        rec = op.input.click_abs(
+            int(step["x"]),
+            int(step["y"]),
+            button=str(step.get("button", "left")),
+            double=bool(step.get("double", False)),
+            label=str(step.get("label", wf["slug"])),
+        )
+        res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
+    elif kind == "drag":
+        rec = op.input.drag_abs(
+            int(step["x1"]), int(step["y1"]), int(step["x2"]), int(step["y2"]),
+            duration_ms=int(step.get("duration_ms", 260)),
+        )
+        res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
+    elif kind == "toast":
+        msg = str(step.get("message") or step.get("text") or wf["name"])
+        publish_toast(msg, level="ok", duration_s=3.5)
+        res = {"ok": True, "toast": msg}
+    else:
+        res = {"ok": False, "error": f"Unknown op {kind!r}"}
+    return res
+
+
+def _interrupted(wf: dict[str, Any], results: list[dict[str, Any]], completed: int) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "interrupted": True,
+        "workflow": wf["slug"],
+        "completed_steps": completed,
+        "results": results,
+    }
+
+
 def run_workflow(
     name: str,
     op: ThreeSpeedOperator,
@@ -150,7 +237,11 @@ def run_workflow(
     cdp_url: str | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Replay a saved workflow deterministically without LLM calls."""
+    """Replay a saved workflow deterministically without LLM calls.
+
+    Stops at the first step that fails and returns ``ok: False`` with
+    ``failed_step``, ``failed_op`` and ``error``.
+    """
     wf = get_workflow(name)
     if wf is None:
         return {
@@ -168,79 +259,35 @@ def run_workflow(
     try:
         for idx, step in enumerate(wf["steps"], start=1):
             if (cancel_event and cancel_event.is_set()) or (not dry_run and is_emergency_stopped()):
-                return {
-                    "ok": False,
-                    "interrupted": True,
-                    "workflow": wf["slug"],
-                    "completed_steps": len(results),
-                    "results": results,
-                }
-            kind = step["op"]
-            if kind == "wait_ms":
-                ms = max(0, min(15000, int(step.get("ms", 250))))
-                if not dry_run:
-                    time.sleep(ms / 1000.0)
-                res: Any = {"ok": True, "waited_ms": ms, "dry_run": dry_run}
-            elif kind == "launch_app":
-                q = str(step.get("query", ""))
-                res = {"ok": True, "dry_run": True, "would_launch": q} if dry_run else launch_app(q)
-            elif kind == "focus_window":
-                q = str(step.get("query", ""))
-                res = {"ok": True, "dry_run": True, "would_focus": q} if dry_run else focus_window(q)
-            elif kind == "open_url":
-                u = str(step.get("url", ""))
-                res = {"ok": True, "dry_run": True, "would_open": u} if dry_run else open_url(u)
-            elif kind == "browser_navigate":
-                u = str(step.get("url", ""))
-                if dry_run:
-                    res = {"ok": True, "dry_run": True, "would_navigate": u}
-                else:
-                    res = browser_navigate(u, tab_query=step.get("tab_query"), new_tab=bool(step.get("new_tab", False)), cdp_url=cdp_url)
-            elif kind == "browser_switch_tab":
-                q = step.get("query", "")
-                res = {"ok": True, "dry_run": True, "would_switch_tab": q} if dry_run else browser_switch_tab(q, cdp_url=cdp_url)
-            elif kind == "paste_text":
-                rec = op.input.paste_text(str(step.get("text", "")))
-                if step.get("press_enter") and not dry_run:
-                    time.sleep(0.04)
-                    op.input.hold_key("enter", hold_ms=40)
-                res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
-            elif kind == "type_text":
-                rec = op.input.type_text(str(step.get("text", "")))
-                res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
-            elif kind == "hold_key":
-                rec = op.input.hold_key(str(step.get("key", "")), hold_ms=int(step.get("hold_ms", 60)))
-                res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
-            elif kind == "scroll":
-                rec = op.input.scroll(
-                    int(step.get("clicks", -3)),
-                    x=int(step["x"]) if step.get("x") is not None else None,
-                    y=int(step["y"]) if step.get("y") is not None else None,
-                )
-                res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
-            elif kind == "click_xy":
-                rec = op.input.click_abs(
-                    int(step["x"]),
-                    int(step["y"]),
-                    button=str(step.get("button", "left")),
-                    double=bool(step.get("double", False)),
-                    label=str(step.get("label", wf["slug"])),
-                )
-                res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
-            elif kind == "drag":
-                rec = op.input.drag_abs(
-                    int(step["x1"]), int(step["y1"]), int(step["x2"]), int(step["y2"]),
-                    duration_ms=int(step.get("duration_ms", 260)),
-                )
-                res = {"ok": True, "action": rec.action, "dry_run": rec.dry_run}
-            elif kind == "toast":
-                msg = str(step.get("message") or step.get("text") or wf["name"])
-                publish_toast(msg, level="ok", duration_s=3.5)
-                res = {"ok": True, "toast": msg}
-            else:
-                res = {"ok": False, "error": f"Unknown op {kind!r}"}
+                return _interrupted(wf, results, completed=len(results))
+            kind = str(step.get("op", "")) if isinstance(step, dict) else ""
+            try:
+                res = _run_step(step, wf, op, dry_run, cdp_url)
+            except KeyError as ex:
+                res = {"ok": False, "error": f"Missing required field {ex}"}
+            except Exception as ex:
+                res = {"ok": False, "error": str(ex) or type(ex).__name__}
 
             results.append({"step": idx, "op": kind, "result": res})
+            if not res.get("ok"):
+                if not dry_run and is_emergency_stopped():
+                    # Input is blocked because the user hit stop; keep the stop toast on screen.
+                    return _interrupted(wf, results, completed=idx - 1)
+                reason = str(res.get("error") or res.get("detail") or "step reported failure")
+                error = f"Step {idx} ({kind or 'unknown'}) failed: {reason}"
+                publish_toast(f"Workflow '{wf['slug']}' stopped. {error}", level="danger", duration_s=6.0)
+                return {
+                    "ok": False,
+                    "error": error,
+                    "workflow": wf["slug"],
+                    "dry_run": dry_run,
+                    "failed_step": idx,
+                    "failed_op": kind,
+                    "completed_steps": idx - 1,
+                    "total_steps": len(wf["steps"]),
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "results": results,
+                }
     finally:
         op.input.dry_run = prev_dry
 
