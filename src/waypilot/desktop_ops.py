@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from waypilot.config import live_execution_allowed
+
 APP_ALIASES: dict[str, list[str]] = {
     "chrome": ["google-chrome", "com.google.Chrome", "chromium"],
     "google chrome": ["google-chrome", "com.google.Chrome"],
@@ -77,6 +79,8 @@ def launch_app(query: str) -> dict[str, Any]:
     q = query.strip().lower()
     if not q:
         return {"ok": False, "error": "empty app query"}
+    if not live_execution_allowed():
+        return {"ok": True, "dry_run": True, "would_launch": query}
 
     if q in ("chrome", "google chrome", "google-chrome", "browser"):
         try:
@@ -153,6 +157,8 @@ def open_url(url: str) -> dict[str, Any]:
     u = url.strip()
     if not u:
         return {"ok": False, "error": "empty url"}
+    if not live_execution_allowed():
+        return {"ok": True, "dry_run": True, "would_open": url}
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", u) and not u.startswith("/"):
         u = "https://" + u
 
@@ -181,6 +187,8 @@ def open_url(url: str) -> dict[str, Any]:
 
 def set_clipboard(text: str) -> dict[str, Any]:
     """Set Wayland clipboard natively via KDE Klipper (qdbus6) or wl-copy."""
+    if not live_execution_allowed():
+        return {"ok": True, "dry_run": True, "would_copy_chars": len(text)}
     if shutil.which("qdbus6"):
         proc = subprocess.run(
             ["qdbus6", "org.kde.klipper", "/klipper", "setClipboardContents", text],
@@ -246,6 +254,8 @@ def focus_window(query: str) -> dict[str, Any]:
     q = query.strip().lower()
     if not q:
         return {"ok": False, "error": "empty window query"}
+    if not live_execution_allowed():
+        return {"ok": True, "dry_run": True, "would_focus": query}
     q_json = json.dumps(q)
     # KWin 6 uses workspace.windowList() & workspace.activeWindow = w
     js = f"""
@@ -370,6 +380,8 @@ def get_window_context_line() -> str:
 
 
 def show_desktop(showing: bool = True) -> dict[str, Any]:
+    if not live_execution_allowed():
+        return {"ok": True, "dry_run": True, "would_show_desktop": showing}
     if not shutil.which("qdbus6"):
         return {"ok": False, "error": "qdbus6 not found"}
     proc = subprocess.run(

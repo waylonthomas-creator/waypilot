@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from waypilot.browser_cdp import browser_navigate, browser_switch_tab
-from waypilot.config import CONFIG_DIR
+from waypilot.config import CONFIG_DIR, live_execution_allowed
 from waypilot.control_bus import is_emergency_stopped, publish_toast
 from waypilot.desktop_ops import focus_window, launch_app, open_url
 from waypilot.reflex_engine import ThreeSpeedOperator
@@ -159,8 +159,9 @@ def run_workflow(
             "available": sorted(_load_raw().keys()),
         }
 
+    dry_run = dry_run or not live_execution_allowed()
     t0 = time.perf_counter()
-    prev_dry = op.input.dry_run
+    prev_dry = op.input.dry_run_requested
     op.input.dry_run = dry_run
     results: list[dict[str, Any]] = []
     publish_toast(f"Workflow '{wf['slug']}' ({len(wf['steps'])} steps)...", level="info", duration_s=3.5)

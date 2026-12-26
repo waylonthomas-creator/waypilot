@@ -640,7 +640,7 @@ def main() -> None:
         {"role": "user", "content": args.goal},
     ]
 
-    print(f"[Agent] model={args.model} dry_run={not args.execute} optB_npu={op.parser.npu_detector_connected} optA_flm={flm.is_online()}")
+    print(f"[Agent] model={args.model} dry_run={op.input.dry_run} optB_npu={op.parser.npu_detector_connected} optA_flm={flm.is_online()}")
     with httpx.Client(timeout=120.0) as client:
         for turn in range(1, args.max_turns + 1):
             t0 = time.perf_counter()

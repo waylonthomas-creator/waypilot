@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from waypilot import __version__
-from waypilot.config import CONFIG_PATH, ensure_default_config, load_config
+from waypilot.config import CONFIG_PATH, ensure_default_config, live_execution_allowed, load_config
 
 
 def _scripts_dir() -> Path:
@@ -34,6 +34,14 @@ def _run_script(name: str, *args: str) -> int:
         print(f"ERROR: script not found: {script}", file=sys.stderr)
         return 1
     return subprocess.run([str(script), *args]).returncode
+
+
+def _resolve_execute(requested: bool) -> bool:
+    """Apply the live_execute master switch to --execute, telling the user when it wins."""
+    if requested and not live_execution_allowed():
+        print(f"NOTE: --execute ignored; live_execute is false ({CONFIG_PATH} or environment). Dry-run only.", file=sys.stderr)
+        return False
+    return bool(requested)
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -93,6 +101,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
 def cmd_ask(args: argparse.Namespace) -> int:
     from waypilot.agent_daemon import send_daemon_request
 
+    args.execute = _resolve_execute(args.execute)
     if not args.no_daemon and not args.model:
         res = send_daemon_request(
             {"cmd": "ask", "goal": args.goal, "execute": bool(args.execute), "max_turns": args.max_turns},
@@ -197,6 +206,7 @@ def cmd_workflow(args: argparse.Namespace) -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1
     if action == "run":
+        args.execute = _resolve_execute(args.execute)
         res = send_daemon_request(
             {"cmd": "run_workflow", "name": args.name, "execute": bool(args.execute)},
             timeout_s=60.0,

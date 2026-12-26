@@ -35,6 +35,19 @@ waypilot doctor                 # Run full NPU / XRT / Loom hardware diagnostics
 waypilot stop                   # Stop all Waypilot services and NPU runtimes
 ```
 
+## Dry run
+
+Set `live_execute = false` under `[control]` in `~/.config/waypilot/config.toml` to stop Waypilot acting for real. It applies to typed and voice commands, `--execute`, workflows, the MCP server, and `waypilot chrome`, and takes effect on the next action without a restart. (After turning it back to `true`, restart the MCP server.) The command bar's `LIVE EXEC` / `DRY-RUN` button and `--execute` only choose a mode while `live_execute = true`. If the config file cannot be read, Waypilot stays in dry run.
+
+Dry run still looks at the screen, clipboard, and browser tabs, and still saves Waypilot's own memory and workflows.
+
+Run the checks for this (no NPU, Wayland, or input devices needed):
+
+```bash
+pip install -e ".[test]"
+pytest
+```
+
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
 
 - **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN`, `/dev`, `/scan`, `/run <macro>`, `/workflows`, `/reset`)
