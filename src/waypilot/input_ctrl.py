@@ -17,6 +17,7 @@ from typing import Any
 import evdev
 from evdev import AbsInfo, UInput, ecodes as e
 
+from waypilot.config import live_execution_allowed
 from waypilot.control_bus import is_emergency_stopped, publish_click_target
 
 KEY_MAP: dict[str, int] = {
@@ -71,11 +72,20 @@ class InputController:
     def __init__(self, screen_width: int = 2560, screen_height: int = 1600, dry_run: bool = False) -> None:
         self.screen_width = screen_width
         self.screen_height = screen_height
-        self.dry_run = dry_run
+        self.dry_run_requested = dry_run
         self.emergency_stopped = False
         self._abs_ui: UInput | None = None
         self._rel_ui: UInput | None = None
         self._kbd_ui: UInput | None = None
+
+    @property
+    def dry_run(self) -> bool:
+        """True when the caller asked for dry-run or the config forbids live actions."""
+        return self.dry_run_requested or not live_execution_allowed()
+
+    @dry_run.setter
+    def dry_run(self, value: bool) -> None:
+        self.dry_run_requested = bool(value)
 
     @property
     def uinput_available(self) -> bool:

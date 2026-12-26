@@ -34,7 +34,7 @@ from evdev import ecodes as e
 
 from waypilot.agent_daemon import send_daemon_request
 from waypilot.capture import ScreenCapturer, compute_frame_delta
-from waypilot.config import load_config
+from waypilot.config import live_execution_allowed, load_config
 from waypilot.control_bus import (
     is_dev_overlay_enabled,
     is_emergency_stopped,
@@ -84,6 +84,8 @@ def _detect_wayland_display() -> str:
 
 
 def _want_live_execute() -> bool:
+    if not live_execution_allowed():
+        return False
     if EXEC_PREF_FILE.is_file():
         return EXEC_PREF_FILE.read_text(encoding="utf-8").strip() == "execute"
     return True
