@@ -11,12 +11,16 @@ Environment variables:
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from waypilot.browser_cdp import (
     browser_click as _browser_click,
@@ -40,6 +44,7 @@ from waypilot.memory_store import (
     read_clipboard as _read_clipboard,
     remember_fact as _remember_fact,
 )
+from waypilot.qwen4_agent import _render_som_image, _render_zoom_image
 from waypilot.reflex_engine import ThreeSpeedOperator
 from waypilot.workflows import (
     delete_workflow as _delete_workflow,
@@ -78,6 +83,15 @@ def get_op() -> ThreeSpeedOperator:
     return _operator
 
 
+@contextmanager
+def _explain_errors() -> Iterator[None]:
+    """Tell the client why a tool failed (e.g. Emergency Stop); the MCP SDK hides other exceptions' text."""
+    try:
+        yield
+    except Exception as ex:
+        raise ToolError(str(ex)) from ex
+
+
 @mcp.tool()
 def npu_status() -> str:
     """Return live status of the XDNA 2 NPU vision sidecar, uinput, and local Loom endpoints."""
@@ -114,8 +128,42 @@ def get_screen_state(diff_only: bool = False, include_ocr: bool = True, active_w
 
 
 @mcp.tool()
+def see_screen(
+    region: Literal["full", "taskbar", "top", "left_sidebar"] = "full",
+    include_ocr: bool = True,
+) -> list[str | Image]:
+    """Look at the screen: returns an annotated image plus a text list of the numbered boxes.
+
+    Cyan boxes are NPU-detected icons, green boxes are OCR text, red dots are exact click centers, and the
+    top X / left Y rulers are in full-screen pixels. Pass a box ID to click_element(), or read coordinates
+    off the rulers for click_xy(). Use region='top' for search/address bars, 'taskbar' for bottom panel
+    icons (never runs OCR), 'left_sidebar' for sidebars, or 'full' for the whole screen.
+    """
+    with _explain_errors():
+        op = get_op()
+        op.ensure_npu_connected()
+        summary, b64 = _render_som_image(op, region, include_ocr=include_ocr)
+    return [summary, Image(data=base64.b64decode(b64), format="jpeg")]
+
+
+@mcp.tool()
+def zoom_region(x: int, y: int, size: int = 640) -> list[str | Image]:
+    """Zoom into a size x size square centered at (x, y) for tiny buttons, links, or checkboxes.
+
+    Returns a sharp annotated image plus a text list of the numbered boxes. Box IDs and the X/Y rulers map
+    to full-screen coordinates, so they work directly with click_element() and click_xy(). size is clamped
+    to 240-1280.
+    """
+    with _explain_errors():
+        op = get_op()
+        op.ensure_npu_connected()
+        summary, b64 = _render_zoom_image(op, x, y, size)
+    return [summary, Image(data=base64.b64decode(b64), format="jpeg")]
+
+
+@mcp.tool()
 def click_element(element_id: int, button: str = "left", double: bool = False) -> str:
-    """Click the center of an element ID from the latest get_screen_state()."""
+    """Click the center of an element ID from the latest see_screen(), zoom_region() or get_screen_state()."""
     return json.dumps(get_op().click_element(element_id, button=button, double=double))
 
 
@@ -169,6 +217,13 @@ def scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
     """Scroll mouse wheel (+clicks = up, -clicks = down), optionally at (x, y)."""
     rec = get_op().input.scroll(clicks, x=x, y=y)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
+
+
+@mcp.tool()
+def drag(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 260) -> str:
+    """Smooth left-button mouse drag from (x1, y1) to (x2, y2). Returns screen_changed verification."""
+    with _explain_errors():
+        return json.dumps(get_op().drag(x1, y1, x2, y2, duration_ms=duration_ms))
 
 
 @mcp.tool()

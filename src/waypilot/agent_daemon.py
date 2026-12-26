@@ -30,7 +30,6 @@ from waypilot.browser_cdp import (
     browser_read_page,
     browser_switch_tab,
 )
-from waypilot.capture import compute_frame_delta
 from waypilot.config import load_config
 from waypilot.control_bus import (
     is_dev_overlay_enabled,
@@ -587,22 +586,10 @@ class WarmAgentEngine:
                 rest.pop(0)
         self.messages = [sys_msg, *rest]
 
-    def _verify_visual_change(self, before_img) -> dict[str, Any]:
-        """Quick 3 ms PipeWire check after an action to verify the screen actually reacted."""
-        if self.op.input.dry_run or before_img is None:
-            return {}
-        time.sleep(0.14)
-        after_pw = self.op.capturer._try_pipewire_shm()
-        if after_pw is None:
-            return {}
-        after_img, _ = after_pw
-        delta = round(compute_frame_delta(before_img, after_img), 4)
-        return {"screen_changed": delta >= 0.002, "frame_delta": delta}
-
     def _dispatch(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
         # Reconnect NPU sidecar automatically if it was started after daemon boot
-        if name in ("see_screen", "zoom_region", "get_screen_state") and self.op.parser.detector is not None and not self.op.parser.npu_detector_connected:
-            self.op.parser.npu_detector_connected = self.op.parser.detector.connect()
+        if name in ("see_screen", "zoom_region", "get_screen_state"):
+            self.op.ensure_npu_connected()
 
         if name == "list_windows":
             return json.dumps(list_windows()), None
@@ -653,7 +640,7 @@ class WarmAgentEngine:
                 button=str(args.get("button", "left")),
                 double=_to_bool(args.get("double"), False),
             )
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
 
         if name == "click_xy":
@@ -667,7 +654,7 @@ class WarmAgentEngine:
                 label=str(args.get("label", "")) or f"({args['x']},{args['y']})",
             )
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
 
         if name == "scroll":
@@ -679,19 +666,14 @@ class WarmAgentEngine:
                 y=int(args["y"]) if args.get("y") is not None else None,
             )
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
 
         if name == "drag":
-            before = self.op.capturer._try_pipewire_shm()
-            before_img = before[0] if before else self.op.last_image
-            rec = self.op.input.drag_abs(
+            return json.dumps(self.op.drag(
                 int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"]),
                 duration_ms=int(args.get("duration_ms", 260)),
-            )
-            res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
-            return json.dumps(res), None
+            )), None
 
         if name == "paste_text":
             rec = self.op.input.paste_text(str(args["text"]))
@@ -709,7 +691,7 @@ class WarmAgentEngine:
             before_img = before[0] if before else self.op.last_image
             rec = self.op.input.hold_key(str(args["key"]), hold_ms=int(args.get("hold_ms", 60)))
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
 
         if name == "analyze_screen_flm":
