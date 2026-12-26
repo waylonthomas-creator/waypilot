@@ -196,6 +196,32 @@ class ThreeSpeedOperator:
         self.ring.record(None, [], 0.0, action={"action": rec.action, "params": rec.params, "target": el.label})
         return {"clicked": el.label, "x": el.cx, "y": el.cy, "dry_run": rec.dry_run}
 
+    def ensure_npu_connected(self) -> None:
+        """Reconnect the NPU sidecar if it was started after this process."""
+        if self.parser.detector is not None and not self.parser.npu_detector_connected:
+            self.parser.npu_detector_connected = self.parser.detector.connect()
+
+    def verify_visual_change(self, before_img: Image.Image | None) -> dict[str, Any]:
+        """Quick 3 ms PipeWire check after an action to verify the screen actually reacted."""
+        if self.input.dry_run or before_img is None:
+            return {}
+        time.sleep(0.14)
+        after_pw = self.capturer._try_pipewire_shm()
+        if after_pw is None:
+            return {}
+        after_img, _ = after_pw
+        delta = round(compute_frame_delta(before_img, after_img), 4)
+        return {"screen_changed": delta >= 0.002, "frame_delta": delta}
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 260) -> dict[str, Any]:
+        """Drag from (x1, y1) to (x2, y2) and report whether the screen reacted."""
+        before = self.capturer._try_pipewire_shm()
+        before_img = before[0] if before else self.last_image
+        rec = self.input.drag_abs(x1, y1, x2, y2, duration_ms=duration_ms)
+        res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
+        res.update(self.verify_visual_change(before_img))
+        return res
+
     def inspect_crop_b64(self, element_id: int, pad: int = 16) -> dict[str, Any]:
         """Escape hatch: return only a tight base64 PNG crop for VLM inspection."""
         if self.last_image is None:
