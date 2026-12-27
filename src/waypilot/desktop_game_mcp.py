@@ -6,7 +6,7 @@ Run over stdio (for MCP clients / Qwen-Agent / Antigravity):
 
 Environment variables:
   XDNA_ZMQ         ZMQ endpoint for XDNA 2 FlexMLRT YOLO sidecar (default tcp://127.0.0.1:5555)
-  XDNA_MODEL_ONNX  Local ONNX path for ZMQ handshake (default models/yolov8n-320.onnx)
+  XDNA_MODEL_ONNX  Local ONNX path for ZMQ handshake (default: option_b_model from config.toml, omniparser-icon-640)
   XDNA_DRY_RUN     Set to 1 to disable actual mouse/keyboard injection (default 0)
 """
 from __future__ import annotations
