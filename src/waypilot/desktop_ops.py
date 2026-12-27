@@ -31,6 +31,7 @@ APP_ALIASES: dict[str, list[str]] = {
     "dolphin": ["org.kde.dolphin", "dolphin"],
     "terminal": ["org.kde.konsole", "konsole", "kitty", "alacritty"],
     "konsole": ["org.kde.konsole", "konsole"],
+    "console": ["org.kde.konsole", "konsole"],  # how speech recognition spells it
     "settings": ["systemsettings", "kdesystemsettings"],
     "system settings": ["systemsettings", "kdesystemsettings"],
     "lemonade": ["lemonade-app", "lemonade-web-app"],

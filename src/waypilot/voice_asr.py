@@ -8,6 +8,7 @@ Runs CTranslate2 INT8 (`faster-whisper`) on Zen 5 CPU so it has:
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -25,7 +26,9 @@ FALLBACK_MODEL = "base.en"
 WAV_HEADER_BYTES = 44
 SILENT_PEAK = 0.004  # about -48 dBFS; a working microphone's own noise is near or above this
 CLIPPED_SHARE = 0.02  # above this the microphone gain is distorting speech
-MIN_CONFIDENCE = -1.0  # Whisper's own avg_logprob limit for a failed decode
+# Measured with base.en on the owner's machine: correct commands scored -0.34 or better,
+# text invented from noise and hum -0.52 or worse. A small sample, so expect to tune it.
+MIN_CONFIDENCE = -0.5
 
 # Names that Whisper otherwise turns into everyday words ("Konsole" -> "console").
 VOCABULARY = (
@@ -57,6 +60,12 @@ class Transcript:
             f"{self.seconds:.1f}s audio, peak {self.peak:.3f}, clipped {self.clipped:.1%}, "
             f"confidence {self.confidence:.2f}, {self.elapsed_ms:.0f} ms"
         )
+
+
+def is_repetitive(text: str) -> bool:
+    """True for loops such as "Go. Go. Go. Go." that Whisper makes from hum and noise."""
+    words = re.findall(r"\w+", text.lower())
+    return len(words) >= 4 and len(set(words)) <= len(words) / 3
 
 
 def read_pcm(wav_path: Path) -> np.ndarray:
@@ -195,7 +204,7 @@ class LocalVoiceASR:
             initial_prompt=self.prompt,
             condition_on_previous_text=False,
             vad_filter=True,
-            vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 400},
+            vad_parameters={"threshold": 0.5, "min_silence_duration_ms": 500, "speech_pad_ms": 400},
         )
         segs = [seg for seg in segments if seg.text.strip()]
         out.text = " ".join(seg.text.strip() for seg in segs)
@@ -206,7 +215,7 @@ class LocalVoiceASR:
         out.confidence = min(float(seg.avg_logprob) for seg in segs)
         # Given a clipped or unclear sound, Whisper can invent whole sentences. Nobody
         # speaks faster than about 5 words a second, so longer text was not said.
-        if len(out.text.split()) > 5 * out.seconds + 3 or out.confidence < MIN_CONFIDENCE:
+        if len(out.text.split()) > 5 * out.seconds + 3 or out.confidence < MIN_CONFIDENCE or is_repetitive(out.text):
             out.problem = f"Didn't catch that (heard \"{out.text[:60]}\"). "
             out.problem += "Your microphone is too loud and distorts: lower its input volume." if out.too_loud else "Please say it again."
         return out
