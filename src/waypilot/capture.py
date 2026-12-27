@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from waypilot.screen_layout import Frame, frame_from_meta
+
 SHM_META = Path("/dev/shm/waypilot-frame.json")
 
 
@@ -34,6 +36,7 @@ class ScreenCapturer:
     def __init__(self, max_shm_age_s: float = 2.0) -> None:
         self.max_shm_age_s = max_shm_age_s
         self.last_source = "none"
+        self.last_frame: Frame | None = None  # what the last captured image shows, for mapping clicks
         self._tmp_dir = Path(tempfile.mkdtemp(prefix="xdna-cap-"))
         self._has_spectacle = shutil.which("spectacle") is not None
         self._has_grim = shutil.which("grim") is not None
@@ -49,11 +52,13 @@ class ScreenCapturer:
             raw_path = Path(meta["raw_path"])
             w, h = int(meta["width"]), int(meta["height"])
             raw = raw_path.read_bytes()
-            expected = w * h * 3
+            stride = int(meta.get("stride", w * 3))
+            expected = stride * h
             if len(raw) < expected:
                 return None
-            img = Image.frombytes("RGB", (w, h), raw[:expected])
+            img = Image.frombytes("RGB", (w, h), raw[:expected], "raw", "RGB", stride)
             self.last_source = "pipewire_shm"
+            self.last_frame = frame_from_meta(meta)
             return img, round((time.perf_counter() - t0) * 1000.0, 2)
         except Exception:
             return None
@@ -87,6 +92,8 @@ class ScreenCapturer:
 
         with Image.open(out_file) as im:
             rgb = im.convert("RGB")
+        # Without the capture daemon, a full screenshot spans every monitor.
+        self.last_frame = Frame(*rgb.size, kind="window" if active_window else "workspace")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return rgb, round(elapsed_ms, 2)
 

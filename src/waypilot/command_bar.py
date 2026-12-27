@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 # Runs under the system python (for GTK), where the waypilot package is not installed.
 sys.path.insert(0, str(ROOT / "src"))
 from waypilot.config import live_execution_allowed  # noqa: E402
+from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
 VENV_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
@@ -130,6 +131,9 @@ class CommandBarApp(Gtk.Application):
         LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.EXCLUSIVE)
         LayerShell.set_anchor(win, LayerShell.Edge.TOP, True)
         LayerShell.set_margin(win, LayerShell.Edge.TOP, 84)
+        mon = pick_gdk_monitor(Gdk.Display.get_default())
+        if mon is not None:
+            LayerShell.set_monitor(win, mon)
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         outer.add_css_class("cmd-box")

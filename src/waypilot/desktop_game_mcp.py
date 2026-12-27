@@ -12,10 +12,10 @@ Environment variables:
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -83,16 +83,23 @@ def get_op() -> ThreeSpeedOperator:
     return _operator
 
 
-@contextmanager
-def _explain_errors() -> Iterator[None]:
-    """Tell the client why a tool failed (e.g. Emergency Stop); the MCP SDK hides other exceptions' text."""
-    try:
-        yield
-    except Exception as ex:
-        raise ToolError(str(ex)) from ex
+def tool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Register an MCP tool that tells the client why it failed (e.g. Emergency Stop).
+
+    The MCP SDK hides the text of any exception other than ToolError.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except Exception as ex:
+            raise ToolError(str(ex) or type(ex).__name__) from ex
+
+    return mcp.tool()(wrapper)
 
 
-@mcp.tool()
+@tool
 def npu_status() -> str:
     """Return live status of the XDNA 2 NPU vision sidecar, uinput, and local Loom endpoints."""
     op = get_op()
@@ -116,7 +123,7 @@ def npu_status() -> str:
     }, indent=2)
 
 
-@mcp.tool()
+@tool
 def get_screen_state(diff_only: bool = False, include_ocr: bool = True, active_window: bool = False) -> str:
     """Capture desktop/game screen and return compact numbered Set-of-Marks elements (or incremental diff)."""
     op = get_op()
@@ -127,7 +134,7 @@ def get_screen_state(diff_only: bool = False, include_ocr: bool = True, active_w
     )
 
 
-@mcp.tool()
+@tool
 def see_screen(
     region: Literal["full", "taskbar", "top", "left_sidebar"] = "full",
     include_ocr: bool = True,
@@ -139,14 +146,13 @@ def see_screen(
     off the rulers for click_xy(). Use region='top' for search/address bars, 'taskbar' for bottom panel
     icons (never runs OCR), 'left_sidebar' for sidebars, or 'full' for the whole screen.
     """
-    with _explain_errors():
-        op = get_op()
-        op.ensure_npu_connected()
-        summary, b64 = _render_som_image(op, region, include_ocr=include_ocr)
+    op = get_op()
+    op.ensure_npu_connected()
+    summary, b64 = _render_som_image(op, region, include_ocr=include_ocr)
     return [summary, Image(data=base64.b64decode(b64), format="jpeg")]
 
 
-@mcp.tool()
+@tool
 def zoom_region(x: int, y: int, size: int = 640) -> list[str | Image]:
     """Zoom into a size x size square centered at (x, y) for tiny buttons, links, or checkboxes.
 
@@ -154,112 +160,110 @@ def zoom_region(x: int, y: int, size: int = 640) -> list[str | Image]:
     to full-screen coordinates, so they work directly with click_element() and click_xy(). size is clamped
     to 240-1280.
     """
-    with _explain_errors():
-        op = get_op()
-        op.ensure_npu_connected()
-        summary, b64 = _render_zoom_image(op, x, y, size)
+    op = get_op()
+    op.ensure_npu_connected()
+    summary, b64 = _render_zoom_image(op, x, y, size)
     return [summary, Image(data=base64.b64decode(b64), format="jpeg")]
 
 
-@mcp.tool()
+@tool
 def click_element(element_id: int, button: str = "left", double: bool = False) -> str:
     """Click the center of an element ID from the latest see_screen(), zoom_region() or get_screen_state()."""
     return json.dumps(get_op().click_element(element_id, button=button, double=double))
 
 
-@mcp.tool()
+@tool
 def click_xy(x: int, y: int, button: str = "left", double: bool = False) -> str:
     """Click absolute screen coordinates (x, y)."""
     rec = get_op().input.click_abs(x, y, button=button, double=double)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 
-@mcp.tool()
+@tool
 def hold_key(key: str, hold_ms: int = 80) -> str:
     """Press and hold a key or combo (e.g. 'w', 'space', 'ctrl+s') for hold_ms milliseconds."""
     rec = get_op().input.hold_key(key, hold_ms=hold_ms)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 
-@mcp.tool()
+@tool
 def move_mouse_rel(dx: int, dy: int, steps: int = 4) -> str:
     """Relative mouse movement for 3D game camera look."""
     rec = get_op().input.move_rel(dx, dy, steps=steps)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 
-@mcp.tool()
+@tool
 def list_windows() -> str:
     """List currently open KDE Plasma 6 desktop windows (title, app class, active, minimized)."""
     return json.dumps(_list_windows(), indent=2)
 
 
-@mcp.tool()
+@tool
 def launch_app(query: str) -> str:
     """Launch a Linux desktop app directly by name (e.g. 'chrome', 'files', 'terminal', 'settings')."""
     return json.dumps(_launch_app(query))
 
 
-@mcp.tool()
+@tool
 def focus_window(query: str) -> str:
     """Bring an open KDE window to the foreground matching title or app class."""
     return json.dumps(_focus_window(query))
 
 
-@mcp.tool()
+@tool
 def open_url(url: str) -> str:
     """Open a web URL or file path immediately in the default handler."""
     return json.dumps(_open_url(url))
 
 
-@mcp.tool()
+@tool
 def scroll(clicks: int, x: int | None = None, y: int | None = None) -> str:
     """Scroll mouse wheel (+clicks = up, -clicks = down), optionally at (x, y)."""
     rec = get_op().input.scroll(clicks, x=x, y=y)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 
-@mcp.tool()
+@tool
 def drag(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 260) -> str:
     """Smooth left-button mouse drag from (x1, y1) to (x2, y2). Returns screen_changed verification."""
-    with _explain_errors():
-        return json.dumps(get_op().drag(x1, y1, x2, y2, duration_ms=duration_ms))
+    return json.dumps(get_op().drag(x1, y1, x2, y2, duration_ms=duration_ms))
 
 
-@mcp.tool()
+@tool
 def paste_text(text: str) -> str:
     """Terminal-aware instant clipboard paste (Ctrl+Shift+V in terminals, Ctrl+V in GUI apps)."""
     rec = get_op().input.paste_text(text)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 
-@mcp.tool()
+@tool
 def type_text(text: str) -> str:
     """Type ASCII text into the focused desktop or game field."""
     rec = get_op().input.type_text(text)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 
-@mcp.tool()
+@tool
 def inspect_crop(element_id: int, pad: int = 16) -> str:
     """Return a tight base64 PNG crop around element_id (VLM escape hatch for ambiguous UI/glitches)."""
     return json.dumps(get_op().inspect_crop_b64(element_id, pad=pad))
 
 
-@mcp.tool()
+@tool
 def run_reflex_procedure(steps_json: str, max_iterations: int = 1) -> str:
     """Run a compiled-once JSON list of reflex steps at native NPU+CPU speed without per-step LLM calls."""
     steps: list[dict[str, Any]] = json.loads(steps_json)
     return json.dumps(get_op().run_reflex_procedure(steps, max_iterations=max_iterations), indent=2)
 
 
-@mcp.tool()
+@tool
 def get_debug_history(seconds: float = 15.0) -> str:
     """Inspect recent frames, actions, and frame-delta motion scores from the rolling 45s debug ring buffer."""
     return json.dumps(get_op().ring.recent_summary(seconds=seconds), indent=2)
 
 
-@mcp.tool()
+@tool
 def analyze_screen_flm(prompt: str, element_id: int | None = None, active_window: bool = False) -> str:
     """Option A (FastFlowLM NPU VLM): Visually analyze the current screen or a cropped element on the XDNA 2 NPU."""
     op = get_op()
@@ -279,7 +283,7 @@ def analyze_screen_flm(prompt: str, element_id: int | None = None, active_window
     return json.dumps(res, indent=2)
 
 
-@mcp.tool()
+@tool
 def save_repro_bundle(reason: str = "bug_capture") -> str:
     """Dump the rolling 45s debug ring buffer (JPEG frames + timeline JSON) to disk for bug investigation."""
     op = get_op()
@@ -287,92 +291,92 @@ def save_repro_bundle(reason: str = "bug_capture") -> str:
     return json.dumps({"bundle_path": str(bundle)})
 
 
-@mcp.tool()
+@tool
 def browser_list_tabs() -> str:
     """List open Chrome tabs via CDP (127.0.0.1:9222)."""
     return json.dumps(_browser_list_tabs(), indent=2)
 
 
-@mcp.tool()
+@tool
 def browser_switch_tab(query: str) -> str:
     """Switch to an open Chrome tab by 1-based index, title substring, or URL substring via CDP."""
     return json.dumps(_browser_switch_tab(query), indent=2)
 
 
-@mcp.tool()
+@tool
 def browser_navigate(url: str, tab_query: str | None = None, new_tab: bool = False) -> str:
     """Navigate the active or specified Chrome tab to a URL via CDP."""
     return json.dumps(_browser_navigate(url, tab_query=tab_query, new_tab=new_tab), indent=2)
 
 
-@mcp.tool()
+@tool
 def browser_get_elements(filter_text: str = "", limit: int = 60, tab_query: str | None = None) -> str:
     """Extract clickable DOM links, buttons, and inputs from Chrome via CDP."""
     return json.dumps(_browser_get_elements(filter_text=filter_text, limit=limit, tab_query=tab_query), indent=2)
 
 
-@mcp.tool()
+@tool
 def browser_click(wp_id: int, tab_query: str | None = None) -> str:
     """Click a DOM element ID returned by browser_get_elements() via CDP."""
     return json.dumps(_browser_click(wp_id, tab_query=tab_query), indent=2)
 
 
-@mcp.tool()
+@tool
 def browser_fill(wp_id: int, text: str, press_enter: bool = False, tab_query: str | None = None) -> str:
     """Fill an input/textarea DOM element ID returned by browser_get_elements() via CDP."""
     return json.dumps(_browser_fill(wp_id, text, press_enter=press_enter, tab_query=tab_query), indent=2)
 
 
-@mcp.tool()
+@tool
 def browser_read_page(max_chars: int = 4000, tab_query: str | None = None) -> str:
     """Read visible text of the active or specified Chrome tab via CDP."""
     return json.dumps(_browser_read_page(max_chars=max_chars, tab_query=tab_query), indent=2)
 
 
-@mcp.tool()
+@tool
 def read_clipboard(max_chars: int = 4000) -> str:
     """Read the current KDE / Wayland clipboard text."""
     return json.dumps(_read_clipboard(max_chars=max_chars), indent=2)
 
 
-@mcp.tool()
+@tool
 def find_recent_files(folder: str = "Downloads", pattern: str = "*", limit: int = 10) -> str:
     """List recently modified files in a friendly folder ('Downloads', 'Desktop', 'Documents', 'Projects') or path."""
     return json.dumps(_find_recent_files(folder=folder, pattern=pattern, limit=limit), indent=2)
 
 
-@mcp.tool()
+@tool
 def remember_fact(key: str, value: str) -> str:
     """Save a persistent user preference, path, or fact into ~/.config/waypilot/memory.json."""
     return json.dumps(_remember_fact(key, value), indent=2)
 
 
-@mcp.tool()
+@tool
 def forget_fact(key: str) -> str:
     """Remove a saved key from persistent personal memory."""
     return json.dumps(_forget_fact(key), indent=2)
 
 
-@mcp.tool()
+@tool
 def save_workflow(name: str, steps_json: str, description: str = "") -> str:
     """Save a named reflex workflow (JSON list of steps) to ~/.config/waypilot/workflows.json."""
     return json.dumps(_save_workflow(name, description, json.loads(steps_json)), indent=2)
 
 
-@mcp.tool()
+@tool
 def list_workflows() -> str:
     """List all saved reflex workflows/macros."""
     return json.dumps(_list_workflows(), indent=2)
 
 
-@mcp.tool()
+@tool
 def run_workflow(name: str) -> str:
     """Run a saved reflex workflow/macro by name deterministically without LLM turns."""
     op = get_op()
     return json.dumps(_run_workflow(name, op, dry_run=op.input.dry_run), indent=2)
 
 
-@mcp.tool()
+@tool
 def delete_workflow(name: str) -> str:
     """Delete a saved reflex workflow/macro by name."""
     return json.dumps(_delete_workflow(name), indent=2)

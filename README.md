@@ -48,12 +48,28 @@ pip install -e ".[test]"
 pytest
 ```
 
+## Two monitors
+
+Waypilot watches one monitor at a time: the one picked in the KDE screen-sharing prompt. Clicks, detection boxes, messages and the command bar all go to that monitor, whatever else is plugged in and however each screen is scaled. If Waypilot cannot tell which monitor it is watching, it refuses to click. To watch another one, delete `~/.cache/waypilot/portal_restore_token` and run `waypilot start` again.
+
+## Voice
+
+Hold the voice hotkey, wait for `LISTENING: speak now`, speak, then let go. Settings under `[voice]` in `config.toml` (restart Waypilot after a change):
+
+- `whisper_model`: `base.en` by default. `small.en` is slower and usually more accurate, and is downloaded on first use. If a model cannot be loaded, Waypilot uses `base.en`.
+- `vocabulary`: extra names to listen for, separated by commas, such as `"Blender, Obsidian"`.
+- `mic_target`: a PipeWire source name, if the default microphone is the wrong one.
+
+If Waypilot says the microphone is too loud, lower its input volume in System Settings first: no speech model can repair distorted sound.
+
+Speech that is silent, unclear or impossibly long for the clip is not acted on. `journalctl --user -u waypilot-hotkeys` shows the level, clipping and confidence of each recording. Past runs are in `~/.cache/waypilot/agent_history.log`.
+
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
 
 - **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN`, `/dev`, `/scan`, `/run <macro>`, `/workflows`, `/reset`)
 - **Hold `⌃⌥V`** — Push-to-Talk Voice Control (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
 - **`⌃⌥D`** — Toggle **Developer Overlay Mode** (draws live cyan NPU icon boxes + green OCR text boxes + red click dots + X/Y rulers directly on screen, 100% click-through)
-- **`⌃⌥Esc`** — Instant Emergency Stop (<1 ms `/dev/uinput` lock + stops TTS & active task)
+- **`⌃⌥Esc`** — Instant Emergency Stop: interrupts drags, typing and held keys, and blocks app, link and Chrome actions. Stays on across a restart until you resume
 - **`⌃⌥R`** — Resume (`ARMED`)
 - **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames + keystrokes to `repro_bundles/`
 - **`⌃⌥N`** — Toggle NPU mode (Option B ↔ Option A)

@@ -151,13 +151,16 @@ def _run_step(
     op: ThreeSpeedOperator,
     dry_run: bool,
     cdp_url: str | None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Execute one workflow step and return its result (``ok`` is False when it failed)."""
     kind = step["op"]
     if kind == "wait_ms":
         ms = max(0, min(15000, int(step.get("ms", 250))))
         if not dry_run:
-            time.sleep(ms / 1000.0)
+            end = time.monotonic() + ms / 1000.0
+            while time.monotonic() < end and not (cancel_event and cancel_event.is_set()) and not is_emergency_stopped():
+                time.sleep(min(0.05, max(0.0, end - time.monotonic())))
         res = {"ok": True, "waited_ms": ms, "dry_run": dry_run}
     elif kind == "launch_app":
         q = str(step.get("query", ""))
@@ -263,7 +266,7 @@ def run_workflow(
                 return _interrupted(wf, results, completed=len(results))
             kind = str(step.get("op", "")) if isinstance(step, dict) else ""
             try:
-                res = _run_step(step, wf, op, dry_run, cdp_url)
+                res = _run_step(step, wf, op, dry_run, cdp_url, cancel_event)
             except KeyError as ex:
                 res = {"ok": False, "error": f"Missing required field {ex}"}
             except Exception as ex:
