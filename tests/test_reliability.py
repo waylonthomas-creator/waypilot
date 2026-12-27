@@ -287,7 +287,7 @@ def test_good_speech_is_accepted_and_quiet_speech_is_raised(tmp_path):
     assert (heard.text, heard.problem) == ("open Dolphin", "")
     args = asr._model.transcribe.call_args
     assert np.abs(args.args[0]).max() == pytest.approx(0.9, abs=0.01)
-    assert args.kwargs["hotwords"].startswith("Foobar, Waypilot")
+    assert "Names: Foobar, Waypilot" in args.kwargs["initial_prompt"]
 
 
 @pytest.mark.parametrize("amplitude,text,logprob,problem", [
