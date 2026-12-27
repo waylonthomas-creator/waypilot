@@ -218,10 +218,11 @@ def test_focus_window_tells_the_truth(real_actions, set_live, monkeypatch):
 
 @pytest.mark.parametrize("query,want", [
     ("settings", "systemsettings"), ("NVIDIA Settings", "nvidia-settings"), ("the dolphin app", "org.kde.dolphin"),
+    ("console", "org.kde.konsole"),
 ])
 def test_launch_app_prefers_exact_names(real_actions, set_live, monkeypatch, query, want):
     set_live("true")
-    ids = {"systemsettings": "System Settings", "nvidia-settings": "NVIDIA Settings", "org.kde.dolphin": "Dolphin"}
+    ids = {"systemsettings": "System Settings", "nvidia-settings": "NVIDIA Settings", "org.kde.dolphin": "Dolphin", "org.kde.konsole": "Konsole"}
     monkeypatch.setattr(desktop_ops, "_scan_desktop_entries", lambda: [{"id": k, "name": v, "path": ""} for k, v in ids.items()])
     assert desktop_ops.launch_app(query)["desktop_id"] == want
 
@@ -295,6 +296,8 @@ def test_good_speech_is_accepted_and_quiet_speech_is_raised(tmp_path):
     (0.3, "", 0, "No speech"),
     (0.3, "scroll down " * 20, -0.2, "Didn't catch"),
     (0.3, "Good-bye, nothing.", -1.4, "Didn't catch"),
+    (0.3, "Subs by www.zeoranger.co.uk", -0.52, "Didn't catch"),
+    (0.3, "Go. Go. Go. Go. Go. Go.", -0.1, "Didn't catch"),
 ])
 def test_unclear_speech_is_never_acted_on(tmp_path, monkeypatch, amplitude, text, logprob, problem):
     path = make_wav(tmp_path / "a.wav", amplitude)
