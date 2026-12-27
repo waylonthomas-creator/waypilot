@@ -37,7 +37,8 @@ Workloads are split across your three compute engines to avoid GPU/NPU contentio
                                         ▼
 [NPU — XDNA 2 (`/dev/accel/accel0`, exclusive mode switched via `npu_mode.sh`)]
    ├── Option B (Default, :5555 ZMQ): Podman FlexMLRT sidecar (`ghcr.io/mitchins/frigate-xdna:0.1.2`)
-   │     • `omniparser-icon-320` (Microsoft OmniParser v2 UI icon detector, 4× tiled for taskbar/bars)
+   │     • `omniparser-icon-640` (default model: Microsoft OmniParser v2 UI icon detector)
+   │     • `omniparser-icon-320` (faster, lower-resolution OmniParser v2 variant, 4× tiled for taskbar/bars)
    │     • `yolov8n-320` (fast 80-class object/game detector)
    ├── Option A (:52625 HTTP): FastFlowLM v1.0.17 (`waypilot-flm.service`, `minicpm-v-4.7:1b` NPU VLM)
    └── Native Loom NPU (:8003 HTTP): `loom-serve v0.3.0 --device='xdna://0?columns=8'`
