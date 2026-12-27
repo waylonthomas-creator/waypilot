@@ -15,10 +15,12 @@ LAYER_SO="/usr/lib/libgtk4-layer-shell.so"
 
 echo "Starting waypilot-agentd.service (persistent warm Qwen4 + NPU daemon)..."
 systemd-run --user --unit=waypilot-agentd \
+  --property=Restart=on-failure --property=RestartSec=2 \
   "${ROOT_DIR}/.venv/bin/waypilot" agentd >/dev/null
 
 echo "Starting waypilot-hotkeys.service..."
 systemd-run --user --unit=waypilot-hotkeys \
+  --property=Restart=on-failure --property=RestartSec=2 \
   "${ROOT_DIR}/.venv/bin/python" -m waypilot.hotkey_daemon >/dev/null
 
 if [[ -f "${LAYER_SO}" ]]; then
@@ -28,6 +30,7 @@ if [[ -f "${LAYER_SO}" ]]; then
   fi
   echo "Starting waypilot-overlay.service on ${WAYLAND_DISPLAY} (GTK4 Layer-Shell transparent click-through HUD)..."
   systemd-run --user --unit=waypilot-overlay \
+  --property=Restart=on-failure --property=RestartSec=2 \
     --setenv="LD_PRELOAD=${LAYER_SO}" \
     --setenv="WAYLAND_DISPLAY=${WAYLAND_DISPLAY}" \
     --setenv="XDG_RUNTIME_DIR=${RUNTIME_DIR}" \

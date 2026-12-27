@@ -1,6 +1,7 @@
 """Unified configuration loader for Waypilot (~/.config/waypilot/config.toml)."""
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -49,6 +50,8 @@ class ControlConfig:
 @dataclass
 class VoiceConfig:
     whisper_model: str = "base.en"
+    mic_target: str = ""  # PipeWire source name; empty = the default microphone
+    vocabulary: str = ""  # extra names to listen for, comma separated
     cpu_threads: int = 8
     tts_on_voice: bool = True
     tts_always: bool = False
@@ -101,6 +104,8 @@ class WaypilotConfig:
             f"dev_overlay = {'true' if self.control.dev_overlay else 'false'}\n\n"
             "[voice]\n"
             f'whisper_model = "{self.voice.whisper_model}"\n'
+            f"mic_target = {json.dumps(self.voice.mic_target)}\n"
+            f"vocabulary = {json.dumps(self.voice.vocabulary)}\n"
             f"cpu_threads = {self.voice.cpu_threads}\n"
             f"tts_on_voice = {'true' if self.voice.tts_on_voice else 'false'}\n"
             f"tts_always = {'true' if self.voice.tts_always else 'false'}\n"
@@ -161,6 +166,8 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
 
         v = raw.get("voice", {})
         cfg.voice.whisper_model = str(v.get("whisper_model", cfg.voice.whisper_model))
+        cfg.voice.mic_target = str(v.get("mic_target", cfg.voice.mic_target))
+        cfg.voice.vocabulary = str(v.get("vocabulary", cfg.voice.vocabulary))
         cfg.voice.cpu_threads = int(v.get("cpu_threads", cfg.voice.cpu_threads))
         cfg.voice.tts_on_voice = bool(v.get("tts_on_voice", cfg.voice.tts_on_voice))
         cfg.voice.tts_always = bool(v.get("tts_always", cfg.voice.tts_always))

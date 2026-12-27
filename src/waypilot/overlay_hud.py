@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -22,6 +23,10 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell  # noqa: E402
+
+# Runs under the system python (for GTK), where the waypilot package is not installed.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
 CONTROL_PATH = Path("/dev/shm/waypilot-control.json")
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
@@ -43,6 +48,7 @@ class SkydiveOverlayApp(Gtk.Application):
         self.win: Gtk.ApplicationWindow | None = None
         self.area: Gtk.DrawingArea | None = None
         self._state: dict = {}
+        self._connector: str | None = None
 
     def do_activate(self) -> None:
         if self.win is not None:
@@ -74,21 +80,35 @@ class SkydiveOverlayApp(Gtk.Application):
         area.set_draw_func(self._on_draw)
         win.set_child(area)
 
-        def _make_click_through(widget):
-            surf = widget.get_native().get_surface() if widget.get_native() else None
-            if surf is not None:
-                surf.set_input_region(cairo.Region())
-
-        win.connect("map", _make_click_through)
-        win.connect("realize", _make_click_through)
+        win.connect("map", self._make_click_through)
+        win.connect("realize", self._make_click_through)
 
         self.win = win
         self.area = area
+        self._follow_watched_monitor()
         win.present()
 
         # Re-apply empty input region once surface is mapped, and poll /dev/shm at 20 Hz
-        GLib.timeout_add(150, lambda: (_make_click_through(win), False)[1])
+        GLib.timeout_add(150, lambda: (self._make_click_through(win), False)[1])
         GLib.timeout_add(50, self._tick)
+        GLib.timeout_add(3000, self._follow_watched_monitor)
+
+    @staticmethod
+    def _make_click_through(widget) -> None:
+        surf = widget.get_native().get_surface() if widget.get_native() else None
+        if surf is not None:
+            surf.set_input_region(cairo.Region())
+
+    def _follow_watched_monitor(self) -> bool:
+        """Draw on the monitor being captured, so that boxes and the click marker line up."""
+        mon = pick_gdk_monitor(Gdk.Display.get_default())
+        if mon is not None and self.win is not None and mon.get_connector() != self._connector:
+            self._connector = mon.get_connector()
+            LayerShell.set_monitor(self.win, mon)
+            # The surface is recreated on the new monitor; it must stay click-through there.
+            GLib.timeout_add(150, lambda: (self._make_click_through(self.win), False)[1])
+            print(f"[overlay] drawing on {self._connector}", flush=True)
+        return True
 
     def _tick(self) -> bool:
         ctrl = _read_json(CONTROL_PATH)

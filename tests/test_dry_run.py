@@ -15,8 +15,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from waypilot import agent_daemon, browser_cdp, cli, config, desktop_game_mcp, desktop_ops
-from waypilot import hotkey_daemon, qwen4_agent, qwen4_operator_demo, workflows
+from waypilot import hotkey_daemon, qwen4_agent, qwen4_operator_demo, workflows, xdna_vision_client
 from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.screen_layout import Frame
 from waypilot.xdna_vision_client import ScreenElement
 
 BOTH = pytest.mark.parametrize("live", [False, True], ids=["dry", "live"])
@@ -50,7 +51,7 @@ AGENT_ACTS = {
     "run_workflow": {"name": "everything"},
 }
 MCP_ACTS = {
-    **{k: v for k, v in AGENT_ACTS.items() if k != "drag"},
+    **AGENT_ACTS,
     "paste_text": {"text": "hi"},
     "move_mouse_rel": {"dx": 1, "dy": 1},
     "run_reflex_procedure": {"steps_json": json.dumps(REFLEX_STEPS)},
@@ -75,9 +76,15 @@ def toml(live: bool) -> str:
     return "true" if live else "false"
 
 
+@pytest.fixture(autouse=True)
+def no_ocr_model(monkeypatch):
+    monkeypatch.setattr(xdna_vision_client, "RapidOCR", MagicMock())  # slow to load, never used here
+
+
 def make_op() -> ThreeSpeedOperator:
     op = ThreeSpeedOperator(zmq_endpoint=None, dry_run=False)  # caller asks for live
     op.last_elements = [ScreenElement(id=1, kind="text", label="OK", cx=5, cy=5, bbox=(0, 0, 9, 9), score=1.0)]
+    op.input.frame = Frame(100, 100, "workspace")
     op.capturer = MagicMock()
     op.capturer._try_pipewire_shm.return_value = None
     return op
@@ -179,7 +186,7 @@ def test_daemon_goal(engine, real_actions, set_live, live, tool):
         {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
     ]
     res = engine.run_goal("do it", execute=True)
-    assert res["ok"] and res["final"] == "done", res
+    assert res["ok"] and res["final"] == ("done" if live else "Dry run, nothing was done. done"), res
     assert '"error"' not in res["log"], res["log"]
     check(real_actions, live)
 
