@@ -15,6 +15,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -50,6 +51,11 @@ class PortalScreenCastDaemon:
         self.seq = 0
         self.last_write_ts = 0.0
         self._buf_toggle = 0
+        self._meta: dict = {}
+        self._pending = None  # newest frame not yet written because of the FPS limit
+        self._meta_lock = threading.Lock()  # GStreamer thread writes frames, main loop writes heartbeats
+        self.stream_info: dict = {}
+        self.exit_code = 0
 
     def _next_token(self) -> tuple[str, str]:
         self.token_counter += 1
@@ -172,6 +178,11 @@ class PortalScreenCastDaemon:
                 self.loop.quit()
                 return
             node_id = int(streams[0][0])
+            props = streams[0][1]
+            self.stream_info = {"source_type": int(props.get("source_type", 1))}
+            if props.get("position") is not None:
+                self.stream_info["position"] = [int(v) for v in props["position"]]
+            print(f"[pipewire] stream: {self.stream_info}", flush=True)
             self._open_pipewire_fd(node_id)
 
         sub_id[0] = self.bus.signal_subscribe(
@@ -206,45 +217,93 @@ class PortalScreenCastDaemon:
         self.pipeline = Gst.parse_launch(pipe_desc)
         sink = self.pipeline.get_by_name("sink")
         sink.connect("new-sample", self._on_sample)
+        gst_bus = self.pipeline.get_bus()
+        gst_bus.add_signal_watch()
+        gst_bus.connect("message::error", self._on_stream_lost)
+        gst_bus.connect("message::eos", self._on_stream_lost)
+        self.bus.signal_subscribe(
+            PORTAL_BUS, "org.freedesktop.portal.Session", "Closed", self.session_handle, None,
+            Gio.DBusSignalFlags.NONE, lambda *_: self._on_stream_lost(None, None),
+        )
         self.pipeline.set_state(Gst.State.PLAYING)
+        GLib.timeout_add(500, self._heartbeat)
+        GLib.timeout_add(40, self._flush_pending)
+
+    def _on_stream_lost(self, _bus, message) -> None:
+        detail = message.parse_error()[0].message if message is not None and message.type == Gst.MessageType.ERROR else "stream closed"
+        print(f"[pipewire] Screen stream lost: {detail}", file=sys.stderr, flush=True)
+        self.exit_code = 1  # systemd restarts the service
+        self.loop.quit()
+
+    def _publish_meta(self) -> None:
+        """Write the current frame description atomically. Call with _meta_lock held."""
+        tmp_meta = SHM_DIR / "waypilot-frame.json.tmp"
+        tmp_meta.write_text(json.dumps(self._meta), encoding="utf-8")
+        os.replace(tmp_meta, META_PATH)
+
+    def _heartbeat(self) -> bool:
+        """Keep the last frame marked as current while the stream is up.
+
+        KDE sends frames only when something on screen changes. Without this, a still
+        screen looked like a dead stream after 2 s, and readers fell back to a slow
+        screenshot of all monitors, whose coordinates differ from the stream's.
+        """
+        with self._meta_lock:
+            if self._meta:
+                self._meta["ts"] = time.time()
+                self._publish_meta()
+        return True
 
     def _on_sample(self, sink) -> Gst.FlowReturn:
-        now = time.monotonic()
-        if now - self.last_write_ts < self.min_interval:
-            sink.emit("pull-sample")
-            return Gst.FlowReturn.OK
         sample = sink.emit("pull-sample")
         if sample is None:
             return Gst.FlowReturn.OK
-        caps = sample.get_caps()
-        s = caps.get_structure(0)
+        with self._meta_lock:
+            if time.monotonic() - self.last_write_ts < self.min_interval:
+                # Too soon to write, but this may be the last frame before the screen goes still.
+                self._pending = sample
+            else:
+                self._publish_sample(sample)
+        return Gst.FlowReturn.OK
+
+    def _flush_pending(self) -> bool:
+        with self._meta_lock:
+            if self._pending is not None and time.monotonic() - self.last_write_ts >= self.min_interval:
+                self._publish_sample(self._pending)
+        return True
+
+    def _publish_sample(self, sample) -> None:
+        """Copy a frame to /dev/shm and point the description at it. Call with _meta_lock held."""
+        self._pending = None
+        s = sample.get_caps().get_structure(0)
         width = int(s.get_value("width"))
         height = int(s.get_value("height"))
         buf = sample.get_buffer()
         ok, mapinfo = buf.map(Gst.MapFlags.READ)
         if not ok:
-            return Gst.FlowReturn.OK
+            return
         try:
             # Double-buffered /dev/shm raw RGB write + atomic meta swap
             self._buf_toggle ^= 1
             raw_path = SHM_DIR / f"waypilot-frame-{self._buf_toggle}.rgb"
             raw_path.write_bytes(mapinfo.data)
             self.seq += 1
-            self.last_write_ts = now
-            meta = {
+            self.last_write_ts = time.monotonic()
+            wall = time.time()
+            self._meta = {
                 "seq": self.seq,
-                "ts": time.time(),
+                "ts": wall,
+                "frame_ts": wall,
                 "width": width,
                 "height": height,
+                "stride": (width * 3 + 3) & ~3,  # GStreamer pads RGB rows to 4 bytes
                 "format": "RGB",
                 "raw_path": str(raw_path),
+                **self.stream_info,
             }
-            tmp_meta = SHM_DIR / "waypilot-frame.json.tmp"
-            tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
-            os.replace(tmp_meta, META_PATH)
+            self._publish_meta()
         finally:
             buf.unmap(mapinfo)
-        return Gst.FlowReturn.OK
 
     def run(self) -> None:
         signal.signal(signal.SIGINT, lambda *_: self.loop.quit())
@@ -255,12 +314,15 @@ class PortalScreenCastDaemon:
         finally:
             if self.pipeline is not None:
                 self.pipeline.set_state(Gst.State.NULL)
+            META_PATH.unlink(missing_ok=True)
 
 
 def main() -> None:
-    source_type = int(os.environ.get("PW_SOURCE_TYPE", "3"))  # 1=monitor, 2=window, 3=either
+    source_type = int(os.environ.get("PW_SOURCE_TYPE", "1"))  # 1=monitor, 2=window, 3=either
     max_fps = int(os.environ.get("PW_MAX_FPS", "30"))
-    PortalScreenCastDaemon(source_type=source_type, max_fps=max_fps).run()
+    daemon = PortalScreenCastDaemon(source_type=source_type, max_fps=max_fps)
+    daemon.run()
+    raise SystemExit(daemon.exit_code)
 
 
 if __name__ == "__main__":

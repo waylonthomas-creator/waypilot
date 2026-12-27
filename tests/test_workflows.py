@@ -13,6 +13,7 @@ class FakeInput:
 
     def __init__(self) -> None:
         self.dry_run = True
+        self.dry_run_requested = True
         self.calls: list[tuple] = []
         self.error: Exception | None = None
 

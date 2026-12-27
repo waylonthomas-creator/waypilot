@@ -101,9 +101,14 @@ class SkydiveHotkeyDaemon:
         self.pressed: set[int] = set()
         self._last_trigger: dict[str, float] = {}
         self._npu_toggle_lock = threading.Lock()
-        self.recorder = PushToTalkRecorder()
-        self.asr = LocalVoiceASR(model_name=_CFG.voice.whisper_model, cpu_threads=_CFG.voice.cpu_threads)
+        self.recorder = PushToTalkRecorder(_CFG.voice.mic_target)
+        self.asr = LocalVoiceASR(
+            model_name=_CFG.voice.whisper_model,
+            cpu_threads=_CFG.voice.cpu_threads,
+            vocabulary=_CFG.voice.vocabulary,
+        )
         self._ptt_active = False
+        self._known_devices: set[str] = set()
 
     def _debounced(self, name: str, cooldown_s: float = 0.6) -> bool:
         now = time.monotonic()
@@ -199,36 +204,57 @@ class SkydiveHotkeyDaemon:
         if self._ptt_active:
             return
         self._ptt_active = True
+        recorder = self.recorder
+        t0 = time.monotonic()
+        recorder.start()  # first, because opening the microphone takes a moment
         send_daemon_request({"cmd": "stop_tts"}, timeout_s=0.2, wait_reply=False)
-        self.recorder.start()
-        publish_toast("LISTENING... (hold V, release to send to Qwen4)", level="info", duration_s=30.0)
-        print("[hotkeys] PTT recording started...", flush=True)
+        publish_toast("Opening microphone...", level="info", duration_s=3.0)
+
+        def _announce() -> None:
+            ready = recorder.wait_for_audio()
+            print(f"[hotkeys] PTT microphone ready={ready} after {(time.monotonic() - t0) * 1000:.0f} ms", flush=True)
+            if not self._ptt_active or self.recorder is not recorder:
+                return
+            if ready:
+                publish_toast("LISTENING: speak now (release V to send)", level="ok", duration_s=30.0)
+            else:
+                publish_toast("The microphone is not sending any sound", level="danger", duration_s=4.0)
+
+        threading.Thread(target=_announce, daemon=True).start()
 
     def _stop_ptt_and_transcribe(self) -> None:
         if not self._ptt_active:
             return
         self._ptt_active = False
-        wav_path, dur_s = self.recorder.stop()
-        if wav_path is None or dur_s < 0.25:
-            publish_toast("PTT cancelled (too short)", level="info", duration_s=2.0)
-            return
+        # Hand this recording to the worker, so that a new press starts a fresh one.
+        recorder, self.recorder = self.recorder, PushToTalkRecorder(_CFG.voice.mic_target)
 
-        def _worker(path: Path, dur: float):
+        def _worker() -> None:
+            path: Path | None = None
             try:
-                publish_toast(f"Transcribing {dur:.1f}s audio...", level="info", duration_s=3.0)
-                text, ms = self.asr.transcribe_wav(path)
-                print(f"[hotkeys] PTT transcribed in {ms} ms: {text!r}", flush=True)
-                if not text:
-                    publish_toast("No speech detected", level="info", duration_s=2.5)
+                time.sleep(0.25)  # people let go of the key while finishing the last word
+                path, dur = recorder.stop()
+                if path is None or dur < 0.5:
+                    publish_toast("Too short: hold V while you speak", level="info", duration_s=2.5)
                     return
-                self._dispatch_qwen4(text, source_label=f"Voice ({ms:.0f}ms)", from_voice=True)
+                note = "" if self.asr.is_loaded else " (loading the speech model first)"
+                publish_toast(f"Transcribing {dur:.1f}s audio{note}...", level="info", duration_s=30.0 if note else 5.0)
+                heard = self.asr.transcribe_wav(path)
+                print(f"[hotkeys] PTT heard {heard.text!r} ({heard.describe()}) {heard.problem}", flush=True)
+                if heard.problem:
+                    publish_toast(heard.problem, level="danger", duration_s=5.0)
+                    return
+                if heard.too_loud and self._debounced("mic_too_loud", 600.0):
+                    notify("Waypilot: microphone too loud", "Your voice is being distorted. Lower the microphone's input volume in System Settings > Sound.")
+                self._dispatch_qwen4(heard.text, source_label="Heard", from_voice=True)
             except Exception as ex:
                 print(f"[hotkeys] PTT error: {ex}", flush=True)
                 publish_toast(f"Voice error: {ex}", level="danger", duration_s=4.0)
             finally:
-                path.unlink(missing_ok=True)
+                if path is not None:
+                    path.unlink(missing_ok=True)
 
-        threading.Thread(target=_worker, args=(wav_path, dur_s), daemon=True).start()
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _handle_bookmark(self) -> None:
         with self.ring_lock:
@@ -275,9 +301,9 @@ class SkydiveHotkeyDaemon:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _open_keyboards(self) -> list[evdev.InputDevice]:
+    def _open_keyboards(self, paths: list[str]) -> list[evdev.InputDevice]:
         kbds: list[evdev.InputDevice] = []
-        for path in evdev.list_devices():
+        for path in paths:
             try:
                 dev = evdev.InputDevice(path)
                 if "waypilot" in (dev.name or "").lower():
@@ -293,11 +319,33 @@ class SkydiveHotkeyDaemon:
                 continue
         return kbds
 
+    def _rescan_keyboards(self, sel: selectors.BaseSelector) -> None:
+        """Watch keyboards that appeared since the last scan (plugged in, or recreated by Toshy)."""
+        present = set(evdev.list_devices())
+        self._known_devices &= present
+        new = sorted(present - self._known_devices)
+        self._known_devices |= present
+        for dev in self._open_keyboards(new):
+            sel.register(dev, selectors.EVENT_READ)
+            print(f"[hotkeys] Watching keyboard: {dev.name}", flush=True)
+
+    def _drop_keyboard(self, sel: selectors.BaseSelector, dev: evdev.InputDevice) -> None:
+        print(f"[hotkeys] Keyboard gone: {dev.name}", flush=True)
+        sel.unregister(dev)
+        self._known_devices.discard(dev.path)
+        self.pressed.clear()  # its key releases will never arrive
+        dev.close()
+        if self._ptt_active:
+            self._stop_ptt_and_transcribe()
+
     def run(self) -> None:
         signal.signal(signal.SIGINT, lambda *_: self.stop_event.set())
         signal.signal(signal.SIGTERM, lambda *_: self.stop_event.set())
 
-        set_emergency_stop(False, reason="daemon_start")
+        # An Emergency Stop stays on across a restart; only the user clears it.
+        if is_emergency_stopped():
+            print("[hotkeys] Emergency Stop is still on from before.", flush=True)
+            publish_toast("Emergency Stop is still on. Press ⌃⌥R (Ctrl+Win+R) to resume", level="danger", duration_s=8.0)
         publish_npu_badge(self._detect_npu_badge())
 
         # Pre-warm local CPU Whisper model in background so first PTT press is instant (~160 ms)
@@ -309,15 +357,16 @@ class SkydiveHotkeyDaemon:
         threading.Thread(target=_warm_asr, daemon=True).start()
         threading.Thread(target=self._background_ring_worker, daemon=True).start()
 
-        kbds = self._open_keyboards()
         sel = selectors.DefaultSelector()
-        for dev in kbds:
-            sel.register(dev, selectors.EVENT_READ)
-        print(f"[hotkeys] Watching {len(kbds)} keyboard(s): {[d.name for d in kbds]}", flush=True)
+        self._rescan_keyboards(sel)
+        next_scan = time.monotonic() + 2.0
         print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | Hold ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥R=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
 
         try:
             while not self.stop_event.is_set():
+                if time.monotonic() >= next_scan:
+                    self._rescan_keyboards(sel)
+                    next_scan = time.monotonic() + 2.0
                 for key, _mask in sel.select(timeout=0.25):
                     dev: evdev.InputDevice = key.fileobj  # type: ignore[assignment]
                     try:
@@ -332,6 +381,8 @@ class SkydiveHotkeyDaemon:
                                 mac_opt = bool(self.pressed & MAC_OPT_CODES)
                                 mac_cmd = bool(self.pressed & MAC_CMD_CODES)
                                 if mac_ctrl and mac_opt and not mac_cmd:
+                                    if ev.code in (e.KEY_ESC, e.KEY_R, e.KEY_SPACE, e.KEY_V, e.KEY_B, e.KEY_N, e.KEY_D):
+                                        print(f"[hotkeys] pressed Ctrl+Win+{name} on {dev.name}", flush=True)
                                     if ev.code == e.KEY_ESC and self._debounced("estop"):
                                         print("[hotkeys] EMERGENCY STOP TRIGGERED!", flush=True)
                                         set_emergency_stop(True, reason="⌃⌥Esc")
@@ -355,14 +406,16 @@ class SkydiveHotkeyDaemon:
                                 self.pressed.discard(ev.code)
                                 if ev.code == e.KEY_V and self._ptt_active:
                                     self._stop_ptt_and_transcribe()
-                    except OSError:
+                    except BlockingIOError:
                         continue
+                    except OSError:
+                        self._drop_keyboard(sel, dev)
         finally:
             if self._ptt_active:
                 self.recorder.stop()
+            for key in list(sel.get_map().values()):
+                key.fileobj.close()
             sel.close()
-            for dev in kbds:
-                dev.close()
 
 
 if __name__ == "__main__":

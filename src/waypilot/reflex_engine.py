@@ -108,7 +108,7 @@ class ThreeSpeedOperator:
         cap_ms = 0.0
         if image is None:
             image, cap_ms = self.capturer.capture(active_window=active_window)
-            self.input.screen_width, self.input.screen_height = image.size
+            self.input.frame = self.capturer.last_frame
 
         delta = compute_frame_delta(self.last_image, image)
 
@@ -127,6 +127,7 @@ class ThreeSpeedOperator:
                     cx=a["cx"], cy=a["cy"],
                     bbox=(x1, y1, x2, y2),
                     score=1.0,
+                    clickable=False,  # Wayland apps do not know where on the screen they are
                 ))
                 next_id += 1
         timings["capture_ms"] = cap_ms
@@ -192,13 +193,16 @@ class ThreeSpeedOperator:
 
     def click_element(self, element_id: int, button: str = "left", double: bool = False) -> dict[str, Any]:
         el = self.find_element(element_id)
+        if not el.clickable:
+            raise ValueError(f"Element [{el.id}] {el.label!r} has no known screen position. Use see_screen and click the box or its coordinates.")
         rec = self.input.click_abs(el.cx, el.cy, button=button, double=double, label=f"[{el.id}] {el.label}")
         self.ring.record(None, [], 0.0, action={"action": rec.action, "params": rec.params, "target": el.label})
         return {"clicked": el.label, "x": el.cx, "y": el.cy, "dry_run": rec.dry_run}
 
     def ensure_npu_connected(self) -> None:
         """Reconnect the NPU sidecar if it was started after this process."""
-        if self.parser.detector is not None and not self.parser.npu_detector_connected:
+        det = self.parser.detector
+        if det is not None and not (self.parser.npu_detector_connected and getattr(det, "is_ready", True)):
             self.parser.npu_detector_connected = self.parser.detector.connect()
 
     def verify_visual_change(self, before_img: Image.Image | None) -> dict[str, Any]:
@@ -256,7 +260,7 @@ class ThreeSpeedOperator:
             for idx, step in enumerate(steps):
                 op = step.get("op")
                 if op == "wait_ms":
-                    time.sleep(max(0.0, float(step.get("ms", 100)) / 1000.0))
+                    self.input._sleep(max(0.0, float(step.get("ms", 100)) / 1000.0))
                     log.append({"iter": it, "step": idx, "op": op, "ok": True})
                 elif op == "hold_key":
                     rec = self.input.hold_key(str(step["key"]), int(step.get("hold_ms", 100)))
@@ -276,7 +280,7 @@ class ThreeSpeedOperator:
                 elif op == "click_label":
                     needle = str(step["contains"]).lower()
                     obs = self.observe(include_ocr=bool(step.get("include_ocr", True)), note=f"find:{needle}")
-                    match = next((e for e in self.last_elements if needle in e.label.lower()), None)
+                    match = next((e for e in self.last_elements if e.clickable and needle in e.label.lower()), None)
                     if match is None:
                         log.append({"iter": it, "step": idx, "op": op, "contains": needle, "ok": False, "error": "not_found"})
                         return {"status": "target_not_found", "elapsed_ms": round((time.perf_counter() - t_start) * 1000, 1), "log": log}

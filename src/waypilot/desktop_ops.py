@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from waypilot.config import live_execution_allowed
+from waypilot.control_bus import is_emergency_stopped
 
 APP_ALIASES: dict[str, list[str]] = {
     "chrome": ["google-chrome", "com.google.Chrome", "chromium"],
@@ -43,7 +44,22 @@ DESKTOP_DIRS = [
     Path.home() / ".local" / "share" / "applications",
     Path("/usr/local/share/applications"),
     Path("/usr/share/applications"),
+    Path.home() / ".local" / "share" / "flatpak" / "exports" / "share" / "applications",
+    Path("/var/lib/flatpak/exports/share/applications"),
 ]
+
+
+def not_allowed(would: str, value: Any) -> dict[str, Any] | None:
+    """The result to return instead of acting, or None if acting for real is allowed.
+
+    Every function that changes the desktop or browser calls this first, so dry run and
+    Emergency Stop hold for typed, voice, workflow and MCP requests alike.
+    """
+    if not live_execution_allowed():
+        return {"ok": True, "dry_run": True, would: value}
+    if is_emergency_stopped():
+        return {"ok": False, "emergency_stop": True, "error": "Emergency Stop is active (press ⌃⌥R to resume)"}
+    return None
 
 
 def _scan_desktop_entries() -> list[dict[str, str]]:
@@ -79,8 +95,8 @@ def launch_app(query: str) -> dict[str, Any]:
     q = query.strip().lower()
     if not q:
         return {"ok": False, "error": "empty app query"}
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_launch": query}
+    if (blocked := not_allowed("would_launch", query)) is not None:
+        return blocked
 
     if q in ("chrome", "google chrome", "google-chrome", "browser"):
         try:
@@ -110,30 +126,21 @@ def launch_app(query: str) -> dict[str, Any]:
     entries = _scan_desktop_entries()
     by_id = {e["id"].lower(): e for e in entries}
 
-    chosen: dict[str, str] | None = None
-    # 1. Alias match
-    for alias, candidates in APP_ALIASES.items():
-        if q == alias or alias in q:
-            for c in candidates:
-                if c.lower() in by_id:
-                    chosen = by_id[c.lower()]
-                    break
-        if chosen:
-            break
+    def alias_target(matches) -> dict[str, str] | None:
+        for alias, candidates in APP_ALIASES.items():
+            if matches(alias):
+                for c in candidates:
+                    if c.lower() in by_id:
+                        return by_id[c.lower()]
+        return None
 
-    # 2. Exact stem / name match
-    if chosen is None:
-        for e in entries:
-            if q == e["id"].lower() or q == e["name"].lower():
-                chosen = e
-                break
-
-    # 3. Substring match
-    if chosen is None:
-        for e in entries:
-            if q in e["name"].lower() or q in e["id"].lower():
-                chosen = e
-                break
+    # Exact names win, so that "NVIDIA Settings" does not open System Settings.
+    chosen = (
+        alias_target(lambda alias: q == alias)
+        or next((e for e in entries if q in (e["id"].lower(), e["name"].lower())), None)
+        or next((e for e in entries if q in e["name"].lower() or q in e["id"].lower()), None)
+        or alias_target(lambda alias: re.search(rf"\b{re.escape(alias)}\b", q) is not None)
+    )
 
     if chosen is not None and shutil.which("gtk-launch"):
         subprocess.Popen(
@@ -157,8 +164,8 @@ def open_url(url: str) -> dict[str, Any]:
     u = url.strip()
     if not u:
         return {"ok": False, "error": "empty url"}
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_open": url}
+    if (blocked := not_allowed("would_open", url)) is not None:
+        return blocked
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", u) and not u.startswith("/"):
         u = "https://" + u
 
@@ -187,8 +194,8 @@ def open_url(url: str) -> dict[str, Any]:
 
 def set_clipboard(text: str) -> dict[str, Any]:
     """Set Wayland clipboard natively via KDE Klipper (qdbus6) or wl-copy."""
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_copy_chars": len(text)}
+    if (blocked := not_allowed("would_copy_chars", len(text))) is not None:
+        return blocked
     if shutil.which("qdbus6"):
         proc = subprocess.run(
             ["qdbus6", "org.kde.klipper", "/klipper", "setClipboardContents", text],
@@ -249,33 +256,74 @@ def _run_kwin_script(js_code: str, out_file: Path | None = None) -> tuple[bool, 
         script_path.unlink(missing_ok=True)
 
 
+def _new_tag() -> str:
+    return f"WAYPILOT_WL_{os.getpid()}_{time.monotonic_ns()}:"
+
+
+def _read_kwin_reply(tag: str) -> tuple[bool, Any]:
+    """Read what a KWin script printed after tag. Returns (found, value); the journal can lag a little."""
+    for attempt in range(4):
+        try:
+            proc = subprocess.run(
+                ["journalctl", "--user", "-u", "plasma-kwin_wayland.service", "--since", "5 seconds ago", "--no-pager"],
+                capture_output=True, text=True, timeout=2.0,
+            )
+            for line in reversed(proc.stdout.splitlines()):
+                idx = line.find(tag)
+                if idx != -1:
+                    return True, json.loads(line[idx + len(tag):])
+        except Exception:
+            pass
+        if attempt < 3:
+            time.sleep(0.05)
+    return False, None
+
+
 def focus_window(query: str) -> dict[str, Any]:
     """Activate/focus an existing KDE Plasma 6 window matching title or app class."""
     q = query.strip().lower()
     if not q:
         return {"ok": False, "error": "empty window query"}
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_focus": query}
-    q_json = json.dumps(q)
+    if (blocked := not_allowed("would_focus", query)) is not None:
+        return blocked
+    # "files" and "terminal" are not in any window title, so also try the app names they stand for.
+    names = [q, *(c.lower() for c in APP_ALIASES.get(q, []))]
+    tag = _new_tag()
     # KWin 6 uses workspace.windowList() & workspace.activeWindow = w
     js = f"""
-const q = {q_json};
+const names = {json.dumps(names)};
 const wins = workspace.windowList ? workspace.windowList() : [];
+let best = null, bestScore = 0;
 for (let i = 0; i < wins.length; i++) {{
     const w = wins[i];
     if (!w || w.specialWindow || w.skipTaskbar) continue;
     const cap = (w.caption || "").toLowerCase();
     const cls = (w.resourceClass || "").toLowerCase();
     const name = (w.resourceName || "").toLowerCase();
-    if (cap.indexOf(q) !== -1 || cls.indexOf(q) !== -1 || name.indexOf(q) !== -1) {{
-        w.minimized = false;
-        workspace.activeWindow = w;
-        break;
+    let score = 0;
+    for (const q of names) {{
+        if (cls === q || name === q) score = Math.max(score, 3);
+        else if (cls.indexOf(q) !== -1 || name.indexOf(q) !== -1) score = Math.max(score, 2);
+        else if (cap.indexOf(q) !== -1) score = Math.max(score, 1);
     }}
+    if (score > bestScore) {{ best = w; bestScore = score; }}
 }}
+if (best) {{
+    const w = best;
+    w.minimized = false;
+    workspace.activeWindow = w;
+}}
+console.info({json.dumps(tag)} + JSON.stringify(best ? {{caption: (best.caption || "").slice(0, 90), cls: best.resourceClass || ""}} : null));
 """
     ok, info = _run_kwin_script(js)
-    return {"ok": ok, "query": query, "detail": info}
+    if not ok:
+        return {"ok": False, "query": query, "error": f"KWin could not run the request: {info}"}
+    replied, window = _read_kwin_reply(tag)
+    if not replied:
+        return {"ok": True, "query": query, "verified": False, "detail": "KWin did not confirm which window got focus"}
+    if window is None:
+        return {"ok": False, "query": query, "error": f"No open window matches {query!r}"}
+    return {"ok": True, "query": query, "verified": True, "focused": window}
 
 
 TERMINAL_CLASSES = {
@@ -286,10 +334,10 @@ TERMINAL_CLASSES = {
 
 
 def list_windows() -> list[dict[str, Any]]:
-    """Return open KDE Plasma 6 desktop windows [{caption, cls, active, minimized}]."""
+    """Return open KDE Plasma 6 desktop windows [{caption, cls, active, minimized, monitor}]."""
     if not shutil.which("qdbus6"):
         return []
-    tag = f"WAYPILOT_WL_{os.getpid()}_{int(time.time()*1000)%100000}:"
+    tag = _new_tag()
     js = f"""
 const wins = workspace.windowList ? workspace.windowList() : [];
 const out = [];
@@ -303,7 +351,8 @@ for (let i = 0; i < wins.length; i++) {{
         caption: cap.slice(0, 90),
         cls: cls,
         active: (workspace.activeWindow === w),
-        minimized: !!w.minimized
+        minimized: !!w.minimized,
+        monitor: w.output ? w.output.name : ""
     }});
 }}
 console.info({json.dumps(tag)} + JSON.stringify(out));
@@ -311,18 +360,8 @@ console.info({json.dumps(tag)} + JSON.stringify(out));
     ok, _ = _run_kwin_script(js)
     if not ok:
         return []
-    try:
-        proc = subprocess.run(
-            ["journalctl", "--user", "-u", "plasma-kwin_wayland.service", "--since", "5 seconds ago", "--no-pager"],
-            capture_output=True, text=True, timeout=2.0,
-        )
-        for line in reversed(proc.stdout.splitlines()):
-            idx = line.find(tag)
-            if idx != -1:
-                return json.loads(line[idx + len(tag):])
-    except Exception:
-        pass
-    return []
+    _replied, wins = _read_kwin_reply(tag)
+    return wins or []
 
 
 def get_active_window() -> dict[str, str]:
@@ -367,21 +406,29 @@ def get_window_context_line() -> str:
         if act.get("cls") or act.get("caption"):
             return f'[Desktop Context] Active: {act["cls"]} ("{act["caption"]}")'
         return ""
+    from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
+
+    outputs = get_outputs()
+    frame = read_stream_frame()
+    watched = find_output(frame, outputs) if frame and len(outputs) > 1 else None
     active_str = "none"
     items: list[str] = []
     for w in wins[:12]:
         desc = f'{w["cls"]} ("{w["caption"]}")' if w["caption"] else w["cls"]
         if w.get("minimized"):
             desc += " [minimized]"
+        elif watched and w.get("monitor") and w["monitor"] != watched.name:
+            desc += f" [on monitor {w['monitor']}, not visible to see_screen]"
         if w.get("active"):
             active_str = desc
         items.append(desc)
-    return f"[Desktop Context] Active: {active_str} | Open windows ({len(wins)}): [{', '.join(items)}]"
+    seen = f" | see_screen and clicks cover monitor {watched.name} only" if watched else ""
+    return f"[Desktop Context] Active: {active_str}{seen} | Open windows ({len(wins)}): [{', '.join(items)}]"
 
 
 def show_desktop(showing: bool = True) -> dict[str, Any]:
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_show_desktop": showing}
+    if (blocked := not_allowed("would_show_desktop", showing)) is not None:
+        return blocked
     if not shutil.which("qdbus6"):
         return {"ok": False, "error": "qdbus6 not found"}
     proc = subprocess.run(

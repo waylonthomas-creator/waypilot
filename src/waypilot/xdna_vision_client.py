@@ -35,8 +35,11 @@ class ScreenElement:
     cy: int
     bbox: tuple[int, int, int, int]  # x1, y1, x2, y2
     score: float
+    clickable: bool = True  # False when the position is not known in screen pixels
 
     def to_compact_line(self) -> str:
+        if not self.clickable:
+            return f'[{self.id}] {self.kind} "{self.label}" (position unknown, not clickable by ID)'
         x1, y1, x2, y2 = self.bbox
         return f'[{self.id}] {self.kind} "{self.label}" center=({self.cx},{self.cy}) box=({x1},{y1},{x2},{y2}) conf={self.score:.2f}'
 
@@ -109,11 +112,36 @@ class XdnaZmqDetector:
             return False
         return False
 
+    @property
+    def is_ready(self) -> bool:
+        return self._ready
+
     def detect(
         self,
         image: Image.Image,
         score_threshold: float = 0.35,
         labels: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], float]:
+        """Detect, reconnecting once if the sidecar stalled.
+
+        A request socket that timed out refuses all further requests, so it must be replaced.
+        """
+        try:
+            return self._detect_once(image, score_threshold, labels)
+        except zmq.ZMQError:
+            if self.connect():
+                try:
+                    return self._detect_once(image, score_threshold, labels)
+                except zmq.ZMQError:
+                    pass
+            self.close()  # callers carry on with OCR only
+            return [], 0.0
+
+    def _detect_once(
+        self,
+        image: Image.Image,
+        score_threshold: float,
+        labels: list[str] | None,
     ) -> tuple[list[dict[str, Any]], float]:
         """Run YOLO inference on the XDNA 2 NPU sidecar. Returns (detections, ms)."""
         if not self._ready or self._sock is None:

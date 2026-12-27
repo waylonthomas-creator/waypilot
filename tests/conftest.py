@@ -20,13 +20,26 @@ os.environ["XDG_RUNTIME_DIR"] = _HOME
 for _var in ("WAYPILOT_DRY_RUN", "XDNA_DRY_RUN", "WAYPILOT_CDP_URL"):
     os.environ.pop(_var, None)
 
-# OCR and speech models are never exercised here, so do not require their large packages.
-for _mod in ("rapidocr_onnxruntime", "faster_whisper", "piper"):
+# Speech models are never loaded here. OCR is used for real where its package is installed.
+for _mod in ("faster_whisper", "piper"):
     sys.modules[_mod] = MagicMock()
+try:
+    import rapidocr_onnxruntime  # noqa: F401
+except ImportError:
+    sys.modules["rapidocr_onnxruntime"] = MagicMock()
 
-from waypilot import browser_cdp, config, control_bus, desktop_ops, input_ctrl, workflows  # noqa: E402
+from waypilot import browser_cdp, config, control_bus, desktop_ops, input_ctrl, screen_layout, workflows  # noqa: E402
 
 PAGE = {"id": "tab1", "type": "page", "title": "Example", "url": "https://example.com", "webSocketDebuggerUrl": "ws://fake"}
+
+
+@pytest.fixture(autouse=True)
+def private_state(monkeypatch, tmp_path):
+    """Keep the shared /dev/shm files and the monitor layout of the real machine out of the tests."""
+    monkeypatch.setattr(control_bus, "CONTROL_PATH", tmp_path / "control.json")
+    monkeypatch.setattr(control_bus, "OVERLAY_PATH", tmp_path / "overlay.json")
+    monkeypatch.setattr(screen_layout, "FRAME_META", tmp_path / "frame.json")
+    monkeypatch.setattr(screen_layout, "_cache", (float("inf"), []))
 
 
 @pytest.fixture
@@ -114,7 +127,5 @@ def real_actions(monkeypatch, tmp_path):
     monkeypatch.setattr(browser_cdp, "_fetch_raw_pages", lambda _base: [PAGE])
     monkeypatch.setattr(browser_cdp, "_cdp_call", fake_cdp_call)
 
-    monkeypatch.setattr(control_bus, "CONTROL_PATH", tmp_path / "control.json")
-    monkeypatch.setattr(control_bus, "OVERLAY_PATH", tmp_path / "overlay.json")
     monkeypatch.setattr(workflows, "WORKFLOWS_PATH", tmp_path / "workflows.json")
     return acted

@@ -14,6 +14,7 @@ import json
 import os
 import signal
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -47,6 +48,24 @@ from waypilot.workflows import delete_workflow, list_workflows, run_workflow, sa
 
 SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "waypilot-agentd.sock"
 LOG_FILE = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
+HISTORY_LOG_FILE = LOG_FILE.with_name("agent_history.log")
+HISTORY_LOG_MAX_BYTES = 1_000_000
+
+LLM_ATTEMPTS = 3
+RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a malformed tool call
+
+DRY_RUN_NOTE = (
+    "[Mode] DRY RUN: tools only report what they would do. Nothing opens, clicks or types. "
+    "Say what you would do, and never say that it happened."
+)
+VOICE_NOTE = (
+    "[Voice] This request was transcribed from speech, so words can be misheard. Prefer the reading that "
+    "matches an app, window or saved workflow name. If it still makes no sense, ask instead of acting."
+)
+
+
+class Cancelled(Exception):
+    """The user stopped this request or replaced it with a newer one."""
 
 AGENT_SYSTEM_PROMPT = """You are Waypilot, a fast, smooth local Linux KDE desktop co-pilot on Qwen4-35B-A3B.
 
@@ -534,7 +553,9 @@ class WarmAgentEngine:
         self.http = httpx.Client(timeout=120.0)
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
         self._run_lock = threading.Lock()
-        self._cancel_event = threading.Event()
+        self._cancel_event = threading.Event()  # belongs to the newest request
+        self._cancel_lock = threading.Lock()
+        self._active_cancel = self._cancel_event  # belongs to the request that is running
         self._busy = False
         self._warm_npu()
         if self.cfg.control.dev_overlay:
@@ -555,15 +576,26 @@ class WarmAgentEngine:
         except Exception:
             pass
 
-    def reset_memory(self) -> None:
-        self._cancel_event.set()
+    def _supersede(self) -> threading.Event:
+        """Cancel every earlier request and return a cancel flag for a new one.
+
+        Each request has its own flag, so starting one can never un-cancel another.
+        """
+        with self._cancel_lock:
+            self._cancel_event.set()
+            self._cancel_event = threading.Event()
+            cancel = self._cancel_event
         self.tts.stop_speaking()
+        return cancel
+
+    def reset_memory(self) -> None:
+        self._supersede()
         with self._run_lock:
             self.messages = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
-            self._cancel_event.clear()
 
     def cancel(self) -> None:
-        self._cancel_event.set()
+        with self._cancel_lock:
+            self._cancel_event.set()
         self.tts.stop_speaking()
 
     def stop_tts(self) -> None:
@@ -812,7 +844,7 @@ class WarmAgentEngine:
                     self.op,
                     dry_run=self.op.input.dry_run,
                     cdp_url=cdp_url,
-                    cancel_event=self._cancel_event,
+                    cancel_event=self._active_cancel,
                 )
             ), None
 
@@ -824,8 +856,7 @@ class WarmAgentEngine:
     def dev_scan(self, region: str = "full", duration_s: float = 15.0, include_ocr: bool = True) -> dict[str, Any]:
         """Run an instant NPU 640 + RapidOCR scan and render clickable boxes onto the live desktop overlay."""
         with self._run_lock:
-            if self.op.parser.detector is not None and not self.op.parser.npu_detector_connected:
-                self.op.parser.npu_detector_connected = self.op.parser.detector.connect()
+            self.op.ensure_npu_connected()
             t0 = time.perf_counter()
             summary, _b64 = _render_som_image(
                 self.op,
@@ -849,10 +880,9 @@ class WarmAgentEngine:
 
     def run_saved_workflow(self, name: str, execute: bool) -> dict[str, Any]:
         execute = execute and live_execution_allowed()
-        self._cancel_event.set()
-        self.tts.stop_speaking()
+        cancel = self._supersede()
         with self._run_lock:
-            self._cancel_event.clear()
+            self._active_cancel = cancel
             self._busy = True
             try:
                 if execute and is_emergency_stopped():
@@ -864,32 +894,127 @@ class WarmAgentEngine:
                     self.op,
                     dry_run=not execute,
                     cdp_url=self.cfg.browser.cdp_url,
-                    cancel_event=self._cancel_event,
+                    cancel_event=cancel,
                 )
             finally:
                 self._busy = False
 
+    def _stopped(self, execute: bool) -> bool:
+        return self._active_cancel.is_set() or (execute and is_emergency_stopped())
+
+    def _post_llm(self, temperature: float, execute: bool) -> httpx.Response:
+        """Ask the model, giving up as soon as the user stops or replaces the request."""
+        box: dict[str, Any] = {}
+        socks: list[socket.socket] = []
+
+        def _trace(event: str, info: dict[str, Any]) -> None:
+            if event == "connection.connect_tcp.complete":
+                socks.append(info["return_value"].get_extra_info("socket"))
+
+        def _worker() -> None:
+            try:
+                box["resp"] = self.http.post(
+                    self.cfg.llm.api_url,
+                    json={
+                        "model": self.cfg.llm.model,
+                        "messages": self.messages,
+                        "tools": DAEMON_TOOLS_SCHEMA,
+                        "temperature": temperature,
+                        "max_tokens": 1536,
+                    },
+                    # One connection per request, so that dropping it stops only this reply.
+                    headers={"Connection": "close"},
+                    extensions={"trace": _trace},
+                )
+            except Exception as ex:
+                box["error"] = ex
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.05)
+            if worker.is_alive() and self._stopped(execute):
+                for sock in socks:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                worker.join(1.0)
+                raise Cancelled
+        if "error" in box:
+            raise box["error"]
+        return box["resp"]
+
+    def _ask_llm(self, execute: bool, log_lines: list[str]) -> dict[str, Any]:
+        """Return the model's next message, retrying replies that the server could not parse."""
+        for attempt in range(1, LLM_ATTEMPTS + 1):
+            # The same request at the same low temperature tends to fail the same way again.
+            resp = self._post_llm(self.cfg.llm.temperature + 0.25 * (attempt - 1), execute)
+            if attempt < LLM_ATTEMPTS and resp.status_code in RETRY_STATUS:
+                log_lines.append(f"  model server returned {resp.status_code}, retrying: {resp.text[:200]}")
+                continue
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]
+        raise AssertionError("unreachable")
+
+    def _run_tool_call(self, tc: dict[str, Any], log_lines: list[str]) -> tuple[str, str | None]:
+        fn = tc["function"]["name"]
+        raw_args = tc["function"].get("arguments") or "{}"
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            if not isinstance(args, dict):
+                raise ValueError("arguments must be a JSON object")
+        except ValueError as ex:
+            log_lines.append(f"  -> {fn}: unreadable arguments {str(raw_args)[:120]!r}")
+            return json.dumps({"error": f"Arguments were not valid JSON ({ex}). Call the tool again."}), None
+        log_lines.append(f"  -> {fn}({args})")
+        publish_toast(f"Waypilot -> {fn}({json.dumps(args)[:70]})", level="info", duration_s=3.5)
+        try:
+            return self._dispatch(fn, args)
+        except KeyError as ex:
+            return json.dumps({"error": f"Missing or unknown value: {ex}"}), None
+        except Exception as ex:
+            return json.dumps({"error": str(ex) or type(ex).__name__}), None
+
     def run_goal(self, goal: str, execute: bool, max_turns: int | None = None, from_voice: bool = False) -> dict[str, Any]:
         execute = execute and live_execution_allowed()
         # Interrupt any previous task and spoken TTS immediately
-        self._cancel_event.set()
-        self.tts.stop_speaking()
+        cancel = self._supersede()
         with self._run_lock:
-            self._cancel_event.clear()
+            self._active_cancel = cancel
             self._busy = True
             t_start = time.perf_counter()
             log_lines: list[str] = []
+            turns_used = 0
+            history_before: list[dict[str, Any]] | None = None
+
+            def _result(ok: bool, final: str) -> dict[str, Any]:
+                return {
+                    "ok": ok,
+                    "final": final,
+                    "turns": turns_used,
+                    "elapsed_ms": round((time.perf_counter() - t_start) * 1000.0, 1),
+                    "log": "\n".join(log_lines),
+                }
 
             try:
                 if is_emergency_stopped() and execute:
                     msg = "Blocked: Emergency Stop is active (press ⌃⌥R to resume)."
                     publish_toast(msg, level="danger", duration_s=4.0)
-                    return {"ok": False, "final": msg, "turns": 0, "elapsed_ms": 0.0}
+                    return _result(False, msg)
+                if cancel.is_set():
+                    raise Cancelled  # replaced while waiting for the previous request to end
 
                 self.op.input.dry_run = not execute
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
-                ctx_parts = [p for p in (get_window_context_line(), format_memory_context()) if p]
+                history_before = list(self.messages)
+                ctx_parts = [p for p in (
+                    get_window_context_line(),
+                    format_memory_context(),
+                    "" if execute else DRY_RUN_NOTE,
+                    VOICE_NOTE if from_voice else "",
+                ) if p]
                 user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
                 self.messages.append({"role": "user", "content": user_content})
                 log_lines.append(f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} history_msgs={len(self.messages)}")
@@ -897,95 +1022,103 @@ class WarmAgentEngine:
                     log_lines.append(f"  {cp}")
 
                 final_txt = ""
-                turns_used = 0
+                pretended = False  # an action was only simulated
                 for turn in range(1, turns_limit + 1):
-                    if self._cancel_event.is_set() or (execute and is_emergency_stopped()):
-                        final_txt = "Interrupted."
-                        publish_toast("Waypilot interrupted", level="info", duration_s=2.5)
-                        break
-
+                    if self._stopped(execute):
+                        raise Cancelled
                     turns_used = turn
                     t0 = time.perf_counter()
-                    resp = self.http.post(
-                        self.cfg.llm.api_url,
-                        json={
-                            "model": self.cfg.llm.model,
-                            "messages": self.messages,
-                            "tools": DAEMON_TOOLS_SCHEMA,
-                            "temperature": self.cfg.llm.temperature,
-                            "max_tokens": 1536,
-                        },
-                    )
-                    resp.raise_for_status()
-                    msg = resp.json()["choices"][0]["message"]
+                    msg = self._ask_llm(execute, log_lines)
                     llm_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                     self.messages.append(msg)
 
                     tool_calls = msg.get("tool_calls") or []
                     if not tool_calls:
                         final_txt = (msg.get("content") or "").strip()
-                        if not final_txt and msg.get("reasoning_content"):
-                            final_txt = str(msg["reasoning_content"]).strip().splitlines()[-1][:220]
+                        if not final_txt:
+                            log_lines.append(f"[Turn {turn} | {llm_ms} ms] empty reply")
+                            raise RuntimeError("the model gave no answer. Please try again.")
                         log_lines.append(f"[Turn {turn} | {llm_ms} ms] FINAL: {final_txt}")
-                        if final_txt:
-                            publish_toast(f"Waypilot: {final_txt}", level="ok", duration_s=5.5)
-                            should_speak = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
-                            if should_speak and not self._cancel_event.is_set():
-                                self.tts.speak_async(final_txt)
                         break
 
                     log_lines.append(f"[Turn {turn} | {llm_ms} ms] {len(tool_calls)} tool call(s):")
-                    pending_images: list[tuple[str, str]] = []
+                    pending_images: list[str] = []
                     for tc in tool_calls:
-                        if self._cancel_event.is_set() or (execute and is_emergency_stopped()):
-                            break
-                        fn = tc["function"]["name"]
-                        raw_args = tc["function"].get("arguments") or "{}"
-                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                        log_lines.append(f"  -> {fn}({parsed_args})")
-                        publish_toast(f"Waypilot -> {fn}({json.dumps(parsed_args)[:70]})", level="info", duration_s=3.5)
-                        try:
-                            result, img_b64 = self._dispatch(fn, parsed_args)
-                        except Exception as ex:
-                            result, img_b64 = json.dumps({"error": str(ex)}), None
+                        if self._stopped(execute):
+                            raise Cancelled
+                        result, img_b64 = self._run_tool_call(tc, log_lines)
                         log_lines.append(f"  <- {result[:220]}{'...' if len(result) > 220 else ''}")
-                        self.messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": result,
-                        })
+                        pretended = pretended or '"dry_run": true' in result
+                        self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
                         if img_b64:
-                            pending_images.append((fn, img_b64))
+                            pending_images.append(img_b64)
 
                     if pending_images:
                         parts: list[dict[str, Any]] = [
                             {"type": "text", "text": "Here is the annotated Set-of-Marks image with cyan NPU boxes, green OCR text boxes, red click dots, and both Top X & Left Y pixel rulers + grid. Execute the next action."}
                         ]
-                        for _fn, b64 in pending_images:
+                        for b64 in pending_images:
                             parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
                         self.messages.append({"role": "user", "content": parts})
 
-                elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+                finished = bool(final_txt)
+                if not finished:
+                    final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
+                    self.messages.append({"role": "assistant", "content": final_txt})
+                    log_lines.append(f"[Turn limit] {final_txt}")
+                if pretended:
+                    # Stated by Waypilot itself, because the model may still claim that it acted.
+                    final_txt = f"Dry run, nothing was done. {final_txt}"
+                publish_toast(f"Waypilot: {final_txt}", level="ok" if finished else "danger", duration_s=5.5)
+                should_speak = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
+                if should_speak and not self._stopped(execute):
+                    self.tts.speak_async(final_txt)
                 self._prune_history()
-                return {
-                    "ok": True,
-                    "final": final_txt,
-                    "turns": turns_used,
-                    "elapsed_ms": elapsed_ms,
-                    "log": "\n".join(log_lines),
-                }
+                return _result(finished, final_txt)
+            except Cancelled:
+                if history_before is not None:
+                    self.messages = self._close_open_turn(self.messages)
+                log_lines.append("Interrupted.")
+                if not is_emergency_stopped():  # keep the stop message on screen
+                    publish_toast("Waypilot interrupted", level="info", duration_s=2.5)
+                return _result(False, "Interrupted.")
             except Exception as ex:
+                # Forget this request. Whatever the model server refused would otherwise be
+                # sent again with every later command, which would then fail too.
+                if history_before is not None:
+                    self.messages = history_before
                 err = f"Waypilot error: {ex}"
                 log_lines.append(err)
                 publish_toast(err, level="danger", duration_s=5.0)
-                return {"ok": False, "final": err, "turns": 0, "elapsed_ms": round((time.perf_counter() - t_start) * 1000.0, 1), "log": "\n".join(log_lines)}
+                return _result(False, err)
             finally:
                 self._busy = False
-                try:
-                    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-                    LOG_FILE.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
-                except Exception:
-                    pass
+                self._write_logs(log_lines)
+
+    @staticmethod
+    def _close_open_turn(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """End an interrupted turn cleanly: a tool call without a result makes the history invalid."""
+        answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
+        out = list(messages)
+        for m in messages:
+            for tc in m.get("tool_calls") or []:
+                if tc["id"] not in answered:
+                    out.append({"role": "tool", "tool_call_id": tc["id"], "content": '{"error": "not run: interrupted by the user"}'})
+        out.append({"role": "assistant", "content": "Interrupted by the user."})
+        return out
+
+    @staticmethod
+    def _write_logs(log_lines: list[str]) -> None:
+        text = "\n".join(log_lines) + "\n"
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LOG_FILE.write_text(text, encoding="utf-8")
+            if HISTORY_LOG_FILE.is_file() and HISTORY_LOG_FILE.stat().st_size > HISTORY_LOG_MAX_BYTES:
+                HISTORY_LOG_FILE.replace(HISTORY_LOG_FILE.with_suffix(".log.1"))
+            with open(HISTORY_LOG_FILE, "a", encoding="utf-8") as fh:
+                fh.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}")
+        except OSError as ex:
+            print(f"[agentd] could not write the run log: {ex}", file=sys.stderr, flush=True)
 
 
 def send_daemon_request(payload: dict[str, Any], timeout_s: float = 120.0, wait_reply: bool = True) -> dict[str, Any] | None:

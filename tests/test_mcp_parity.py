@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw
 from waypilot import control_bus, desktop_game_mcp
 from waypilot.agent_daemon import WarmAgentEngine
 from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.screen_layout import Frame
 
 
 class FakeDetector:
@@ -74,6 +75,7 @@ def live_pointer(op, monkeypatch):
         op.screen = make_frame((200, 200, 200))
 
     pointer = FakePointer(react)
+    op.input.frame = Frame(1600, 1000, "workspace")
     op.input.dry_run = False
     op.input._abs_ui = pointer
     monkeypatch.setattr(op.input, "_ensure_devices", lambda: None)
@@ -153,7 +155,7 @@ def test_live_drag_moves_and_verifies(op, live_pointer):
     assert res["screen_changed"] is True
     keys = [ev for ev in live_pointer.events if ev[0] == e.EV_KEY]
     assert keys == [(e.EV_KEY, e.BTN_LEFT, 1), (e.EV_KEY, e.BTN_LEFT, 0)]
-    assert live_pointer.events[-3:-1] == [(e.EV_ABS, e.ABS_X, 500), (e.EV_ABS, e.ABS_Y, 300)]
+    assert live_pointer.events[-3:-1] == [(e.EV_ABS, e.ABS_X, 500 * 65536 // 1600), (e.EV_ABS, e.ABS_Y, round(300 * 65536 / 1000))]
 
 
 def test_emergency_stop_blocks_live_drag(op, live_pointer):

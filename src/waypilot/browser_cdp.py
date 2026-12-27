@@ -18,8 +18,8 @@ from typing import Any
 import httpx
 from websockets.sync.client import connect as ws_connect
 
-from waypilot.config import DATA_DIR, live_execution_allowed, load_config
-from waypilot.desktop_ops import focus_window
+from waypilot.config import DATA_DIR, load_config
+from waypilot.desktop_ops import focus_window, not_allowed
 
 DEFAULT_CDP_URL = "http://127.0.0.1:9222"
 CHROME_CANDIDATES = (
@@ -104,13 +104,8 @@ def launch_chrome_with_cdp(
     directory for security, so Waypilot uses a dedicated persistent profile under
     ``~/.local/share/waypilot/chrome-profile`` by default (keeping cookies & logins).
     """
-    if not live_execution_allowed():
-        return {
-            "ok": True,
-            "dry_run": True,
-            "would_launch": "Chrome",
-            "note": "live_execute is false in the Waypilot config, so Chrome was not started.",
-        }
+    if (blocked := not_allowed("would_launch", "Chrome")) is not None:
+        return blocked
     if is_cdp_available(f"http://127.0.0.1:{port}"):
         return {
             "ok": True,
@@ -231,8 +226,8 @@ def browser_list_tabs(cdp_url: str | None = None) -> dict[str, Any]:
 
 
 def browser_switch_tab(query: str | int, cdp_url: str | None = None, focus_chrome: bool = True) -> dict[str, Any]:
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_switch_tab": query}
+    if (blocked := not_allowed("would_switch_tab", query)) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     pages = _fetch_raw_pages(base)
     if pages is None:
@@ -263,8 +258,8 @@ def browser_navigate(
     new_tab: bool = False,
     cdp_url: str | None = None,
 ) -> dict[str, Any]:
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_navigate": url}
+    if (blocked := not_allowed("would_navigate", url)) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     u = url.strip()
     if not u:
@@ -365,8 +360,8 @@ def browser_get_elements(
 
 def browser_click(wp_id: int, tab_query: str | int | None = None, cdp_url: str | None = None) -> dict[str, Any]:
     """Click a DOM element previously tagged by ``browser_get_elements``."""
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_browser_click": int(wp_id)}
+    if (blocked := not_allowed("would_browser_click", int(wp_id))) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     pages = _fetch_raw_pages(base)
     if pages is None:
@@ -405,8 +400,8 @@ def browser_fill(
     cdp_url: str | None = None,
 ) -> dict[str, Any]:
     """Fill an input/textarea/contenteditable element cleanly (React/Vue compatible)."""
-    if not live_execution_allowed():
-        return {"ok": True, "dry_run": True, "would_browser_fill": int(wp_id), "text": str(text)}
+    if (blocked := not_allowed("would_browser_fill", int(wp_id))) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     pages = _fetch_raw_pages(base)
     if pages is None:
