@@ -112,7 +112,7 @@ class SkydiveHotkeyDaemon:
 
     def _debounced(self, name: str, cooldown_s: float = 0.6) -> bool:
         now = time.monotonic()
-        if now - self._last_trigger.get(name, 0.0) < cooldown_s:
+        if now - self._last_trigger.get(name, float("-inf")) < cooldown_s:
             return False
         self._last_trigger[name] = now
         return True
