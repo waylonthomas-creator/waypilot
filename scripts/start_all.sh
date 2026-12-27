@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -n "${1:-}" ]]; then
   MODEL="$1"
 else
-  MODEL="$("${ROOT_DIR}/.venv/bin/python" -c 'from waypilot.config import load_config; print(load_config().npu.option_b_model)' 2>/dev/null || echo omniparser-icon-320)"
+  MODEL="$("${ROOT_DIR}/.venv/bin/python" -c 'from waypilot.config import load_config; print(load_config().npu.option_b_model)' 2>/dev/null || echo omniparser-icon-640)"
 fi
 
 notify() {
