@@ -30,7 +30,11 @@ MIN_CONFIDENCE = -1.0  # Whisper's own avg_logprob limit for a failed decode
 # Names that Whisper otherwise turns into everyday words ("Konsole" -> "console").
 VOCABULARY = (
     "Waypilot", "Dolphin", "Konsole", "Chrome", "Firefox", "Steam", "Lemonade", "Antigravity",
-    "System Settings", "Downloads", "terminal", "taskbar", "tab", "window", "scroll", "click",
+    "System Settings", "Downloads",
+)
+COMMAND_EXAMPLES = (
+    "Open Dolphin. Scroll down. Click Search. Switch to Chrome. Close this window. "
+    "Open a new tab. Type hello and press Enter."
 )
 
 
@@ -143,7 +147,8 @@ class LocalVoiceASR:
         self.model_name = model_name
         self.cpu_threads = cpu_threads
         extra = [w.strip() for w in vocabulary.split(",") if w.strip()]
-        self.hotwords = ", ".join([*extra, *VOCABULARY])
+        # Whisper leans towards the style and spelling of the text it is told came before.
+        self.prompt = f"{COMMAND_EXAMPLES} Names: {', '.join([*extra, *VOCABULARY])}."
         self._model: WhisperModel | None = None
         self._load_lock = threading.Lock()
 
@@ -187,7 +192,7 @@ class LocalVoiceASR:
             audio,
             language="en",
             beam_size=5,
-            hotwords=self.hotwords,
+            initial_prompt=self.prompt,
             condition_on_previous_text=False,
             vad_filter=True,
             vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 400},
