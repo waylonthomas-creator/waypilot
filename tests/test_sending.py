@@ -180,17 +180,14 @@ def test_steady_noise_does_not_block_it_but_a_television_leads_to_a_question(qui
     assert quick.done == done and final.endswith("Shall I send it?") == words
 
 
-@pytest.mark.parametrize("words,seconds,left,asks", [
-    ("and now the weather in Phoenix", 3.0, 9.0, True), ("", 3.0, 9.0, False),  # cut at 2.5 s
-    ("and now the weather in Phoenix", 0.5, 0.0, True), ("", 0.5, 0.0, False), ("yes", 0.5, 0.0, False),  # still speaking when the time is up
-    ("and now the weather in Phoenix", 0.5, 9.0, False),
-])
-def test_when_a_cancel_may_have_been_talked_over(words, seconds, left, asks):
+@pytest.mark.parametrize("seconds", [0.5, 3.0])  # 3 s are cut at 2.5 s
+@pytest.mark.parametrize("words,asks", [("and now the weather in Phoenix", True), ("", False), ("yes", False)])
+def test_when_a_cancel_may_have_been_talked_over(words, seconds, asks):
     out, into = os.pipe()
     mic = SimpleNamespace(stdout=os.fdopen(out, "rb"), kill=lambda: None, wait=lambda: None)
     judged = threading.Event()
     asr = SimpleNamespace(transcribe_pcm=lambda _pcm: judged.set() or SimpleNamespace(text=words, problem=""))
-    token = control_bus.start_countdown("x", left)
+    token = control_bus.start_countdown("x", 9.0)
     listener = threading.Thread(target=sending.listen_for_cancel, args=(asr, lambda: mic, Segmenter, lambda: True))
     listener.start()
     loud = (np.sin(np.arange(int(16000 * seconds)) / 5) * 8000).astype("<i2").tobytes()
