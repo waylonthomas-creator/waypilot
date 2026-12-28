@@ -116,7 +116,7 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 ## Open problems
 
 - One extra click of unknown origin stopped a real test run. Waypilot's log does not show it as its own. Find the source before wider real use.
-- The amber question ring was seen on a star icon but not on a bell. PR 5's `db3a590` changes where that mark goes; not checked on the machine.
+- The amber question ring was seen on a star icon but not on a bell. `db3a590` centres that mark on the icon and `91b9c9a` leads the eye to it; neither is checked on the machine.
 - Loom sometimes crashes with a GPU page fault and restarts. It looks like ROCm/hrx-system issue 4117. Turning off `--pool_backing=elastic` in Lemonade's options was offered; the owner has not decided. Waypilot waits up to 15 s and asks again.
 - Asking apps for their own buttons (AT-SPI): only 2 of 8 open windows answered, not Chrome or the KDE apps. Desktop accessibility is off, and turning it on is a system-wide change that needs the owner's OK.
 
