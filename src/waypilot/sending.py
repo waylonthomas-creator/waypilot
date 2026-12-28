@@ -19,16 +19,21 @@ from waypilot.control_bus import answer_countdown, read_overlay
 
 SHORTEST_S, LONGEST_S = 2.0, 15.0
 WORDS_PER_S = 4.0  # an easy reading speed
+MIC_S = 1.5  # opening the microphone takes about 0.2 s; after this long it is not going to work
+STALLED_S = 0.5  # a working microphone never pauses for this long
 GRACE_S = 0.3  # a "cancel" that starts at the last moment takes this long to be noticed
 SPEAKING_LIMIT_S = 5.0  # somebody is speaking when the time is up: wait this long to find out whether it is a cancel
+KEEP_FRAMES = 40  # 0.8 s
 BACKGROUND_S = 2.5  # nobody takes this long to say cancel, so longer speech is a television or a conversation
 
+DEAF = "I can't hear you, so saying cancel would not work."
 _TYPES = r"\b(?:type|write|enter(?= [\"“'\w]))\b"
 _SENDS = re.compile(rf"{_TYPES}.+?\b(?:(?:press|hit|tap)(?: the)? (?:enter|return)|(?:and|then) (?:enter|return|send|submit)|(?:send|submit) (?:it|that|this))\b", re.I | re.S)
 _ASKS_TO_TYPE = re.compile(rf"{_TYPES}|\bfill (?:in|out)\b", re.I)
 # "Council" and the like are what the speech model makes of an unclear "cancel".
+_GO_ON = re.compile(r"\W*(?:yes|yeah|yep|yup|ok|okay)\W*", re.I)
 _CANCEL = re.compile(
-    r"\b(?:cancel\w*|cancell?ing|council|counsel|cancer|stop|no|nope|wait|don['’]?t|do not|never ?mind|hold on|abort|forget it|scratch that)\b", re.I
+    r"\b(?:cancel\w*|council|counsel|cancer|consoles?|stop|no|nope|wait|don['’]?t|do not|never ?mind|hold on|abort|forget it|scratch that)\b", re.I
 )
 
 
@@ -62,11 +67,12 @@ def typed_letter(key: Any, request: str) -> bool:
 def is_cancel(heard: Any) -> bool:
     """Whether something said during the countdown means cancel.
 
-    A short, unclear word counts too: asking again costs a moment, but a message that was sent stays sent.
+    Any short phrase does, because the speech model writes "stop" as "top" or "talk", and "wait" as "what".
+    Asking again costs a moment, but a message that was sent stays sent.
     """
     if _CANCEL.search(heard.text):
         return True
-    return bool(heard.problem and heard.text and len(heard.text.split()) <= 3)
+    return 0 < len(heard.text.split()) <= 3 and not _GO_ON.fullmatch(heard.text)
 
 
 def listen_for_cancel(asr: Any, open_microphone: Callable[[], Any], new_gate: Callable[[], Any], still_wanted: Callable[[], bool]) -> None:
@@ -81,23 +87,28 @@ def listen_for_cancel(asr: Any, open_microphone: Callable[[], Any], new_gate: Ca
     frame = RATE // 50 * 2  # bytes in 20 ms
     proc = None
 
-    def _judge(pcm: bytes) -> bool:
+    def _judge(pcm: bytes, goes_on: bool) -> bool:
+        until = time.time() - (KEEP_FRAMES * 0.02 if goes_on else 0.0)
         heard = asr.transcribe_pcm(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768)
         cancelled = is_cancel(heard)
-        answer_countdown(token, "cancel" if cancelled else "quiet", by="voice")
+        answer_countdown(token, "cancel" if cancelled else "talking" if goes_on else "quiet", by="voice", until=until)
         return cancelled
 
     try:
         proc = open_microphone()
         fd = proc.stdout.fileno()
         gate, buf, hears, speaking = new_gate(), bytearray(), False, False
+        last = time.monotonic()
         while (read_overlay().get("countdown") or {}).get("id") == token:
             if not select.select([fd], [], [], 0.05)[0]:
+                if hears and time.monotonic() - last > STALLED_S:
+                    return
                 continue
             chunk = os.read(fd, frame * 8)
             if not chunk:
                 return
-            if not hears:
+            last = time.monotonic()
+            if not hears and any(chunk):  # a muted microphone sends only zeros
                 hears = True
                 answer_countdown(token, "hearing")  # only now does the bar say that a spoken cancel works
             buf.extend(chunk)
@@ -109,14 +120,17 @@ def listen_for_cancel(asr: Any, open_microphone: Callable[[], Any], new_gate: Ca
                     answer_countdown(token, "speaking")
                 if len(gate.frames) * 0.02 >= BACKGROUND_S:
                     segment, gate = b"".join(gate.frames), new_gate()
+                    for old in range(len(segment) - KEEP_FRAMES * frame, len(segment), frame):
+                        gate.feed(segment[old:old + frame])  # a word that was cut in two is heard again in one piece
                 if segment:
-                    speaking = False
-                    if _judge(segment):
+                    speaking = bool(gate.frames)
+                    if _judge(segment, speaking):
                         return
                 elif speaking and not gate.frames:  # a click or a cough
                     speaking = False
                     answer_countdown(token, "quiet")
     finally:
+        answer_countdown(token, "deaf")  # nothing, unless the countdown still runs without anybody listening
         if proc is not None:
             proc.kill()
             proc.wait()
