@@ -38,6 +38,14 @@ def requested_monitor(request: str) -> str:
     return "other" if named or _OTHER.search(request) else ""
 
 
+def offers_other_screen(reply: str) -> bool:
+    """True if the model ends its answer by offering to look on another screen."""
+    last = re.split(r"(?<=[.!?])\s+", reply.strip())[-1]
+    offers = re.search(r"\b(shall|should|would you|do you|want me|can i|could i|may i)\b", last, re.I)
+    names = _OTHER.search(last) or any(words.search(last) for _target, words in _TARGETS)
+    return last.endswith("?") and bool(offers and names)
+
+
 class ScreenGuard:
     def __init__(self) -> None:
         self._request = ""

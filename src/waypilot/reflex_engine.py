@@ -15,6 +15,7 @@ from typing import Any
 
 from PIL import Image
 
+from waypilot import click_target
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import load_config
 from waypilot.desktop_ops import wrong_window
@@ -215,13 +216,15 @@ class ThreeSpeedOperator:
                 return e
         raise KeyError(f"Element id={element_id} not in last observation (have {len(self.last_elements)})")
 
-    def click_element(self, element_id: int, button: str = "left", double: bool = False) -> dict[str, Any]:
+    def click_element(self, element_id: int, button: str = "left", double: bool = False, words: str = "") -> dict[str, Any]:
+        """words: click on these words if they are only a part of the element's text."""
         el = self.find_element(element_id)
         if not el.clickable:
             raise ValueError(f"Element [{el.id}] {el.label!r} has no known screen position. Use see_screen and click the box or its coordinates.")
-        rec = self.input.click_abs(el.cx, el.cy, button=button, double=double, label=f"[{el.id}] {el.label}")
+        x, y = click_target.Item(el.label, el.id, (0, 0), el.bbox, tuple(el.letters)).aim(words) or (el.cx, el.cy)
+        rec = self.input.click_abs(x, y, button=button, double=double, label=f"[{el.id}] {el.label}")
         self.ring.record(None, [], 0.0, action={"action": rec.action, "params": rec.params, "target": el.label})
-        return {"clicked": el.label, "x": el.cx, "y": el.cy, "dry_run": rec.dry_run}
+        return {"clicked": click_target.visible_text(el) or "the icon", "x": x, "y": y, "dry_run": rec.dry_run}
 
     def ensure_npu_connected(self) -> None:
         """Reconnect the NPU sidecar if it was started after this process."""
@@ -306,11 +309,13 @@ class ThreeSpeedOperator:
                 elif op == "click_label":
                     needle = str(step["contains"]).lower()
                     obs = self.observe(include_ocr=bool(step.get("include_ocr", True)), note=f"find:{needle}")
-                    match = next((e for e in self.last_elements if e.clickable and needle in e.label.lower()), None)
+                    fits = [e for e in self.last_elements if e.clickable and needle in e.label.lower()]
+                    exact = [e for e in fits if click_target.key(click_target.visible_text(e)) == click_target.key(needle)]
+                    match = next(iter(exact or fits), None)
                     if match is None:
                         log.append({"iter": it, "step": idx, "op": op, "contains": needle, "ok": False, "error": "not_found"})
                         return {"status": "target_not_found", "elapsed_ms": round((time.perf_counter() - t_start) * 1000, 1), "log": log}
-                    res = self.click_element(match.id)
+                    res = self.click_element(match.id, words=needle)
                     log.append({"iter": it, "step": idx, "op": op, "ok": True, **res})
                 elif op == "click_xy":
                     rec = self.input.click_abs(int(step["x"]), int(step["y"]), button=str(step.get("button", "left")))
