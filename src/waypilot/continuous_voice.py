@@ -64,7 +64,7 @@ class Segmenter:
         return None
 
 
-def _record(target: str) -> subprocess.Popen:
+def record_raw(target: str) -> subprocess.Popen:
     cmd = ["pw-record", "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16",
            "--latency", "20ms", "--properties", "{ node.dont-reconnect = true }"]
     if target:
@@ -75,7 +75,7 @@ def _record(target: str) -> subprocess.Popen:
 class Listener:
     """One capture lifetime per toggle. Only the capture worker can publish a result."""
 
-    def __init__(self, asr: LocalVoiceASR, target: str, record: Callable = _record) -> None:
+    def __init__(self, asr: LocalVoiceASR, target: str, record: Callable = record_raw) -> None:
         self.asr, self.target, self.record = asr, target, record
         self.session = uuid.uuid4().hex
         self.stop = threading.Event()

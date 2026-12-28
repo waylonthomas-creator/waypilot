@@ -5,18 +5,21 @@ nothing in between.
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 
 import evdev
 from evdev import ecodes as e
 
+# Programs that send on what the user types. Toshy's keyboard (XWayKeyz) says that it has mouse buttons too.
+_NOT_HANDS = re.compile("waypilot|xwaykeyz|keyd|ydotool", re.I)
 QUIET_S = 0.8  # the user has let go after this long without a movement
 SMALL_MOVE = 12  # a bump of the desk is not a hand on the mouse
 
 
 def _pointers() -> list[evdev.InputDevice]:
-    """Every mouse and touchpad except Waypilot's own."""
+    """Every mouse, touchpad and touch screen except Waypilot's own."""
     found = []
     for path in evdev.list_devices():
         try:
@@ -25,9 +28,9 @@ def _pointers() -> list[evdev.InputDevice]:
             continue
         caps = dev.capabilities()
         keys = caps.get(e.EV_KEY, [])
-        touchpad = e.BTN_TOOL_FINGER in keys and e.BTN_TOUCH in keys
+        touch = e.BTN_TOUCH in keys and any(code == e.ABS_X for code, _info in caps.get(e.EV_ABS, []))
         mouse = e.BTN_LEFT in keys and e.REL_X in caps.get(e.EV_REL, [])
-        if (mouse or touchpad) and "waypilot" not in (dev.name or "").lower():
+        if (mouse or touch) and not _NOT_HANDS.search(dev.name or ""):
             found.append(dev)
         else:
             dev.close()
@@ -64,7 +67,7 @@ class Hands:
                 for ev in dev.read():
                     if ev.type == e.EV_REL:
                         moved += abs(ev.value)
-                    elif (ev.type == e.EV_KEY and ev.value) or (ev.type == e.EV_SYN and ev.code == e.SYN_DROPPED):
+                    elif (ev.type == e.EV_KEY and ev.value and ev.code >= e.BTN_MISC) or (ev.type == e.EV_SYN and ev.code == e.SYN_DROPPED):
                         moved += SMALL_MOVE  # a click, a finger on the touchpad, or more movement than fits the queue
                     elif ev.type == e.EV_ABS and ev.code in (e.ABS_X, e.ABS_Y):
                         moved += 1

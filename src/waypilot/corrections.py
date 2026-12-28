@@ -12,11 +12,13 @@ _MARKED = re.compile(rf"\b{_MEANT}", re.I)
 _NOT_BUT = re.compile(r"^\W*not (?P<wrong>.+?)[\s,]+(?:but )?(?P<what>.+?)\W*$", re.I)
 _COMMAND = re.compile(
     r"^(?:please )?(?:open|launch|start|switch to|go|focus|click|double|right[- ]click|tap|press|hit|type|scroll|search|google|set|turn|raise|lower|"
-    r"increase|decrease|close|undo|copy|paste|reload|refresh|new tab|don'?t|do|stop|leave)\b", re.I
+    r"increase|decrease|close|undo|copy|paste|reload|refresh|new tab|don'?t|do|stop|leave|take|find|show|read|write|save|delete|move|drag|select|"
+    r"choose|summari[sz]e|minimi[sz]e|maximi[sz]e|mute|unmute|pause|zoom)\b", re.I
 )
 _OBJECT = re.compile(
     r"^(?P<verb>(?:please )?(?:open|launch|start|switch to|go to|focus|(?:(?:double|right)[- ])?click(?: on)?(?: the)?|tap|search (?:\w+ )?for|google|type))\s+(?P<object>.+?)\W*$", re.I
 )
+_THEN_ENTER = re.compile(r"[\s,]+(?:and |then )+(?:press|hit) (?:enter|return)\W*$", re.I)
 _LEVEL = re.compile(r"\b(volume|brightness)\b", re.I)
 _NUMBER = re.compile(r"^(?:to )?(\d{1,3})(?: ?%| percent)?$", re.I)
 _OTHER = re.compile(rf"^\W*(?:{_NO}*(?:{_MEANT})?)?(?:click )?(?:the )?(?:other|next) one(?: please)?\W*$", re.I)
@@ -58,4 +60,7 @@ def rewrite(request: str, last: str) -> str:
         n = _NUMBER.match(what)
         return f"set {setting[1].lower()} to {n[1]}" if n else ""
     before = _OBJECT.match(last.strip())
-    return f"{before['verb']} {what}" if before else ""
+    if before is None:
+        return ""
+    then = _THEN_ENTER.search(last) if before["verb"].lower().endswith("type") and not _THEN_ENTER.search(what) else None
+    return f"{before['verb']} {what}{then[0] if then else ''}"

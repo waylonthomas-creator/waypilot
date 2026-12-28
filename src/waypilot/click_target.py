@@ -155,7 +155,7 @@ class Found:
     kind: str  # one, many (equally good), close (needs a yes), some (for the model to choose from), none
     items: list[Item] = field(default_factory=list)
     name: str = ""
-    spot: tuple[int, int] | None = None  # for something without text
+    spot: tuple[int, int] | None = None  # for something without text, or an empty box beside its label
 
 
 def _tries(name: str) -> tuple[Try, ...]:
@@ -278,6 +278,31 @@ def _joined(name: str, items: list[Item]) -> list[Item]:
 
 _ACTS = re.compile(r"^\W*(go|ok|apply|search|find|next|save|join|sign|log|register|continue|cancel|reset|clear|update|add|close)\b", re.I)
 Framed = Callable[[tuple[int, int, int, int]], bool]
+Beside = Callable[[tuple[int, int, int, int]], tuple[int, int, int, int] | None]
+
+
+def _choice_in(name: str, label: Item, framed: Framed | None) -> str:
+    """The current choice, if a label and the box next to it were read as one text: "Featured" in "Sort by Featured"."""
+    if label.bbox is None or framed is None or len(label.letters) != len(label.label):
+        return ""
+    places = [i for i, c in enumerate(label.label) if c.isalnum()]
+    if key("".join(label.label[i] for i in places[:len(key(name))])) != key(name) or len(places) <= len(key(name)):
+        return ""
+    at = places[len(key(name))]
+    choice = label.label[at:]
+    if any(r.search(choice) for r in (_RISKY, _AGREES, _ACTS)):
+        return ""
+    half = (label.letters[-1] - label.letters[at]) // max(1, len(choice) - 1) // 2 + 1
+    x1, y1, x2, y2 = label.bbox
+    return choice if framed((label.letters[at] - half, y1, x2, y2)) else ""
+
+
+def _empty_box(label: Item, items: list[Item], beside: Beside | None) -> tuple[int, int] | None:
+    """The middle of the box next to this label, if nothing was read in it."""
+    if label.bbox is None or beside is None or (box := beside(label.bbox)) is None:
+        return None
+    middles = [((i.bbox[0] + i.bbox[2]) // 2, (i.bbox[1] + i.bbox[3]) // 2) for i in items if i.bbox and i.label]
+    return None if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in middles) else ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
 
 
 def _box_beside(label: Item, items: list[Item], framed: Framed | None) -> Item:
@@ -305,8 +330,12 @@ def notice_boxes(target: Target, items: list[Item]) -> list[tuple[int, int, int,
     return [i.bbox for i in items if i.bbox and any(_contains(w, i.label) for w in content_words(target.words))]
 
 
-def find(target: Target, items: list[Item], framed: Framed | None = None) -> Found:
-    """The best match for the target among these items. framed: tells whether a drawn box surrounds these words."""
+def find(target: Target, items: list[Item], framed: Framed | None = None, beside: Beside | None = None) -> Found:
+    """The best match for the target among these items.
+
+    framed: tells whether a drawn box surrounds these words. beside: the drawn box next to these words.
+    """
+    in_a_box = bool(re.search(r"\b(drop-?down|field|box|list)$", target.words, re.I)) and not re.search(r"check ?box$", target.words, re.I)
     if target.closing:
         shut = _distinct(i for i in items if key(i.label) in _CLOSES)
         if shut:
@@ -338,8 +367,10 @@ def find(target: Target, items: list[Item], framed: Framed | None = None) -> Fou
             return Found("some", exact, t.name)  # "comments for the first story" is not just any "comments"
         if exact:
             exact = _choose(t, exact, items)
-            if len(exact) == 1 and re.search(r"\b(drop-?down|field|box|list)$", target.words, re.I) and not re.search(r"check ?box$", target.words, re.I):
-                exact = [_box_beside(exact[0], items, framed)]
+            if len(exact) == 1 and in_a_box:
+                label, exact = exact[0], [_box_beside(exact[0], items, framed)]
+                if exact == [label] and framed and label.bbox and not framed(label.bbox) and (spot := _empty_box(label, items, beside)):
+                    return Found("one", exact, t.name, spot)
             return Found("one" if len(exact) == 1 else "many", exact, t.name)
     for t in target.tries:
         same = alike(t.name)
@@ -357,6 +388,8 @@ def find(target: Target, items: list[Item], framed: Framed | None = None) -> Fou
         if part:
             risky = _RISKY.search(t.name) or (_RISKY.search(part[0].label) and len(part[0].label.split()) <= 4)
             lost = t.anchor and _anchor(t, items) is None
+            if in_a_box and len(part) == 1 and not risky and (choice := _choice_in(t.name, part[0], framed)):
+                return Found("one", part, choice)
             return Found("some" if len(part) > 1 or lost else "close" if risky else "one", part, t.name)
     return Found("none")
 

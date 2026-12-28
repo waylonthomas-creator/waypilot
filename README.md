@@ -98,6 +98,8 @@ Speech that is silent, unclear or impossibly long for the clip is not acted on. 
 - Screen buffers, overlay messages and speech files are written with owner-only access. Other programs running under the same account may still read them. Spoken responses use temporary files removed after playback. The explicit `waypilot say` command keeps its output WAV.
 - The rolling desktop bookmark still contains screenshots, including any text visible on screen. It no longer records physical keystrokes. Treat exported bundles as sensitive. Dry run still permits observation.
 
+**Tracing, for testing.** The normal log holds only times and results. `waypilot trace on` also writes down everything that was heard, typed and done, to `~/.cache/waypilot/trace.log`, which only your account can read. It is off by default and needs no restart. `waypilot trace off` stops it, `waypilot trace clear` deletes what was written, and `waypilot status` says when it is on.
+
 ## Continuous listening preview
 
 Set `shortcut_mode = "toggle"` in the existing `[voice]` section of `config.toml` and restart Waypilot to opt in. The default is `"hold"`. Each launch starts with the preview off.
@@ -127,6 +129,7 @@ These actions apply to regular commands outside continuous preview.
 - **It starts while you talk.** "Open Chrome and ..." opens Chrome before you finish the sentence. Only opening or switching to a known app starts early, and only after two readings of your voice agree. Everything else waits until you let go. Turn it off with `act_while_talking = false` under `[voice]`.
 - **Several steps in one sentence.** "Open Dolphin and go to youtube.com and scroll down" runs step by step, without the language model wherever each step is an exact command: apps, websites, "search YouTube for ...", scrolling, tabs, single keys and "type ...". The model gets only what is left.
 - **Corrections.** Say "no, I meant Firefox" or "no, the other one".
+- **"Type hello and press enter" works in one go.** When you say it, the bar first shows what it heard for two seconds (longer for long text) and then types and sends it. To stop it, say "cancel", press Esc or the talk key, or click the ×. The microphone is on during those seconds, without any key, only to hear that. Esc also reaches the app in front. Typed commands run at once. In a terminal, where Enter runs a command, it always asks first.
 - **Your hands come first.** While you move the mouse, Waypilot waits, then goes on. If the screen changed in between, it does not click. It never presses keys after such a pause.
 - **The screen is read while you speak**, and afterwards only the parts that changed are read again. Nothing is read while Waypilot is idle.
 
