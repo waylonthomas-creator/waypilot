@@ -31,7 +31,7 @@ _POLITE = re.compile(
 )
 _VERB = re.compile(
     r"^(open|launch|close|quit|switch|focus|scroll|click|double[- ]click|right[- ]click|press|hit|hold|type|enter|paste|drag|"
-    r"set|turn|raise|lower|increase|decrease|reduce|dim|brighten|mute|unmute|minimi[sz]e|maximi[sz]e|play|pause|"
+    r"set|turn|raise|lower|increase|decrease|reduce|dim|brighten|mute|unmute|minimi[sz]e|maximi[sz]e|play|pause|tick|untick|uncheck|"
     r"run|save|delete|remove|remember|move|navigate|select|refresh|reload|undo|repeat|"
     r"forget (?!it\b|that\b|about it\b)|go (to|back|forward|up|down)|make (it|the|this|that)|put (it|the|this|that)|bring|"
     r"take me to|do (it|that|this|the same))\b", re.I
