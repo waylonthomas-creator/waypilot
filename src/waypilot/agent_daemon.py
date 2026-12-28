@@ -136,6 +136,7 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "setting": {"type": "string", "enum": ["brightness", "volume"]},
                     "percent": {"type": "integer"},
                     "change": {"type": "integer", "description": "e.g. -10 for a bit lower"},
+                    "monitor": {"type": "string", "description": "Brightness only: 'built-in', 'HDMI' or 'all', if the user names a screen. Omit it for the watched screen."},
                 },
                 "required": ["setting"],
             },
@@ -696,6 +697,7 @@ class WarmAgentEngine:
                 str(args.get("setting", "")),
                 percent=None if pct is None else int(pct),
                 change=None if chg is None else int(chg),
+                monitor=str(args.get("monitor") or ""),
             )), None
 
         if name == "list_windows":

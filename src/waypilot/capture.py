@@ -25,8 +25,11 @@ def compute_frame_delta(prev_img: Image.Image | None, curr_img: Image.Image) -> 
     """Return normalized mean absolute pixel diff [0.0..1.0] in <1 ms."""
     if prev_img is None:
         return 1.0
-    a = np.asarray(prev_img.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.float32)
-    b = np.asarray(curr_img.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.float32)
+    # Shrink before converting: converting a whole 4K frame first is far slower.
+    a, b = (
+        np.asarray(img.resize((64, 36), Image.Resampling.BILINEAR, reducing_gap=2.0).convert("L"), dtype=np.float32)
+        for img in (prev_img, curr_img)
+    )
     return float(np.mean(np.abs(a - b)) / 255.0)
 
 
@@ -40,6 +43,14 @@ class ScreenCapturer:
         self._tmp_dir = Path(tempfile.mkdtemp(prefix="xdna-cap-"))
         self._has_spectacle = shutil.which("spectacle") is not None
         self._has_grim = shutil.which("grim") is not None
+
+    @staticmethod
+    def frame_stamp() -> float | None:
+        """When the published frame last changed, without loading its pixels."""
+        try:
+            return float(json.loads(SHM_META.read_text(encoding="utf-8"))["frame_ts"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     def _try_pipewire_shm(self) -> tuple[Image.Image, float] | None:
         if not SHM_META.is_file():
