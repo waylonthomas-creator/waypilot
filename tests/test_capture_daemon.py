@@ -30,6 +30,8 @@ def daemon(monkeypatch, tmp_path):
     d.watched = d.streams[0]
     d.choice = mod.CHOICE_PATH
     d.mod = mod
+    d.converted = []
+    d._rgb.convert = lambda sample: d.converted.append(sample) or sample
     for st in d.streams:
         st.pipeline = MagicMock()
     d.meta = lambda: json.loads(mod.META_PATH.read_text())
@@ -123,3 +125,23 @@ def test_unknown_stream_is_looked_up_once(daemon, monkeypatch):
     for _ in range(5):
         daemon._on_sample(sink(1, 40, 20), daemon.streams[0])
     assert len(lookups) == 1
+
+
+def test_only_published_frames_are_converted(daemon):
+    watched, other = daemon.streams
+    daemon._on_sample(sink(1), watched)
+    for n in range(5):
+        daemon._on_sample(sink(n, 2, 1), other)
+        daemon._on_sample(sink(n), watched)  # within the FPS limit
+    assert len(daemon.converted) == 1
+    daemon.choice.write_text(json.dumps({"monitor": "HDMI-A-1"}))
+    daemon._tick()
+    assert len(daemon.converted) == 2 and shown(daemon) == 4
+
+
+def test_failed_conversion_keeps_the_previous_frame(daemon):
+    daemon._on_sample(sink(1), daemon.streams[0])
+    daemon._rgb.convert = lambda _sample: None
+    daemon.last_write_ts = 0.0
+    daemon._on_sample(sink(2), daemon.streams[0])
+    assert shown(daemon) == 1

@@ -50,8 +50,39 @@ class Stream:
     info: dict
     name: str | None = None
     size: tuple[int, int] = (0, 0)
-    latest: object = None  # newest frame, so that switching works even if this screen is still
+    latest: object = None  # newest frame, so that switching works even if this screen is still. RGB once published
     pipeline: object = None
+
+
+class RgbConverter:
+    """Converts single frames, so that only the ones that get published cost CPU time."""
+
+    TIMEOUT_NS = 1_000_000_000
+
+    def __init__(self) -> None:
+        self._pipeline = None
+
+    def convert(self, sample):
+        """Return the frame as RGB, or None if that failed."""
+        if sample.get_caps().get_structure(0).get_value("format") == "RGB":
+            return sample
+        if self._pipeline is None:
+            self._pipeline = Gst.parse_launch(
+                "appsrc name=src format=time ! videoconvert ! video/x-raw,format=RGB ! "
+                "appsink name=sink sync=false async=false enable-last-sample=false"
+            )
+            self._pipeline.set_state(Gst.State.PLAYING)
+        self._pipeline.get_by_name("src").emit("push-sample", sample)
+        rgb = self._pipeline.get_by_name("sink").emit("try-pull-sample", self.TIMEOUT_NS)
+        if rgb is None:
+            print("[pipewire] could not convert a frame to RGB", file=sys.stderr, flush=True)
+            self.close()  # a late result must not be taken for the next frame
+        return rgb
+
+    def close(self) -> None:
+        if self._pipeline is not None:
+            self._pipeline.set_state(Gst.State.NULL)
+            self._pipeline = None
 
 
 class PortalScreenCastDaemon:
@@ -76,6 +107,7 @@ class PortalScreenCastDaemon:
         self._pending = None  # newest frame not yet written because of the FPS limit
         self._meta_lock = threading.Lock()  # GStreamer thread writes frames, main loop writes heartbeats
         self.exit_code = 0
+        self._rgb = RgbConverter()
 
     def _next_token(self) -> tuple[str, str]:
         self.token_counter += 1
@@ -242,10 +274,11 @@ class PortalScreenCastDaemon:
         self._start_gstreamer(pw_fd, node_id, stream)
 
     def _start_gstreamer(self, pw_fd: int, node_id: int, stream: Stream) -> None:
+        # Frames stay in KWin's own buffers until they are published. KWin offers 2 to 4 of them and
+        # drops a frame when none is free, so ask for all 4: we keep one for as long as a screen is still.
         pipe_desc = (
-            f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true ! "
-            f"videoconvert ! video/x-raw,format=RGB ! "
-            f"appsink name=sink emit-signals=true sync=false drop=true max-buffers=1"
+            f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true min-buffers=4 ! video/x-raw ! "
+            f"appsink name=sink emit-signals=true sync=false drop=true max-buffers=1 enable-last-sample=false"
         )
         pipeline = Gst.parse_launch(pipe_desc)
         pipeline.get_by_name("sink").connect("new-sample", self._on_sample, stream)
@@ -369,6 +402,10 @@ class PortalScreenCastDaemon:
     def _publish_sample(self, sample) -> None:
         """Copy a frame to /dev/shm and point the description at it. Call with _meta_lock held."""
         self._pending = None
+        sample = self._rgb.convert(sample)
+        if sample is None:
+            return
+        self.watched.latest = sample  # gives the buffer back to KWin
         s = sample.get_caps().get_structure(0)
         width = int(s.get_value("width"))
         height = int(s.get_value("height"))
@@ -411,6 +448,7 @@ class PortalScreenCastDaemon:
             for stream in self.streams:
                 if stream.pipeline is not None:
                     stream.pipeline.set_state(Gst.State.NULL)
+            self._rgb.close()
             META_PATH.unlink(missing_ok=True)
 
 
