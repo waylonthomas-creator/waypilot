@@ -39,12 +39,13 @@ COMMAND_WORDS = {
 # Names that Whisper otherwise turns into everyday words ("Konsole" -> "console").
 VOCABULARY = (
     "Waypilot", "Dolphin", "Konsole", "Chrome", "Firefox", "Steam", "Lemonade", "Antigravity",
-    "System Settings", "Downloads",
+    "System Settings", "Downloads", "brightness", "volume",
 )
+# Keep settings and numbers out of these: on poor audio Whisper copies them, so "Set brightness to
+# 60 percent" came out as an example that said "volume" and "50", with a good score.
 COMMAND_EXAMPLES = (
     "Open Dolphin. Scroll down. Click Search. Switch to Chrome. Close this window. "
-    "Open a new tab. Type hello and press Enter. "
-    "Set the brightness to 50 percent. Turn the volume down by 10 percent."
+    "Open a new tab. Type hello and press Enter."
 )
 _EXAMPLE_SENTENCES = {" ".join(re.findall(r"\w+", s.lower())) for s in COMMAND_EXAMPLES.split(".")}
 
