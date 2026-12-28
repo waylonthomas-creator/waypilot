@@ -59,7 +59,7 @@ def look(overlay: dict[str, Any], stopped: bool, typing: bool, now: float, dismi
     if isinstance(count, dict) and now < float(count.get("ends_at", 0.0)) + COUNTDOWN_LEFT_S:
         return View(
             COUNTDOWN, " ".join(str(count.get("text", "")).split()), bool(count.get("dry_run")), message_id=float(count["ts"]), mic_session=session,
-            seconds=float(count["seconds"]), hint='cancels, or say "cancel"' if count.get("hearing") else "cancels",
+            seconds=float(count["seconds"]) if count.get("hearing") else 0.0, hint='cancels, or say "cancel"' if count.get("hearing") else "cancels",
         )
     toast = overlay.get("toast")
     if not isinstance(toast, dict) or not toast.get("message"):

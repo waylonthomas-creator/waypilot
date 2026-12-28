@@ -104,7 +104,10 @@ def publish_toast(message: str, level: str = "info", duration_s: float = 3.0, ki
 
 
 def start_countdown(text: str, seconds: float, dry_run: bool = False) -> str:
-    """Show what is about to be typed and sent. Returns the id that the other functions need."""
+    """Show what is about to be typed and sent. Returns the id that the other functions need.
+
+    The time runs from when the microphone hears something, because a "cancel" before that would be lost.
+    """
     token = uuid.uuid4().hex
     with _edit_overlay() as cur:
         now = time.time()
@@ -112,18 +115,24 @@ def start_countdown(text: str, seconds: float, dry_run: bool = False) -> str:
     return token
 
 
-def answer_countdown(token: str, what: str, by: str = "") -> None:
-    """what: "hearing" (the microphone is on), "speaking", "quiet" or "cancel", which is final."""
+def answer_countdown(token: str, what: str, by: str = "", until: float = 0.0) -> None:
+    """what: "hearing" (the microphone works, so the time starts), "deaf" (it does not), "speaking",
+    "quiet" (that was no cancel), "talking" (no cancel until this time, and it goes on) or "cancel", which is final."""
     with _edit_overlay() as cur:
         count = cur.get("countdown") or {}
         if count.get("id") != token:
             return
+        now = time.time()
         if what == "hearing":
-            count["hearing"] = True
+            count.update(hearing=True, ts=now, ends_at=now + count["seconds"])
+        elif what == "deaf":
+            count["deaf"] = True
         elif what == "cancel":
             count.setdefault("cancelled_by", by)
         else:
-            count["speaking"] = what == "speaking"
+            count["speaking"] = what != "quiet"
+            if what != "speaking":
+                count["judged_at"] = until or now  # everything said until then was no cancel
 
 
 def cancel_countdown(by: str) -> bool:

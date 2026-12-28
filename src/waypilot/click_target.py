@@ -155,7 +155,7 @@ class Found:
     kind: str  # one, many (equally good), close (needs a yes), some (for the model to choose from), none
     items: list[Item] = field(default_factory=list)
     name: str = ""
-    spot: tuple[int, int] | None = None  # for something without text, or an empty box beside its label
+    spot: tuple[int, int] | None = None  # for something without text, or the box beside its label
 
 
 def _tries(name: str) -> tuple[Try, ...]:
@@ -278,31 +278,36 @@ def _joined(name: str, items: list[Item]) -> list[Item]:
 
 _ACTS = re.compile(r"^\W*(go|ok|apply|search|find|next|save|join|sign|log|register|continue|cancel|reset|clear|update|add|close)\b", re.I)
 Framed = Callable[[tuple[int, int, int, int]], bool]
-Beside = Callable[[tuple[int, int, int, int]], tuple[int, int, int, int] | None]
+Beside = Callable[[tuple[int, int, int, int]], list[tuple[int, int, int, int]]]
 
 
-def _choice_in(name: str, label: Item, framed: Framed | None) -> str:
-    """The current choice, if a label and the box next to it were read as one text: "Featured" in "Sort by Featured"."""
-    if label.bbox is None or framed is None or len(label.letters) != len(label.label):
-        return ""
+def _name_part(name: str, label: Item) -> tuple[int, int, int, int] | None:
+    """Where the name stands, if a label and the choice in the box next to it were read as one text: "Sort by Featured"."""
+    if label.bbox is None or key(label.label) == key(name):
+        return label.bbox
     places = [i for i, c in enumerate(label.label) if c.isalnum()]
-    if key("".join(label.label[i] for i in places[:len(key(name))])) != key(name) or len(places) <= len(key(name)):
-        return ""
-    at = places[len(key(name))]
-    choice = label.label[at:]
-    if any(r.search(choice) for r in (_RISKY, _AGREES, _ACTS)):
-        return ""
-    half = (label.letters[-1] - label.letters[at]) // max(1, len(choice) - 1) // 2 + 1
-    x1, y1, x2, y2 = label.bbox
-    return choice if framed((label.letters[at] - half, y1, x2, y2)) else ""
-
-
-def _empty_box(label: Item, items: list[Item], beside: Beside | None) -> tuple[int, int] | None:
-    """The middle of the box next to this label, if nothing was read in it."""
-    if label.bbox is None or beside is None or (box := beside(label.bbox)) is None:
+    size = len(key(name))
+    if len(label.letters) != len(label.label) or key("".join(label.label[i] for i in places[:size])) != key(name):
         return None
-    middles = [((i.bbox[0] + i.bbox[2]) // 2, (i.bbox[1] + i.bbox[3]) // 2) for i in items if i.bbox and i.label]
-    return None if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in middles) else ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+    last = places[size - 1]
+    after = label.letters[places[size]] if len(places) > size else label.bbox[2]
+    return label.bbox[0], label.bbox[1], (label.letters[last] + after) // 2, label.bbox[3]
+
+
+def _drawn_box(name: str, label: Item, items: list[Item], beside: Beside | None) -> tuple[int, int] | None:
+    """The middle of the drawn box that this label belongs to."""
+    if beside is None or (words := _name_part(name, label)) is None:
+        return None
+    middles = [((i.bbox[0] + i.bbox[2]) // 2, (i.bbox[1] + i.bbox[3]) // 2, i.label) for i in items if i.bbox and i.label and i is not label]
+    for box in beside(words):
+        inside = [text for x, y, text in middles if box[0] <= x <= box[2] and box[1] <= y <= box[3]]
+        if words != label.bbox:
+            inside.append(label.label[len(name):])
+        between = (words[2], words[1], box[0], words[3]) if box[0] > words[2] - (words[3] - words[1]) else (words[0], words[3], box[2], box[1])
+        own_text = any(between[0] < x < between[2] and between[1] < y < between[3] for x, y, _text in middles)
+        if not own_text and not any(r.search(text) for r in (_RISKY, _AGREES, _ACTS) for text in inside):
+            return (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+    return None
 
 
 def _box_beside(label: Item, items: list[Item], framed: Framed | None) -> Item:
@@ -333,7 +338,7 @@ def notice_boxes(target: Target, items: list[Item]) -> list[tuple[int, int, int,
 def find(target: Target, items: list[Item], framed: Framed | None = None, beside: Beside | None = None) -> Found:
     """The best match for the target among these items.
 
-    framed: tells whether a drawn box surrounds these words. beside: the drawn box next to these words.
+    framed: tells whether a drawn box surrounds these words. beside: the drawn boxes next to these words.
     """
     in_a_box = bool(re.search(r"\b(drop-?down|field|box|list)$", target.words, re.I)) and not re.search(r"check ?box$", target.words, re.I)
     if target.closing:
@@ -368,9 +373,10 @@ def find(target: Target, items: list[Item], framed: Framed | None = None, beside
         if exact:
             exact = _choose(t, exact, items)
             if len(exact) == 1 and in_a_box:
-                label, exact = exact[0], [_box_beside(exact[0], items, framed)]
-                if exact == [label] and framed and label.bbox and not framed(label.bbox) and (spot := _empty_box(label, items, beside)):
+                label = exact[0]
+                if framed and label.bbox and not framed(label.bbox) and (spot := _drawn_box(t.name, label, items, beside)):
                     return Found("one", exact, t.name, spot)
+                exact = [_box_beside(label, items, framed)]
             return Found("one" if len(exact) == 1 else "many", exact, t.name)
     for t in target.tries:
         same = alike(t.name)
@@ -388,8 +394,8 @@ def find(target: Target, items: list[Item], framed: Framed | None = None, beside
         if part:
             risky = _RISKY.search(t.name) or (_RISKY.search(part[0].label) and len(part[0].label.split()) <= 4)
             lost = t.anchor and _anchor(t, items) is None
-            if in_a_box and len(part) == 1 and not risky and (choice := _choice_in(t.name, part[0], framed)):
-                return Found("one", part, choice)
+            if in_a_box and len(part) == 1 and not risky and (spot := _drawn_box(t.name, part[0], items, beside)):
+                return Found("one", part, t.name, spot)
             return Found("some" if len(part) > 1 or lost else "close" if risky else "one", part, t.name)
     return Found("none")
 
