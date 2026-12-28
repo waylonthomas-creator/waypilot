@@ -191,6 +191,8 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
     if tool in ("click_element", "browser_click") and a("label"):
         how = "double-click" if a("double") else f"{a('button')}-click" if a("button") in ("right", "middle") else "click"
         return f'{how} "{a("label")}"' + (" in Chrome" if tool == "browser_click" else "")
+    if tool == "click_xy" and a("label"):
+        return f'{"double-" if a("double") else ""}click "{a("label")}" at {a("x")}, {a("y")}'
     if tool == "click_xy":
         return f"{a('button') or 'left'}-click at {a('x')}, {a('y')}"
     if tool in simple:
