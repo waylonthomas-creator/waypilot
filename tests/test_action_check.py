@@ -9,7 +9,7 @@ import pytest
 
 from waypilot import action_check, agent_daemon
 from waypilot.agent_daemon import DAEMON_TOOLS_SCHEMA
-from waypilot.close_guard import CloseGuard
+from waypilot.close_guard import CloseGuard, front_window_keys
 
 
 @pytest.mark.parametrize("request_", [
@@ -108,7 +108,6 @@ def test_commands_work_again_after_a_vague_exchange(engine):
     """Seen on the real machine: every later command was answered with "I did not do that"."""
     engine.script("Which thing?")
     engine.run_goal("open the thing", False)
-    engine.script("Okay.")
     engine.run_goal("never mind", False)
     assert [m["role"] for m in engine.messages] == ["system"]
     engine.messages.append({"role": "assistant", "content": action_check.NOT_DONE})
@@ -258,28 +257,69 @@ ASKED = 'Nothing was closed. The window in front is Claude Desktop, "Claude". Sh
 
 
 def test_closing_an_unnamed_window_is_asked_first(engine, front):
-    engine.script(ALT_F4, "I closed the window.")
+    engine.script()  # the model is not needed at any point
     assert engine.run_goal("Close this window", False, from_voice=True)["final"] == ASKED
     engine.op.input.hold_key.assert_not_called()
-    engine.script(ALT_F4, ALT_F4, "Closed.")  # one yes closes one window
-    engine.run_goal("Yes, close it.", False)
+    assert engine.run_goal("Yes, close it.", False)["final"] == "Dry run: I would press alt+f4."
+    engine.op.input.hold_key.assert_called_once()  # one yes closes one window
+    assert engine.run_goal("yes", False)["final"] == action_check.NOT_ASKED
     engine.op.input.hold_key.assert_called_once()
+    assert [m["role"] for m in engine.messages] == ["system"]
 
 
-@pytest.mark.parametrize("answer,then", [("no", CLAUDE), ("yes", DOLPHIN), ("what time is it", CLAUDE)])
-def test_a_yes_counts_only_for_the_window_that_was_named(engine, front, answer, then):
-    engine.script(ALT_F4, "Closed.")
+def test_the_model_cannot_close_an_unnamed_window(engine, front):
+    engine.script(ALT_F4, "I closed the window.")
+    assert engine.run_goal("I am finished with this", False)["final"] == ASKED
+    engine.op.input.hold_key.assert_not_called()
+
+
+@pytest.mark.parametrize("answer,then,final", [
+    ("no", CLAUDE, action_check.LEFT_ALONE), ("No.", DOLPHIN, action_check.LEFT_ALONE), ("never mind", CLAUDE, action_check.LEFT_ALONE),
+    ("yes", DOLPHIN, 'Nothing was closed. The window in front is Dolphin, "Downloads". Shall I close it?'),
+    ("close this window", CLAUDE, ASKED),
+])
+def test_a_yes_counts_only_for_the_window_that_was_named(engine, front, answer, then, final):
+    engine.script()
     engine.run_goal("Close this window", False)
     front.update(then)
-    engine.script(ALT_F4, "Closed.")
-    assert "Nothing was closed." in engine.run_goal(answer, False)["final"]
+    assert engine.run_goal(answer, False)["final"] == final
     engine.op.input.hold_key.assert_not_called()
+
+
+def test_a_yes_does_not_carry_over_from_dry_run_to_live(engine, front, set_live):
+    engine.script()
+    engine.run_goal("Close this window", False)
+    set_live("true")
+    assert engine.run_goal("yes", True)["final"] == action_check.NOT_ASKED
+    engine.op.input.hold_key.assert_not_called()
+
+
+def test_stray_yes_and_no_never_reach_the_model(engine):
+    engine.script()
+    for text, final in [("Yes.", action_check.NOT_ASKED), ("No.", action_check.LEFT_ALONE), ("okay", action_check.NOT_ASKED)]:
+        assert engine.run_goal(text, False)["final"] == final
+
+
+def test_no_to_the_models_own_question_goes_to_the_model(engine):
+    engine.script("Should I leave Chrome open?")
+    engine.run_goal("tidy my desktop", False)
+    engine.script("Then I will need its name.")
+    assert engine.run_goal("no", False)["final"] == "Then I will need its name."
+
+
+@pytest.mark.parametrize("request_,keys", [
+    ("Close this window", "alt+f4"), ("please close the current tab.", "ctrl+w"), ("Close it", "alt+f4"), ("quit", "alt+f4"),
+    ("close Dolphin", ""), ("close the window on the left", ""), ("close this window and open Dolphin", ""), ("what is close", ""),
+])
+def test_front_window_requests(request_, keys):
+    assert front_window_keys(request_) == keys
 
 
 @pytest.mark.parametrize("request_,window,keys,asks", [
     ("close Dolphin", DOLPHIN, ["alt+f4"], False), ("close the files window", DOLPHIN, ["Alt+F4"], False),
     ("close Dolphin", CLAUDE, ["alt+f4"], True), ("close the tab", CLAUDE, ["ctrl+w"], True),
     ("close the window", DOLPHIN, ["control+q"], True), ("close Dolphin", DOLPHIN, ["alt+f4", "alt+f4"], True),
+    ("open a new tab in Dolphin", DOLPHIN, ["ctrl+w"], True),
     ("close this", {"cls": "", "caption": ""}, ["alt+f4"], True), ("go to the address bar", CLAUDE, ["ctrl+l"], False),
 ])
 def test_close_guard(request_, window, keys, asks):
@@ -290,5 +330,5 @@ def test_close_guard(request_, window, keys, asks):
 
 def test_reflex_steps_cannot_close_a_window_either(engine, front):
     engine.script({"tool": "run_reflex_procedure", "args": {"steps": [{"op": "hold_key", "key": "alt+f4"}]}}, "Closed.")
-    assert engine.run_goal("close this window", False)["final"] == ASKED
+    assert engine.run_goal("I am finished with this", False)["final"] == ASKED
     engine.op.run_reflex_procedure.assert_not_called()
