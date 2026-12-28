@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from waypilot.config import CACHE_DIR
+from waypilot.control_bus import speech_playback
 from waypilot.private_files import atomic_binary
 
 TTS_CACHE_DIR = CACHE_DIR / "tts"
@@ -132,16 +133,17 @@ class LocalVoiceTTS:
                     cmd = self._player_cmd(path)
                     if not cmd:
                         return
-                    with self._play_lock:
-                        if my_gen != self._gen:
-                            return
-                        self._proc = subprocess.Popen(
-                            cmd,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        proc = self._proc
-                    proc.wait()
+                    with speech_playback():
+                        with self._play_lock:
+                            if my_gen != self._gen:
+                                return
+                            self._proc = subprocess.Popen(
+                                cmd,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            proc = self._proc
+                        proc.wait()
             except Exception:
                 pass
 

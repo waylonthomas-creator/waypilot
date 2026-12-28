@@ -58,7 +58,8 @@ def test_followup_expires_but_listener_does_not():
     assert preview.describe("A little lower.", 3) == "Volume -5 points"
     assert not preview.describe("a bit higher", 12)
     assert preview.describe("Open Konsole", 72) == "Open Konsole"
-    for words in ("I told him to open Chrome", "never mind", "delete everything", "yes", "type private words"):
+    assert preview.describe("never mind", 73) == "Cancelled"
+    for words in ("I told him to open Chrome", "delete everything", "yes", "type private words"):
         assert not preview.describe(words, 73)
 
 
@@ -193,12 +194,14 @@ def test_invalid_audio_does_not_surface_a_transcript(listener):
 def test_mute_during_startup_never_opens_input():
     record = MagicMock()
     session = cv.Listener(MagicMock(), "", record)
+    session.result.put((0, 0.0, "unconsumed private speech"))
     session.thread.start()
     wait_until(lambda: "mic" in bus.read_overlay())
     bus.microphone_ack(session.session, mute=True)
     session.thread.join(1)
     assert not session.thread.is_alive()
     record.assert_not_called()
+    assert session.result.empty()
     assert "mic" not in bus.read_overlay()
 
 
@@ -228,3 +231,91 @@ def test_toggle_waits_for_ptt_recorder_shutdown(hotkeys, monkeypatch):  # noqa: 
     hotkeys._ptt_closing.set()
     hotkeys._toggle_listening()
     make.assert_not_called()
+
+
+def test_playback_discards_echo_and_holds_off_after_the_last_player(listener):
+    with bus.speech_playback():
+        with bus.speech_playback():
+            wait_until(lambda: "Paused" in bus.read_overlay()["mic"]["message"])
+            os.write(listener.wr, UTTERANCE)
+        assert bus.speech_active(bus.read_overlay())
+        time.sleep(0.1)
+    os.write(listener.wr, UTTERANCE)
+    wait_until(lambda: "Listening" in bus.read_overlay()["mic"]["message"])
+    listener.asr.transcribe_pcm.assert_not_called()
+    listener.asr.transcribe_pcm.return_value = Transcript(text="Open Chrome")
+    os.write(listener.wr, UTTERANCE)
+    wait_until(lambda: "Open Chrome" in bus.read_overlay()["mic"]["message"])
+
+
+def test_interruption_hides_stale_results_and_drops_pending_audio(listener, monkeypatch):
+    release = threading.Event()
+    seen = []
+    publish = cv.microphone_status
+
+    def observe(session, text):
+        seen.append(text)
+        publish(session, text)
+
+    def recognize(audio):
+        if listener.asr.transcribe_pcm.call_count == 1:
+            release.wait(2)
+            return Transcript(text="Open Chrome")
+        return Transcript(text="Stop")
+
+    monkeypatch.setattr(cv, "microphone_status", observe)
+    listener.asr.transcribe_pcm.side_effect = recognize
+    os.write(listener.wr, UTTERANCE)
+    wait_until(lambda: listener.asr.transcribe_pcm.called)
+    try:
+        os.write(listener.wr, UTTERANCE)
+        wait_until(lambda: listener.session.pending.full())
+        os.write(listener.wr, UTTERANCE)
+        wait_until(lambda: listener.session.sequence == 3)
+    finally:
+        release.set()
+    wait_until(lambda: "Cancelled" in bus.read_overlay()["mic"]["message"])
+    assert listener.session.thread.is_alive()
+    assert not any("Chrome" in s for s in seen)
+    assert listener.asr.transcribe_pcm.call_count == 2
+
+
+def test_rejected_audio_keeps_the_previous_subject(listener):
+    listener.asr.transcribe_pcm.side_effect = [
+        Transcript(text="Volume 30"), Transcript(text="brightness 90", confidence=-0.61),
+        Transcript(text="a little lower")]
+    for want in ("Volume 30%", "Listening", "Volume -5 points"):
+        os.write(listener.wr, UTTERANCE)
+        wait_until(lambda: want in bus.read_overlay()["mic"]["message"])
+
+
+def test_interrupted_subject_change_does_not_redirect_followup(listener, monkeypatch):
+    release = threading.Event()
+    results = []
+    describe = cv.Preview.describe
+
+    def observe(self, words, now):
+        results.append(describe(self, words, now))
+        return results[-1]
+
+    def recognize(audio):
+        if listener.asr.transcribe_pcm.call_count == 1:
+            return Transcript(text="Volume 30")
+        if listener.asr.transcribe_pcm.call_count == 2:
+            release.wait(2)
+            return Transcript(text="Brightness 60")
+        return Transcript(text="a little lower")
+
+    monkeypatch.setattr(cv.Preview, "describe", observe)
+    listener.asr.transcribe_pcm.side_effect = recognize
+    os.write(listener.wr, UTTERANCE)
+    wait_until(lambda: "Volume 30%" in bus.read_overlay()["mic"]["message"])
+    os.write(listener.wr, UTTERANCE)
+    wait_until(lambda: listener.asr.transcribe_pcm.call_count == 2)
+    try:
+        os.write(listener.wr, UTTERANCE)
+        wait_until(lambda: listener.session.sequence == 3)
+    finally:
+        release.set()
+    wait_until(lambda: len(results) == 2)
+    assert results == ["Volume 30%", ""]

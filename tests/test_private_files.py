@@ -108,7 +108,9 @@ def test_fallback_uses_private_stdin(monkeypatch):
 
 
 def test_speech_file_disappears_after_playback(tmp_path, monkeypatch):
-    monkeypatch.setattr(voice_tts, "SHM_WAV", tmp_path / "shared.wav")
+    audio = tmp_path / "audio"
+    audio.mkdir()
+    monkeypatch.setattr(voice_tts, "SHM_WAV", audio / "shared.wav")
     tts = voice_tts.LocalVoiceTTS()
     def silence(text, wav):
         wav.setparams((1, 2, 16000, 0, "NONE", ""))
@@ -117,15 +119,16 @@ def test_speech_file_disappears_after_playback(tmp_path, monkeypatch):
     monkeypatch.setattr(tts, "_player_cmd", lambda path: ["fake", path])
     seen = []
     def player(args, **kw):
+        assert control_bus.speech_active(control_bus.read_overlay())
         seen.append((args[1], mode(args[1])))
         return MagicMock()
     monkeypatch.setattr(voice_tts.subprocess, "Popen", player)
     tts.speak_async("example")
     deadline = time.monotonic() + 3
-    while (not seen or list(tmp_path.iterdir())) and time.monotonic() < deadline:
+    while (not seen or list(audio.iterdir())) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert seen and seen[0][1] == 0o600
-    assert not list(tmp_path.iterdir())
+    assert not list(audio.iterdir())
 
 
 def test_bundles_cannot_overlap_or_expose_their_contents(tmp_path):

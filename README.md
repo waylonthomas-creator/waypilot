@@ -103,10 +103,20 @@ Speech that is silent, unclear or impossibly long for the clip is not acted on. 
 Set `shortcut_mode = "toggle"` in the existing `[voice]` section of `config.toml` and restart Waypilot to opt in. The default is `"hold"`. Each launch starts with the preview off.
 
 1. Tap **Ctrl+Win+V** once. Wait for **Preview · Listening**. The microphone stays on across pauses and unrelated commands. No wake phrase is needed.
-2. Try “volume thirty”, “a little lower”, then “open Konsole”. The bar previews recognized settings, relative changes and known app names. A short follow-up can refer to the last setting for eight seconds. No commands run from this preview, even in Live mode. Typed commands and the usual push-to-talk path have their own execution settings.
+2. Try “volume thirty”, “a little lower”, then “open Konsole”. The bar previews recognized settings, relative changes and known app names. A short follow-up can refer to the most recent accepted app or setting for eight seconds. No commands run from this preview, even in Live mode. Typed commands and the usual push-to-talk path have their own execution settings.
 3. Tap the shortcut again, click **Mute mic**, press the Copilot key or say “stop listening”. Use the button or shortcut if speech is unclear. While preview is off, the Copilot key still supports tap to type and hold to talk.
 
-The local recognizer can hear nearby conversations and speaker audio. It processes short segments in memory. This path never sends speech to the agent, starts screen analysis or writes a recording. The existing desktop replay feature operates separately. An utterance ends after about 400 ms of quiet. Long uninterrupted sound is discarded after 15 seconds. Under load, the newest waiting phrase replaces the previous one.
+| Say | Preview |
+| --- | --- |
+| “Volume sixty, actually thirty” | Volume 30% |
+| “Same for brightness” | Brightness 30% |
+| “Down by ten” | Brightness −10 points |
+| “Open Chrome” then “Firefox instead” | Open Firefox |
+| “Stop” or “cancel that” | Clear the preview and keep listening. Other tasks continue. |
+
+Only one choice stays in memory. Rejected chatter doesn't extend its lifetime. Speaking again while recognition is pending supersedes that result and clears the previous subject. Repeat the full command if a correction arrives before the first preview appears. Waypilot discards microphone audio during its own speech playback and briefly afterward to reduce echoes. Use the shortcut or mute button during playback.
+
+The local recognizer can hear nearby conversations and speaker audio. It filters uncertain audio and checks for complete commands, but cannot identify the speaker. A TV saying an exact command can still produce a preview. It processes short segments in memory. This path never sends speech to the agent, starts screen analysis or writes a recording. The existing desktop replay feature operates separately. An utterance ends after about 400 ms of quiet. Long uninterrupted sound is discarded after 15 seconds. Under load, the newest waiting phrase replaces the previous one.
 
 The HUD must be running and KDE must report an unlocked session before the stream opens. Emergency Stop, a lost keyboard, a missing indicator, screen lock, suspend or loss of the audio stream ends preview. Start it deliberately again after recovery.
 

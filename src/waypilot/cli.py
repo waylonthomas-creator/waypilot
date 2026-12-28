@@ -260,6 +260,7 @@ def cmd_race(_args: argparse.Namespace) -> int:
 
 def cmd_say(args: argparse.Namespace) -> int:
     import subprocess as sp
+    from waypilot.control_bus import speech_playback
     from waypilot.voice_tts import SHM_WAV, LocalVoiceTTS
 
     cfg = load_config()
@@ -272,7 +273,8 @@ def cmd_say(args: argparse.Namespace) -> int:
     if not args.no_play:
         cmd = tts._player_cmd(SHM_WAV)
         if cmd:
-            sp.run(cmd, check=False)
+            with speech_playback():
+                sp.run(cmd, check=False)
     return 0
 
 
