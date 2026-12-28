@@ -337,6 +337,17 @@ def visible_text(element: Any) -> str:
     return label.partition(":")[2] if label.startswith("ui_icon:") else ""
 
 
+def short_screen_list(elements: Iterable[Any]) -> str:
+    """The boxes for the model, in about a third of the usual length: reading a long list takes it seconds."""
+    lines = [f'{e.id} {visible_text(e)[:50] or "(icon)"} @{e.cx},{e.cy}' for e in elements if e.clickable]
+    return "Boxes on the screen, as: element_id text @x,y\n" + "\n".join(lines)
+
+
+def short_page_list(elements: Iterable[dict[str, Any]]) -> str:
+    lines = [f'{e["id"]} {e.get("type") or e.get("role") or e.get("tag", "item")}: {str(e.get("text") or e.get("placeholder") or e.get("href") or "")[:60]}' for e in elements]
+    return "Items on the web page, as: wp_id kind: text\n" + "\n".join(lines)
+
+
 def which_one(found: Found, size: tuple[int, int] = (1, 1), closing: bool = False) -> str:
     if found.spot:
         place = f"the item {where_on_screen(found.spot, size)} of the screen"
