@@ -117,3 +117,17 @@ def test_history_is_dropped_when_dry_run_is_switched(engine, set_live):
     engine.script("Hi.")
     engine.run_goal("hello", True)
     assert "would_set" not in json.dumps(engine.seen[-1])
+
+
+def test_reminder_is_forgotten_when_time_runs_out(engine):
+    engine.script("Scrolled down.")
+    ask = engine._ask_llm
+
+    def ask_until_late(*a):
+        if not engine.left:
+            raise agent_daemon.OutOfTime
+        return ask(*a)
+
+    engine._ask_llm = ask_until_late
+    assert engine.run_goal("scroll down", False)["ok"] is False
+    assert "[Check]" not in json.dumps(engine.messages)
