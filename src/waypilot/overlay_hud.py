@@ -463,6 +463,10 @@ class Bar:
         POSITION_FILE.write_text(json.dumps({"x": round(self._x, 4), "bottom": round(self._bottom)}), encoding="utf-8")
 
 
+def _between(a: tuple[float, ...], b: tuple[float, ...], share: float) -> tuple[float, ...]:
+    return tuple(x + (y - x) * share for x, y in zip(a, b))
+
+
 class ClickLayer(Gtk.Widget):
     """Shows Waypilot's clicks. It draws a few small pieces, so that smooth motion does not redraw the whole screen."""
 
@@ -471,19 +475,23 @@ class ClickLayer(Gtk.Widget):
         self.set_can_target(False)
         self._effect: ClickEffect | None = None
         self._dry_run = False
+        self._asks = False
         self._began = 0.0
         self._timer = 0
 
-    def show_click(self, target: tuple[float, float], logo: tuple[float, float] | None, dry_run: bool, glide: bool) -> None:
-        """Start at the last click if that was just now, else at the logo. Without a visible logo nothing glides."""
+    def show_click(self, target: tuple[float, float], logo: tuple[float, float] | None, dry_run: bool, glide: bool, asks: bool = False) -> None:
+        """Start at the last click if that was just now, else at the logo. Without a visible logo nothing glides.
+
+        asks: the spot of a question. An amber light leads the eye there, and nothing looks like a click.
+        """
         now = time.monotonic()
         if not glide:
             self._effect = ClickEffect(target, None)
-        elif self._effect is not None and now - self._began < HOP_S:
+        elif not asks and self._effect is not None and now - self._began < HOP_S:
             self._effect = ClickEffect(target, self._effect.target)
         else:
             self._effect = ClickEffect(target, logo, leave=LOGO / 2)
-        self._dry_run, self._began = dry_run, now
+        self._dry_run, self._asks, self._began = dry_run, asks, now
         if not self._timer:
             self._timer = self.add_tick_callback(self._next_frame)
         self.queue_draw()
@@ -509,19 +517,20 @@ class ClickLayer(Gtk.Widget):
             right, bottom = math.ceil(max(x1, x2) + pad), math.ceil(max(y1, y2) + pad)
             return snapshot.append_cairo(Graphene.Rect().init(left, top, right - left, bottom - top))
 
+        faint, bright = (AMBER, AMBER) if self._asks else (BLUE, CYAN)
         steps = max(1, len(frame.trail) - 1)
         for i, (a, b) in enumerate(zip(frame.trail, frame.trail[1:])):
             share = (i + 1) / steps
             cr = piece(*a, *b, 5)
             # A dark edge keeps the light visible on white pages.
-            for width, color, alpha in ((2 + 3 * share, SHADE, 0.28), (0.6 + 2 * share, self._blue(share), 0.95)):
+            for width, color, alpha in ((2 + 3 * share, SHADE, 0.28), (0.6 + 2 * share, _between(faint, bright, share), 0.95)):
                 cr.set_line_width(width)
                 cr.set_source_rgba(*color, alpha * share ** 1.5 * frame.trail_strength)
                 cr.move_to(*a)
                 cr.line_to(*b)
                 cr.stroke()
         x, y = self._effect.target
-        if frame.ring_alpha > 0 or frame.ripple_alpha > 0:
+        if not self._asks and (frame.ring_alpha > 0 or frame.ripple_alpha > 0):
             cr = piece(x, y, x, y, 40)
             for width, color, alpha in ((4.5, SHADE, 0.3), (2.0, CYAN, 1.0)):
                 cr.set_line_width(width)
@@ -544,16 +553,12 @@ class ClickLayer(Gtk.Widget):
             cr = piece(x, y, x, y, 12)
             glow = cairo.RadialGradient(x, y, 0, x, y, 11)
             glow.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0)
-            glow.add_color_stop_rgba(0.25, *CYAN, 0.95)
-            glow.add_color_stop_rgba(0.5, *BLUE, 0.4)
-            glow.add_color_stop_rgba(1.0, *BLUE, 0.0)
+            glow.add_color_stop_rgba(0.25, *bright, 0.95)
+            glow.add_color_stop_rgba(0.5, *faint, 0.4)
+            glow.add_color_stop_rgba(1.0, *faint, 0.0)
             cr.set_source(glow)
             cr.arc(x, y, 11, 0, 2 * math.pi)
             cr.fill()
-
-    @staticmethod
-    def _blue(share: float) -> tuple[float, ...]:
-        return tuple(b + (c - b) * share for b, c in zip(BLUE, CYAN))
 
 
 class SkydiveOverlayApp(Gtk.Application):
@@ -566,6 +571,7 @@ class SkydiveOverlayApp(Gtk.Application):
         self._drawn: str | None = None  # what is on screen now
         self.bar: Bar | None = None
         self.clicks: ClickLayer | None = None
+        self._last_mark = 0.0  # the question whose spot was pointed out
         self._last_click = time.time()  # clicks from before the start are not shown
         self._input_parts: list | None = None  # rectangles that take the mouse now
 
@@ -692,6 +698,8 @@ class SkydiveOverlayApp(Gtk.Application):
         self.bar.place(self.win.get_width(), self.win.get_height())
         self._set_input_region()
         self._show_click(ov.get("reticle") or {}, pw_meta)
+        if self._state["asking"]:
+            self._point_out(ov.get("dev_boxes") or {}, now)
 
     def _show_click(self, click: dict, picture: dict) -> None:
         if float(click.get("ts", 0.0)) <= self._last_click:
@@ -702,12 +710,27 @@ class SkydiveOverlayApp(Gtk.Application):
             float(click["x"]) * self.win.get_width() / max(1, int(picture.get("width", 2560))),
             float(click["y"]) * self.win.get_height() / max(1, int(picture.get("height", 1600))),
         )
-        logo = None
+        self.clicks.show_click(target, self._logo_center(), bool(click.get("dry_run")), self.bar.moves())
+
+    def _logo_center(self) -> tuple[float, float] | None:
         if self.bar.view.state != IDLE:
             ok, b = self.bar.logo.compute_bounds(self.win)
             if ok and b.get_width() > 0:
-                logo = (b.get_x() + b.get_width() / 2, b.get_y() + b.get_height() / 2)
-        self.clicks.show_click(target, logo, bool(click.get("dry_run")), self.bar.moves())
+                return b.get_x() + b.get_width() / 2, b.get_y() + b.get_height() / 2
+        return None
+
+    def _point_out(self, marks: dict, now: float) -> None:
+        """Lead the eye to the spot of a new question once. Its ring alone is easy to miss on a large screen."""
+        ends = float(marks.get("expires_at", 0.0))
+        if marks.get("region") != "question" or not marks.get("items") or ends <= now or ends == self._last_mark:
+            return
+        self._last_mark = ends
+        spot = marks["items"][0]
+        target = (
+            float(spot["cx"]) * self.win.get_width() / max(1, int(marks["screen_w"])),
+            float(spot["cy"]) * self.win.get_height() / max(1, int(marks["screen_h"])),
+        )
+        self.clicks.show_click(target, self._logo_center(), False, self.bar.moves(), asks=True)
 
     def _needs_redraw(self) -> bool:
         """Redraw only when the picture changes. Constant redraws cost power and make KDE resend the whole screen."""
