@@ -33,7 +33,9 @@ from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell, Pango  #
 # Runs under the system python (for GTK), where the waypilot package is not installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from waypilot import typed_command  # noqa: E402
-from waypilot.bar_view import IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, View, look  # noqa: E402
+from waypilot.bar_view import (  # noqa: E402
+    IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, Ring, View, VoiceMeter, look, ring,
+)
 from waypilot.control_bus import clear_typing_request, is_emergency_stopped  # noqa: E402
 from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
@@ -44,7 +46,8 @@ POSITION_FILE = Path.home() / ".cache" / "waypilot" / "bar_position.json"
 
 PANEL_WIDTH = 480
 LOGO = 54  # the logo's circle, as high as the panel with one line
-BAR_WIDTH = LOGO + 6 + PANEL_WIDTH
+GLOW = 6  # px around the logo for its glow, which is also the space between the logo and the panel
+BAR_WIDTH = LOGO + GLOW + PANEL_WIDTH
 BAR_BOTTOM = 72  # px kept free below the bar, for the KDE panel
 ORB = 36
 CYAN, RED, AMBER = (0.369, 0.902, 0.980), (1.0, 0.420, 0.369), (1.0, 0.769, 0.420)
@@ -87,11 +90,12 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def hide_from_capture() -> None:
+def hide_from_capture() -> bool:
     """Ask KWin (Plasma 6.6 or newer) to leave this process's windows out of screen recordings.
 
     Otherwise Waypilot reads its own bar in the pictures it takes, and it would hide what is below.
     Older versions ignore the property, and the bar then shows in the pictures.
+    Returns whether KWin could be asked.
     """
     js = f"for (const w of workspace.windowList()) if (w.pid === {os.getpid()}) w.excludeFromCapture = true;"
     name = f"waypilot_overlay_{os.getpid()}"
@@ -110,8 +114,10 @@ def hide_from_capture() -> None:
             time.sleep(0.06)
             call("/Scripting", "org.kde.kwin.Scripting.unloadScript", name)
         print("[overlay] asked KWin to hide the overlay from screen capture", flush=True)
+        return True
     except (OSError, subprocess.SubprocessError) as ex:
         print(f"[overlay] could not hide the overlay from screen capture: {ex}", flush=True)
+        return False
 
 
 class Bar:
@@ -123,6 +129,10 @@ class Bar:
         self.dismissed = time.time()  # an old problem is not shown again after a restart
         self.view = View()
         self._shown_at = 0.0
+        self._ring_from = 0.0  # when the movement of the ring began
+        self.may_move = False  # only once the bar is hidden from capture, where motion would look like a busy screen
+        self._moving = False  # the ring is being drawn again and again
+        self._voice = VoiceMeter()
         self._waypilot_clicks = False  # Waypilot is clicking somewhere right now
         self._x: float | None = None  # center of the bar as a share of the screen width, None = middle
         self._bottom = BAR_BOTTOM
@@ -134,17 +144,23 @@ class Bar:
             print(f"[overlay] could not read the logo: {ex}", flush=True)
             self._logo = None
 
-        self.box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self.box.set_halign(Gtk.Align.START)
         self.box.set_valign(Gtk.Align.END)
         self.box.set_visible(False)
 
-        self.logo = Gtk.DrawingArea()
-        self.logo.set_content_width(LOGO)
-        self.logo.set_content_height(LOGO)
+        picture = Gtk.DrawingArea()
+        picture.set_draw_func(self._draw_logo)
+        self.ring = Gtk.DrawingArea()  # apart from the picture, so that only the ring is drawn again when it moves
+        self.ring.set_draw_func(self._draw_ring)
+        for area in (picture, self.ring):
+            area.set_content_width(LOGO + 2 * GLOW)
+            area.set_content_height(LOGO + 2 * GLOW)
+        self.logo = Gtk.Overlay()
+        self.logo.set_child(picture)
+        self.logo.add_overlay(self.ring)
         self.logo.set_valign(Gtk.Align.END)  # it stays in place while the panel grows upward
         self.logo.set_cursor(Gdk.Cursor.new_from_name("grab", None))
-        self.logo.set_draw_func(self._draw_logo)
         drag = Gtk.GestureDrag()
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-update", self._on_drag_update)
@@ -155,6 +171,8 @@ class Bar:
         self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.panel.add_css_class("bar")
         self.panel.set_size_request(PANEL_WIDTH, -1)
+        self.panel.set_valign(Gtk.Align.END)
+        self.panel.set_margin_bottom(GLOW)
         self.box.append(self.panel)
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=11)
@@ -222,7 +240,10 @@ class Bar:
         view = look(overlay, stopped, self.typing, now, self.dismissed)
         if view == self.view:
             return False
-        self.view, self._shown_at = view, time.monotonic()
+        shown_at = time.monotonic()
+        if not view.state == self.view.state == WORKING:  # from step to step the light travels on
+            self._ring_from = shown_at
+        self.view, self._shown_at = view, shown_at
         state = view.state
         self.box.set_visible(state != IDLE)
         (self.panel.add_css_class if view.stopped else self.panel.remove_css_class)("stopped")
@@ -245,7 +266,8 @@ class Bar:
         self.choices.set_visible(bool(view.yes_label))
         self.yes.set_label(view.yes_label or "Yes")
         self.orb.queue_draw()
-        self.logo.queue_draw()
+        self._voice = VoiceMeter()
+        self._start_moving()
         return True
 
     def usable_parts(self) -> list:
@@ -254,18 +276,68 @@ class Bar:
         if state in (IDLE, WORKING):
             return []
         if state == TYPING or self.view.yes_label:
-            return [self.box]
+            return [self.logo, self.panel]
         return [self.logo, self.close] if self.close.get_visible() else [self.logo]
 
-    def _draw_logo(self, _area, cr: cairo.Context, width: int, height: int) -> None:
-        cr.arc(width / 2, height / 2, width / 2 - 0.75, 0, 2 * math.pi)
-        cr.set_source_rgb(0.09, 0.098, 0.118)
-        cr.fill_preserve()
-        cr.set_source_rgb(*(RED if self.view.stopped else CYAN))
-        cr.set_line_width(1.5)
+    def _start_moving(self) -> None:
+        """Draw the ring, and keep drawing it for as long as it moves. While it is still this costs nothing."""
+        self.ring.queue_draw()
+        if not self._moving and self._ring_now().moving:
+            self._moving = True
+            GLib.timeout_add(33, self._move)
+
+    def _move(self) -> bool:
+        self.ring.queue_draw()
+        self._moving = self._ring_now().moving
+        return self._moving
+
+    def _ring_now(self, voice: float | None = None) -> Ring:
+        if not self.may_move or not Gtk.Settings.get_default().get_property("gtk-enable-animations"):
+            return Ring()
+        return ring(self.view.state, time.monotonic() - self._ring_from, voice)
+
+    def _draw_ring(self, _area, cr: cairo.Context, width: int, height: int) -> None:
+        now = self._ring_now(self._voice.read(self.view.audio) if self.view.audio else None)
+        color = RED if self.view.stopped else CYAN
+        radius = LOGO / 2 - 0.75
+        cr.translate(width / 2, height / 2)
+        if now.glow > 0:
+            light = cairo.RadialGradient(0, 0, radius - 9, 0, 0, radius + GLOW)
+            light.add_color_stop_rgba(0.0, *color, 0.0)
+            light.add_color_stop_rgba(9 / (9 + GLOW), *color, 0.85 * now.glow)
+            light.add_color_stop_rgba(1.0, *color, 0.0)
+            cr.set_source(light)
+            cr.arc(0, 0, radius + GLOW, 0, 2 * math.pi)
+            cr.fill()
+        cr.set_source_rgba(*color, 1.0 if now.turn is None else 0.3)
+        cr.set_line_width(1.5 + 1.5 * now.glow)
+        cr.arc(0, 0, radius, 0, 2 * math.pi)
         cr.stroke()
+        if now.turn is None:
+            return
+        # A light with a fading tail, clockwise from the top.
+        cr.rotate(now.turn * 2 * math.pi - math.pi / 2)
+        pieces, tail = 36, 1.3 * math.pi
+        cr.set_line_width(2.5)
+        for i in range(pieces):
+            cr.set_source_rgba(*color, ((i + 1) / pieces) ** 2)
+            cr.arc(0, 0, radius, -tail * (1 - i / pieces), -tail * (1 - (i + 1) / pieces) + 0.01)
+            cr.stroke()
+        head = cairo.RadialGradient(radius, 0, 0, radius, 0, GLOW)
+        head.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0)
+        head.add_color_stop_rgba(0.3, *color, 0.8)
+        head.add_color_stop_rgba(1.0, *color, 0.0)
+        cr.set_source(head)
+        cr.arc(radius, 0, GLOW, 0, 2 * math.pi)
+        cr.fill()
+
+    def _draw_logo(self, _area, cr: cairo.Context, width: int, height: int) -> None:
+        cr.arc(width / 2, height / 2, LOGO / 2 - 0.75, 0, 2 * math.pi)
+        cr.set_source_rgb(0.09, 0.098, 0.118)
+        cr.fill()
         if self._logo is not None:
-            cr.scale(width / self._logo.get_width(), height / self._logo.get_height())
+            cr.translate(GLOW, GLOW)
+            cr.scale(LOGO / self._logo.get_width(), LOGO / self._logo.get_height())
             cr.set_source_surface(self._logo, 0, 0)
             cr.get_source().set_filter(cairo.FILTER_BEST)
             cr.paint()
@@ -342,8 +414,8 @@ class Bar:
     def place(self, width: int, height: int) -> None:
         """Keep the bar at the user's spot, and inside the screen."""
         center = width * (0.5 if self._x is None else self._x)
-        left = round(max(8, min(width - BAR_WIDTH - 8, center - BAR_WIDTH / 2)))
-        bottom = round(max(8, min(height - 160, self._bottom)))
+        left = round(max(8, min(width - BAR_WIDTH - 8, center - BAR_WIDTH / 2))) - GLOW
+        bottom = round(max(8, min(height - 160, self._bottom))) - GLOW
         if self.box.get_margin_start() != left or self.box.get_margin_bottom() != bottom:
             self.box.set_margin_start(left)
             self.box.set_margin_bottom(bottom)
@@ -362,8 +434,8 @@ class Bar:
         x, y = self._pointer(drag)
         root = self.box.get_root()
         left = self._drag_from[0] + x - self._drag_at[0]
-        self._x = (left + BAR_WIDTH / 2) / max(1, root.get_width())
-        self._bottom = self._drag_from[1] - (y - self._drag_at[1])
+        self._x = (left + GLOW + BAR_WIDTH / 2) / max(1, root.get_width())
+        self._bottom = self._drag_from[1] + GLOW - (y - self._drag_at[1])
         self.place(root.get_width(), root.get_height())
 
     def _load_position(self) -> None:
@@ -437,7 +509,11 @@ class SkydiveOverlayApp(Gtk.Application):
         self._input_parts = None
         self._set_input_region()
         # KWin makes a new window for each mapped surface, a moment after GTK maps it.
-        GLib.timeout_add(400, lambda: threading.Thread(target=hide_from_capture, daemon=True).start())
+        self.bar.may_move = False
+        GLib.timeout_add(400, lambda: threading.Thread(target=self._hide_from_capture, daemon=True).start())
+
+    def _hide_from_capture(self) -> None:
+        self.bar.may_move = hide_from_capture()
 
     def _set_input_region(self) -> None:
         """Let every click through, except on the parts of the bar that can be used now."""

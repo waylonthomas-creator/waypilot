@@ -83,8 +83,12 @@ def publish_click_target(x: int, y: int, label: str = "", duration_s: float = 0.
         }
 
 
-def publish_toast(message: str, level: str = "info", duration_s: float = 3.0, kind: str = "", dry_run: bool = False) -> None:
-    """Show a message in the overlay bar. See bar_view.py for the kinds; by default the level decides."""
+def publish_toast(message: str, level: str = "info", duration_s: float = 3.0, kind: str = "", dry_run: bool = False,
+                  audio: str = "") -> None:
+    """Show a message in the overlay bar. See bar_view.py for the kinds; by default the level decides.
+
+    audio is the recording being made, so that the bar can move with the voice.
+    """
     now = time.time()
     with _edit_overlay() as cur:
         cur["toast"] = {
@@ -92,6 +96,7 @@ def publish_toast(message: str, level: str = "info", duration_s: float = 3.0, ki
             "level": level,
             "kind": kind,
             "dry_run": dry_run,
+            "audio": audio,
             "ts": now,
             "expires_at": now + duration_s,
         }

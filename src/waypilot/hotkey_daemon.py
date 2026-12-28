@@ -215,8 +215,9 @@ class SkydiveHotkeyDaemon:
         self._ptt_key, self._ptt_device, self._ptt_pressed_at = key, device, pressed_at
         recorder = self.recorder
         t0 = self._ptt_started = time.monotonic()
+        recording: Path | None = None
         try:
-            recorder.start()  # first, because opening the microphone takes a moment
+            recording = recorder.start()  # first, because opening the microphone takes a moment
         except OSError as ex:
             print(f"[hotkeys] cannot record: {ex}", flush=True)
         send_daemon_request({"cmd": "stop_tts"}, timeout_s=0.2, wait_reply=False)
@@ -236,7 +237,7 @@ class SkydiveHotkeyDaemon:
             if ready:
                 publish_toast(
                     f"Listening. Let go of {TALK_KEY_NAMES[key]} to send.", duration_s=MAX_RECORDING_S,
-                    kind=LISTENING, dry_run=not _want_live_execute(),
+                    kind=LISTENING, dry_run=not _want_live_execute(), audio=str(recording or ""),
                 )
             else:
                 publish_toast("The microphone is not sending any sound", level="danger", duration_s=4.0)
