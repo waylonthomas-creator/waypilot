@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from waypilot import action_check, control_bus
-from waypilot.bar_view import Ring, View, VoiceMeter, answer_seconds, look, ring, yes_label
+from waypilot.bar_view import Ring, View, VoiceMeter, answer_seconds, look, may_move, ring, yes_label
 from waypilot.click_effect import ClickEffect
 
 
@@ -164,3 +164,13 @@ def test_each_click_is_shown_once_from_the_right_place(monkeypatch):
     app.bar.view.state = "idle"
     app._show_click({**click, "ts": 12.0, "dry_run": False}, picture)
     app.clicks.show_click.assert_called_with((500.0, 200.0), None, False, True)
+
+
+def test_when_the_overlay_may_move():
+    assert not may_move({}, 100.0)
+    assert may_move({"reticle": {"ts": 99.5}}, 100.0) and not may_move({"reticle": {"ts": 90.0}}, 100.0)
+    control_bus.publish_toast("Open Downloads", duration_s=5.0)
+    state = control_bus.read_overlay()
+    assert may_move(state, state["toast"]["ts"] + 1) and not may_move(state, state["toast"]["ts"] + 6)
+    control_bus.publish_toast("Not found", level="danger")
+    assert not may_move(control_bus.read_overlay(), state["toast"]["ts"] + 1)

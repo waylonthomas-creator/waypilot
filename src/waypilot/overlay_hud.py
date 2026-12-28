@@ -35,7 +35,7 @@ from gi.repository import Gdk, GLib, Graphene, Gtk, Gtk4LayerShell as LayerShell
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from waypilot import typed_command  # noqa: E402
 from waypilot.bar_view import (  # noqa: E402
-    IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, Ring, View, VoiceMeter, look, ring,
+    IDLE, LISTENING, PROBLEM, QUESTION, REDRAW_MS, STOPPED, TYPING, WORKING, Ring, View, VoiceMeter, look, ring,
 )
 from waypilot.click_effect import HOP_S, TOTAL_S, ClickEffect  # noqa: E402
 from waypilot.control_bus import clear_typing_request, is_emergency_stopped  # noqa: E402
@@ -287,12 +287,17 @@ class Bar:
         self.ring.queue_draw()
         if not self._moving and self._ring_now().moving:
             self._moving = True
-            GLib.timeout_add(33, self._move)
+            self._move_later()
+
+    def _move_later(self) -> None:
+        GLib.timeout_add(REDRAW_MS.get(self.view.state, 50), self._move)
 
     def _move(self) -> bool:
         self.ring.queue_draw()
         self._moving = self._ring_now().moving
-        return self._moving
+        if self._moving:
+            self._move_later()
+        return False
 
     def moves(self) -> bool:
         return self.may_move and Gtk.Settings.get_default().get_property("gtk-enable-animations")

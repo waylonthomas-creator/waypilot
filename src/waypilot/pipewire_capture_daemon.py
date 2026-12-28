@@ -29,7 +29,8 @@ from gi.repository import Gio, GLib, Gst  # noqa: E402
 
 # Runs under the system python, where the waypilot package is not installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from waypilot.control_bus import publish_toast  # noqa: E402
+from waypilot.bar_view import may_move  # noqa: E402
+from waypilot.control_bus import publish_toast, read_overlay  # noqa: E402
 from waypilot.monitors import CHOICE_PATH, SHARE_HINT, TOKEN_FILE  # noqa: E402
 from waypilot.screen_layout import Frame, find_output, get_outputs  # noqa: E402
 
@@ -105,6 +106,7 @@ class PortalScreenCastDaemon:
         self._buf_toggle = 0
         self._meta: dict = {}
         self._pending = None  # newest frame not yet written because of the FPS limit
+        self._shown: tuple | None = None  # what /dev/shm holds: stream, size, raw picture, and the frame as RGB
         self._meta_lock = threading.Lock()  # GStreamer thread writes frames, main loop writes heartbeats
         self.exit_code = 0
         self._rgb = RgbConverter()
@@ -399,12 +401,31 @@ class PortalScreenCastDaemon:
                 self._publish_sample(st.latest)
                 print(f"[pipewire] now watching {want}", flush=True)
 
+    @staticmethod
+    def _raw_picture(sample) -> bytes | None:
+        """A copy of the frame as KWin sent it. Comparing two of them is far cheaper than converting one."""
+        buf = sample.get_buffer()
+        ok, mapinfo = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            return None
+        try:
+            return bytes(mapinfo.data)
+        finally:
+            buf.unmap(mapinfo)
+
     def _publish_sample(self, sample) -> None:
         """Copy a frame to /dev/shm and point the description at it. Call with _meta_lock held."""
         self._pending = None
+        raw = self._raw_picture(sample) if may_move(read_overlay(), time.time()) else None
+        if raw is not None and self._shown is not None and self._shown[:3] == (self.watched, self.watched.size, raw):
+            # KDE also sends a frame when only the overlay moved, which is hidden from capture.
+            self.watched.latest = self._shown[3]  # gives the buffer back to KWin
+            self.last_write_ts = time.monotonic()
+            return
         sample = self._rgb.convert(sample)
         if sample is None:
             return
+        self._shown = (self.watched, self.watched.size, raw, sample)
         self.watched.latest = sample  # gives the buffer back to KWin
         s = sample.get_caps().get_structure(0)
         width = int(s.get_value("width"))
