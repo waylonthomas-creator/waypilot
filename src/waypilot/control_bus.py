@@ -73,12 +73,14 @@ def _edit_overlay() -> Iterator[dict[str, Any]]:
         _atomic_write(OVERLAY_PATH, cur)
 
 
-def publish_click_target(x: int, y: int, label: str = "", duration_s: float = 0.75) -> None:
+def publish_click_target(x: int, y: int, label: str = "", duration_s: float = 0.75, dry_run: bool = False) -> None:
     with _edit_overlay() as cur:
         cur["reticle"] = {
             "x": int(x),
             "y": int(y),
             "label": label[:48],
+            "dry_run": dry_run,
+            "ts": time.time(),
             "expires_at": time.time() + duration_s,
         }
 
