@@ -105,7 +105,7 @@ def test_misheard_request_changes_nothing(engine):
     engine.model(60)
     res = engine.run_goal("Separateness to 60%.", True, from_voice=True)
     agent_daemon.set_level.assert_not_called()
-    assert res["final"] == "Did you mean the volume?"
+    assert res["final"] == "Nothing was changed. Did you mean the screen brightness or the sound volume?"
 
 
 def test_volume_reports_old_and_new_value(set_live, monkeypatch):

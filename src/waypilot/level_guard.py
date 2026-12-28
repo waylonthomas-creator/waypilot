@@ -33,6 +33,7 @@ class LevelGuard:
         self.request = ""
         self.spoken = False
         self.changed: tuple[str, int | None] | None = None  # (setting, value before this request)
+        self.question = ""  # what to ask the user about the last refusal
         self.asked: int | None = None  # the volume that this request wanted and the user must confirm
         self._last_changed: tuple[str, int | None] | None = None
         self._last_asked: int | None = None
@@ -44,6 +45,7 @@ class LevelGuard:
 
     def refusal(self, setting: str, percent: int | None, change: int | None, volume_now: Callable[[], int | None]) -> str | None:
         """Why this change must not be made, or None if it may be."""
+        self.question = ""
         if self._last_changed is not None and self._last_changed[1] is not None and self._last_changed == (setting, percent):
             return None  # puts back what the previous request changed
 
@@ -53,6 +55,7 @@ class LevelGuard:
         continues = not named and self._last_changed is not None and self._last_changed[0] == setting and _only(self.request, FOLLOW_UP)
         confirms = not named and setting == "volume" and self._last_asked is not None and _only(self.request, YES)
         if not (setting in named or continues or confirms):
+            self.question = "Nothing was changed. Did you mean the screen brightness or the sound volume?"
             return (
                 f"Nothing was changed: the request does not mention the {setting}, so it may have been misheard. "
                 "Ask the user whether they mean the screen brightness or the sound volume, then stop."
@@ -68,6 +71,7 @@ class LevelGuard:
         if goal - before <= MAX_VOLUME_RISE or (self._last_asked is not None and goal <= self._last_asked):
             return None
         self.asked = goal
+        self.question = f"Nothing was changed. Shall I raise the volume from {before} to {goal} percent?"
         return (
             f"Nothing was changed: this would raise the volume from {before} to {goal} percent. "
             "Ask the user to confirm that, then stop."

@@ -69,7 +69,8 @@ RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a m
 
 DRY_RUN_NOTE = (
     "[Mode] DRY RUN: tools only report what they would do. Nothing opens, clicks or types. "
-    "Say what you would do, and never say that it happened."
+    "Say what you would do, and never say that it happened. Only switch_monitor, remember_fact, forget_fact, "
+    "save_workflow and delete_workflow really work now: say that those were done."
 )
 VOICE_NOTE = (
     "[Voice] This request was transcribed from speech, so words can be misheard. Prefer the reading that "
@@ -1147,7 +1148,10 @@ class WarmAgentEngine:
                     log_lines.append("  history cleared: dry run was switched")
                 self._last_execute = execute
                 wants_action = action_check.asks_for_action(goal, self._was_action, self._was_question)
+                note = action_check.note_for(goal, wants_action, self._was_action)
                 self._was_action, self._was_question = wants_action, False
+                failures = action_check.Failures()
+                really_done = False
                 acted = False
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
@@ -1157,7 +1161,7 @@ class WarmAgentEngine:
                     format_memory_context(),
                     "" if execute else DRY_RUN_NOTE,
                     VOICE_NOTE if from_voice else "",
-                    action_check.ACTION_NOTE if wants_action else "",
+                    note,
                 ) if p]
                 user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
                 self.messages.append({"role": "user", "content": user_content})
@@ -1193,7 +1197,7 @@ class WarmAgentEngine:
                                 continue
                             final_txt = action_check.honest(final_txt, looked=tools_used > 0)
                             self.messages[-1] = {"role": "assistant", "content": final_txt}
-                        log_lines.append(f"[Turn {turn} | {llm_ms} ms] FINAL: {final_txt}")
+                        log_lines.append(f"[Turn {turn} | {llm_ms} ms] answer: {final_txt}")
                         break
 
                     log_lines.append(f"[Turn {turn} | {llm_ms} ms] {len(tool_calls)} tool call(s):")
@@ -1203,7 +1207,11 @@ class WarmAgentEngine:
                             raise Cancelled
                         result, img_b64 = self._run_tool_call(tc, log_lines)
                         tools_used += 1
-                        acted = acted or tc["function"]["name"] not in action_check.LOOKING
+                        tool = tc["function"]["name"]
+                        failures.add_result(tool, result, self._levels.question if tool == "set_level" else "")
+                        if tool not in action_check.LOOKING:
+                            acted = True
+                            really_done = really_done or '"ok": true' in result and '"dry_run": true' not in result
                         log_lines.append(f"  <- {result[:220]}{'...' if len(result) > 220 else ''}")
                         pretended = pretended or '"dry_run": true' in result
                         self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
@@ -1219,18 +1227,22 @@ class WarmAgentEngine:
                         self.messages.append({"role": "user", "content": parts})
 
                 finished = bool(final_txt)
-                self._was_question = final_txt.endswith("?")
                 if not finished:
                     final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
                     self.messages.append({"role": "assistant", "content": final_txt})
                     log_lines.append(f"[Turn limit] {final_txt}")
+                if finished and (corrected := failures.correct(final_txt)) != final_txt:
+                    final_txt = corrected
+                    self.messages[-1] = {"role": "assistant", "content": final_txt}
                 if self._level_reports:
                     # Old and new values from KDE itself, so that a misheard number is noticed.
                     report = " ".join(self._level_reports)
                     final_txt = report if finished and tools_used == len(self._level_reports) else f"{report} {final_txt}"
                 if pretended:
                     # Stated by Waypilot itself, because the model may still claim that it acted.
-                    final_txt = f"Dry run, nothing was done. {final_txt}"
+                    final_txt = f"Dry run, {'not everything' if really_done else 'nothing'} was done. {final_txt}"
+                self._was_question = final_txt.endswith("?")
+                log_lines.append(f"FINAL: {final_txt}")
                 self._tell(final_txt, from_voice, ok=finished)
                 self._prune_history()
                 return _result(finished, final_txt)
