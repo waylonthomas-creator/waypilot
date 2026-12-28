@@ -1,4 +1,4 @@
-"""system_info reads /proc and /sys only; here they are small fakes."""
+"""system_info with small fakes for /proc, /sys and the power profile service."""
 from __future__ import annotations
 
 import json
@@ -37,6 +37,7 @@ def machine(tmp_path, monkeypatch):
             (power / name / file).write_text(text + "\n")
     monkeypatch.setattr(si, "PROC", proc)
     monkeypatch.setattr(si, "POWER", power)
+    monkeypatch.setattr(si, "_power_profile", lambda: "balanced")
 
     def half_a_second_later(_s):
         (proc / "stat").write_text("cpu 150 0 0 840 110 0 0 0 0 0\n")
@@ -46,17 +47,14 @@ def machine(tmp_path, monkeypatch):
     return power
 
 
-def test_reports_the_machine_without_running_commands(machine, monkeypatch):
-    def refuse(*_a, **_k):
-        raise AssertionError("ran a command")
-
-    monkeypatch.setattr(subprocess, "Popen", refuse)
+def test_reports_the_machine(machine):
     info = si.system_info()
     assert info["processes"] == {"total": 4, "apps_and_services": 3, "kernel_threads": 1}
     assert info["cpu"]["used_percent"] == 50
     assert info["cpu"]["busiest_percent_of_all_cores"] == {"Web (tab) 1": 30.0}
     assert info["memory"] == {"total_gb": 65.5, "used_gb": 16.4, "used_percent": 25, "largest_gb": {"Web (tab) 1": 2.0}}
     assert info["battery"] == [{"percent": 81, "status": "discharging"}]
+    assert info["power_profile"] == "balanced"
     assert info["disk"]["/"]["total_gb"] >= 0
     json.dumps(info)
 
@@ -64,3 +62,25 @@ def test_reports_the_machine_without_running_commands(machine, monkeypatch):
 def test_desktop_without_a_battery(machine, monkeypatch, tmp_path):
     monkeypatch.setattr(si, "POWER", tmp_path / "missing")
     assert si.system_info()["battery"] == "none found"
+
+
+@pytest.mark.parametrize("answers,firmware,expected", [
+    ({"org.freedesktop.UPower.PowerProfiles": "balanced"}, "quiet", "balanced"),  # the service wins
+    ({"net.hadess.PowerProfiles": "power-saver"}, None, "power save"),
+    ({}, "quiet", "power save"),
+    (None, "performance", "performance"),  # busctl is not installed
+    ({}, None, "unknown"),
+])
+def test_power_profile(monkeypatch, tmp_path, answers, firmware, expected):
+    def busctl(cmd, **_k):
+        if answers is None:
+            raise FileNotFoundError("busctl")
+        assert cmd[:3] == ["busctl", "--system", "get-property"]
+        name = answers.get(cmd[3])
+        return subprocess.CompletedProcess(cmd, 0 if name else 1, f's "{name}"\n' if name else "", "")
+
+    monkeypatch.setattr(si.subprocess, "run", busctl)
+    monkeypatch.setattr(si, "PLATFORM_PROFILE", tmp_path / "platform_profile")
+    if firmware:
+        si.PLATFORM_PROFILE.write_text(firmware + "\n")
+    assert si._power_profile() == expected
