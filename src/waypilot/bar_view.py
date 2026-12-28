@@ -1,7 +1,10 @@
 """What the overlay bar shows, worked out from the shared state. No GTK here, so it can be tested anywhere."""
 from __future__ import annotations
 
+import array
+import math
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +24,7 @@ class View:
     yes_label: str = ""  # not empty: show buttons for yes and no
     stopped: bool = False
     message_id: float = 0.0
+    audio: str = ""  # the recording being made, while listening
 
 
 def answer_seconds(text: str) -> float:
@@ -54,5 +58,62 @@ def look(overlay: dict[str, Any], stopped: bool, typing: bool, now: float, dismi
         return View()
     text = " ".join(str(toast["message"]).split())
     return View(
-        kind, text, bool(toast.get("dry_run")), yes_label(text) if kind == QUESTION else "", message_id=shown_at
+        kind, text, bool(toast.get("dry_run")), yes_label(text) if kind == QUESTION else "", message_id=shown_at,
+        audio=str(toast.get("audio") or ""),
     )
+
+
+@dataclass(frozen=True)
+class Ring:
+    """The ring around the logo."""
+
+    glow: float = 0.0  # 0 to 1
+    turn: float | None = None  # where the light on the ring is, in turns. None: no light
+    moving: bool = False  # False: this picture stays, so nothing needs to be drawn again
+
+
+TURN_S = 1.3  # one round of the light
+DONE_S = 0.9  # the glow after an answer
+
+
+def ring(state: str, age: float, voice: float | None = None) -> Ring:
+    """The ring, age seconds after the bar changed. It moves only while Waypilot listens or works, and once when done."""
+    if state == LISTENING:
+        # Without a voice level it breathes slowly.
+        return Ring(0.5 - 0.35 * math.cos(age * math.pi) if voice is None else 0.12 + 0.88 * voice, moving=True)
+    if state == WORKING:
+        return Ring(turn=age / TURN_S % 1.0, moving=True)
+    if state == ANSWER and age < DONE_S:
+        return Ring(math.sin(math.pi * (age / DONE_S) ** 0.6), moving=True)
+    return Ring()
+
+
+class VoiceMeter:
+    """How loud the voice is, 0 to 1, from the end of the recording. It adapts to quiet microphones."""
+
+    TAIL_BYTES = 1920  # 60 ms of 16 kHz mono, 16 bits
+    QUIET = 0.004  # room noise must not look like a voice
+
+    def __init__(self) -> None:
+        self._loudest = 0.0
+        self._level = 0.0
+
+    def read(self, path: str) -> float | None:
+        """The level now, or None if the recording cannot be read."""
+        try:
+            with open(path, "rb") as f:
+                size = f.seek(0, 2)
+                f.seek(max(0, size // 2 * 2 - self.TAIL_BYTES))
+                pcm = array.array("h", f.read(self.TAIL_BYTES))
+        except (OSError, ValueError):
+            return None
+        if sys.byteorder == "big":
+            pcm.byteswap()
+        if not pcm:
+            return None
+        mean = sum(pcm) / len(pcm)
+        loud = math.sqrt(sum((s - mean) ** 2 for s in pcm) / len(pcm)) / 32768.0
+        self._loudest = max(loud, self._loudest * 0.995, self.QUIET * 4)
+        now = max(0.0, loud - self.QUIET) / (self._loudest - self.QUIET)
+        self._level += (min(1.0, now) - self._level) * (0.6 if now > self._level else 0.2)  # quick up, slow down
+        return self._level

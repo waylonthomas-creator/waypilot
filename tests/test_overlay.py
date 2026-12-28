@@ -1,6 +1,7 @@
 """The overlay: what the bar shows, and when the drawing changes (GTK replaced by stand-ins)."""
 from __future__ import annotations
 
+import array
 import importlib
 import sys
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from waypilot import action_check, control_bus
-from waypilot.bar_view import View, answer_seconds, look, yes_label
+from waypilot.bar_view import Ring, View, VoiceMeter, answer_seconds, look, ring, yes_label
 
 
 def make_app(monkeypatch):
@@ -97,3 +98,32 @@ def test_long_answers_stay_longer():
 ])
 def test_steps_are_shown_in_words(tool, args, text):
     assert action_check.step_text(tool, args) == text
+
+
+def test_the_ring_moves_only_while_something_happens():
+    for state in ("idle", "typing", "question", "problem", "stopped"):
+        assert ring(state, 0.1) == Ring()
+    assert ring("working", 0.2).turn != ring("working", 0.4).turn
+    assert ring("listening", 1.0, voice=0.9).glow > ring("listening", 1.0, voice=0.0).glow
+    assert ring("listening", 0.0).glow < ring("listening", 1.0).glow  # no voice level: it breathes
+    assert ring("answer", 0.3).glow > 0.5 and ring("answer", 1.0) == Ring()  # one glow, then still
+
+
+def test_voice_meter_follows_the_recording(tmp_path):
+    wav, meter = tmp_path / "ptt.wav", VoiceMeter()
+    assert meter.read(str(wav)) is None
+
+    def speak(loudness):
+        wav.write_bytes(b"\0" * 44 + array.array("h", [loudness, -loudness] * 2000).tobytes())
+        for _ in range(20):
+            level = meter.read(str(wav))
+        return level
+
+    assert speak(40) < 0.05  # room noise
+    assert speak(3000) > 0.9 and speak(40) < 0.1
+    assert VoiceMeter().read(str(wav)) < 0.05
+
+
+def test_the_recording_reaches_the_bar():
+    control_bus.publish_toast("Listening", kind="listening", audio="/dev/shm/x.wav")
+    assert bar().audio == "/dev/shm/x.wav"
