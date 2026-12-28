@@ -633,6 +633,7 @@ class WarmAgentEngine:
         self._levels = LevelGuard()
         self._was_action = False  # the previous request asked for an action
         self._was_question = False  # and Waypilot answered it with a question
+        self._before_question: list[dict[str, Any]] | None = None  # the history before that request
         self._last_execute: bool | None = None
         self._level_reports: list[str] = []
         self._warm_npu()
@@ -1164,7 +1165,9 @@ class WarmAgentEngine:
                     note,
                 ) if p]
                 user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
-                self.messages.append({"role": "user", "content": user_content})
+                user_msg = {"role": "user", "content": user_content}
+                self.messages.append(user_msg)
+                retried = False
                 log_lines.append(f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} history_msgs={len(self.messages)}")
                 for cp in ctx_parts:
                     log_lines.append(f"  {cp}")
@@ -1189,14 +1192,27 @@ class WarmAgentEngine:
                             log_lines.append(f"[Turn {turn} | {llm_ms} ms] empty reply")
                             raise RuntimeError("the model gave no answer. Please try again.")
                         if wants_action and not acted:
-                            if reminder is None and turn < turns_limit and not action_check.is_only_a_question(final_txt):
-                                log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting: {final_txt}")
-                                reminder = {"role": "user", "content": action_check.reminder(final_txt)}
-                                self.messages[-1] = reminder  # in place of the answer, which must not be copied later
+                            question = action_check.is_only_a_question(final_txt)
+                            if not retried and turn < turns_limit and not question:
+                                retried = True
+                                if tools_used == 0 and action_check.stands_alone(goal):
+                                    # Something in the conversation makes the model answer instead of act,
+                                    # and would do so for every later command. Start again without it.
+                                    log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting, starting afresh: {final_txt}")
+                                    history_before = self.messages[:1]
+                                    self.messages = [*history_before, user_msg]
+                                else:
+                                    log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting: {final_txt}")
+                                    reminder = {"role": "user", "content": action_check.reminder(final_txt)}
+                                    self.messages[-1] = reminder  # in place of the answer, which must not be copied later
                                 final_txt = ""
                                 continue
                             final_txt = action_check.honest(final_txt, looked=tools_used > 0)
-                            self.messages[-1] = {"role": "assistant", "content": final_txt}
+                            if question:
+                                self.messages[-1] = {"role": "assistant", "content": final_txt}
+                            else:
+                                # "I did not do that" in the history would be copied for the next command.
+                                self.messages = self.messages[:1]
                         log_lines.append(f"[Turn {turn} | {llm_ms} ms] answer: {final_txt}")
                         break
 
@@ -1227,21 +1243,27 @@ class WarmAgentEngine:
                         self.messages.append({"role": "user", "content": parts})
 
                 finished = bool(final_txt)
+                before_question, self._before_question = self._before_question, None
+                if finished and action_check.is_never_mind(goal):
+                    # Nothing came of this exchange, so do not let it influence the next command.
+                    self.messages = list(history_before if before_question is None else before_question)
                 if not finished:
                     final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
                     self.messages.append({"role": "assistant", "content": final_txt})
                     log_lines.append(f"[Turn limit] {final_txt}")
                 if finished and (corrected := failures.correct(final_txt)) != final_txt:
                     final_txt = corrected
-                    self.messages[-1] = {"role": "assistant", "content": final_txt}
+                    if self.messages[-1]["role"] == "assistant":
+                        self.messages[-1] = {"role": "assistant", "content": final_txt}
                 if self._level_reports:
                     # Old and new values from KDE itself, so that a misheard number is noticed.
                     report = " ".join(self._level_reports)
                     final_txt = report if finished and tools_used == len(self._level_reports) else f"{report} {final_txt}"
                 if pretended:
                     # Stated by Waypilot itself, because the model may still claim that it acted.
-                    final_txt = f"Dry run, {'not everything' if really_done else 'nothing'} was done. {final_txt}"
+                    final_txt = f"Dry run, {'not everything' if really_done else 'nothing'} was done. {action_check.without_done(final_txt)}"
                 self._was_question = final_txt.endswith("?")
+                self._before_question = history_before if self._was_question else None
                 log_lines.append(f"FINAL: {final_txt}")
                 self._tell(final_txt, from_voice, ok=finished)
                 self._prune_history()
