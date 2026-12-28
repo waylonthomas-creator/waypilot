@@ -1,4 +1,4 @@
-"""Tells whether words stand inside a drawn box, such as a field, a button or a closed list."""
+"""Reads simple shapes in the picture: a box around words, and the middle of an icon."""
 from __future__ import annotations
 
 import numpy as np
@@ -23,3 +23,27 @@ def is_framed(image: Image.Image, words: tuple[int, int, int, int]) -> bool:
         if around and 1.1 * height <= h <= 4 * height and cv2.contourArea(contour) >= 0.8 * w * h:
             return True
     return False
+
+
+def icon_middle(image: Image.Image, spot: tuple[int, int], reach: int = 40) -> tuple[int, int]:
+    """The middle of the icon drawn at or next to this spot, or the spot itself if there is none."""
+    import cv2
+
+    x1, y1 = max(0, spot[0] - 2 * reach), max(0, spot[1] - 2 * reach)
+    x2, y2 = min(image.width, spot[0] + 2 * reach), min(image.height, spot[1] + 2 * reach)
+    if x2 - x1 < reach or y2 - y1 < reach:
+        return spot
+    gray = np.asarray(image.crop((x1, y1, x2, y2)).convert("L"))
+    ink = np.abs(gray.astype(np.int16) - int(np.median(gray[(y2 - y1) // 4:-(y2 - y1) // 4, (x2 - x1) // 4:-(x2 - x1) // 4]))) > 35
+    # Join the strokes of one icon.
+    joined = cv2.dilate(ink.astype(np.uint8), np.ones((5, 5), np.uint8))
+    _count, _labels, stats, _middles = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    best, nearest = spot, float(reach)
+    for x, y, w, h, _area in stats[1:].tolist():
+        if min(x, y) <= 0 or x + w >= x2 - x1 or y + h >= y2 - y1 or max(w, h) < 12 or max(w, h) > 2 * reach:
+            continue  # cut off, so it is a border or something larger
+        px, py = spot[0] - x1, spot[1] - y1
+        distance = float(np.hypot(max(x - px, px - x - w, 0), max(y - py, py - y - h, 0)))
+        if distance < nearest:
+            best, nearest = (x1 + x + w // 2, y1 + y + h // 2), distance
+    return best
