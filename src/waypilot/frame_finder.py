@@ -26,6 +26,30 @@ def is_framed(image: Image.Image, words: tuple[int, int, int, int]) -> bool:
     return False
 
 
+def box_beside(image: Image.Image, words: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """The nearest drawn box to the right of a label, or right below it. For a field that is empty, so that no text marks it."""
+    import cv2
+
+    height = max(8, words[3] - words[1])
+    x1, y1 = max(0, words[0] - height), max(0, words[1] - 2 * height)
+    x2, y2 = min(image.width, words[2] + 45 * height), min(image.height, words[3] + 5 * height)
+    gray = np.asarray(image.crop((x1, y1, x2, y2)).convert("L"))
+    edges = cv2.dilate(cv2.Canny(gray, 15, 45), np.ones((3, 3), np.uint8))
+    contours, _tree = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    found: list[tuple[int, tuple[int, int, int, int]]] = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        left, top = x1 + x, y1 + y
+        if not 0.8 * height <= h <= 4 * height or w < 1.5 * h or cv2.contourArea(contour) < 0.8 * w * h:
+            continue
+        right = left - words[2] if abs(top + h / 2 - (words[1] + words[3]) / 2) <= 0.5 * height else -height
+        below = top - words[3] if abs(left - words[0]) <= height else -height
+        for gap, limit in ((right, 6 * height), (below, 1.5 * height)):
+            if -0.5 * height <= gap <= limit:
+                found.append((gap, (left, top, left + w, top + h)))
+    return min(found)[1] if found else None
+
+
 def icon_middle(image: Image.Image, spot: tuple[int, int], reach: int = 40) -> tuple[int, int]:
     """The middle of the icon drawn at or next to this spot, or the spot itself if there is none."""
     import cv2

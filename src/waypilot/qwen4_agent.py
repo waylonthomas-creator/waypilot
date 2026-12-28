@@ -280,17 +280,21 @@ def _detect_ocr_region(
     op: ThreeSpeedOperator,
     img: Image.Image,
     crop_box: tuple[int, int, int, int],
+    like_full: bool = False,
 ) -> tuple[list[Any], float]:
-    """Run fast Zen 5 RapidOCR on crop_box (downscaled <=1920px wide) and return full-screen ScreenElements."""
+    """Run fast Zen 5 RapidOCR on crop_box (downscaled <=1920px wide) and return full-screen ScreenElements.
+
+    like_full: read at the size that the whole picture would have, so that a part gives the same texts as the whole.
+    """
     from waypilot.xdna_vision_client import ScreenElement
 
     cx1, cy1, cx2, cy2 = crop_box
     sub = img.crop(crop_box).convert("RGB")
     sw, sh = sub.size
     max_w = 1920  # small text is unreadable below this
-    if sw > max_w:
-        scale = max_w / sw
-        ocr_img = sub.resize((max_w, max(1, int(sh * scale))), Image.Resampling.BILINEAR)
+    if (wide := img.width if like_full else sw) > max_w:
+        scale = max_w / wide
+        ocr_img = sub.resize((max(1, round(sw * scale)), max(1, round(sh * scale))), Image.Resampling.BILINEAR)
         inv = 1.0 / scale
     else:
         ocr_img = sub
@@ -329,7 +333,7 @@ def make_screen_map(op: ThreeSpeedOperator) -> ScreenMap:
         return frame[0] if frame else None
 
     return ScreenMap(
-        read_text=lambda img, box: _detect_ocr_region(op, img, box),
+        read_text=lambda img, box: _detect_ocr_region(op, img, box, like_full=True),
         read_icons=lambda img: _icons(op, img),
         capture=capture,
         stamp=ScreenCapturer.frame_stamp,

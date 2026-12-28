@@ -10,8 +10,10 @@ from typing import Any
 
 # Kinds of message: what the bar looks like and how long it stays.
 LISTENING, WORKING, ANSWER, QUESTION, PROBLEM = "listening", "working", "answer", "question", "problem"
-IDLE, TYPING, STOPPED, PREVIEW = "idle", "typing", "stopped", "preview"  # states that are not messages
+IDLE, TYPING, STOPPED, PREVIEW, COUNTDOWN = "idle", "typing", "stopped", "preview", "countdown"  # states that are not messages
 STICKY = {QUESTION, PROBLEM}  # these stay until they are answered, dismissed or replaced
+
+COUNTDOWN_LEFT_S = 8.0  # one that is this much overdue was left behind by an assistant that stopped
 
 _KIND_OF_LEVEL = {"info": WORKING, "ok": ANSWER, "danger": PROBLEM}
 
@@ -26,6 +28,8 @@ class View:
     message_id: float = 0.0
     audio: str = ""  # the recording being made, while listening
     mic_session: str = ""
+    seconds: float = 0.0  # how long a countdown takes
+    hint: str = ""  # beside the key that cancels it
 
 
 def answer_seconds(text: str) -> float:
@@ -51,6 +55,12 @@ def look(overlay: dict[str, Any], stopped: bool, typing: bool, now: float, dismi
         return View(STOPPED, "Stopped. Nothing can click or type.", stopped=True)
     # A steady indicator avoids new compositor frames during silence.
     idle = View(PREVIEW, str(mic.get("message", "Voice preview")), mic_session=session) if session else View()
+    count = overlay.get("countdown")
+    if isinstance(count, dict) and now < float(count.get("ends_at", 0.0)) + COUNTDOWN_LEFT_S:
+        return View(
+            COUNTDOWN, " ".join(str(count.get("text", "")).split()), bool(count.get("dry_run")), message_id=float(count["ts"]), mic_session=session,
+            seconds=float(count["seconds"]), hint='cancels, or say "cancel"' if count.get("hearing") else "cancels",
+        )
     toast = overlay.get("toast")
     if not isinstance(toast, dict) or not toast.get("message"):
         return idle
@@ -81,16 +91,18 @@ TURN_S = 1.6  # one round of the light
 DONE_S = 0.9  # the glow after an answer
 CLICK_S = 1.5  # longer than a click is shown
 # How often the ring is drawn while it moves. Each time costs work, because KDE sends the whole screen again.
-REDRAW_MS = {LISTENING: 50, WORKING: 83, ANSWER: 50}
+REDRAW_MS = {LISTENING: 50, WORKING: 83, ANSWER: 50, COUNTDOWN: 50}
 
 
-def ring(state: str, age: float, voice: float | None = None) -> Ring:
+def ring(state: str, age: float, voice: float | None = None, seconds: float = 0.0) -> Ring:
     """The ring, age seconds after the bar changed. It moves only while Waypilot listens or works, and once when done."""
     if state == LISTENING:
         # Without a voice level it breathes slowly.
         return Ring(0.5 - 0.35 * math.cos(age * math.pi) if voice is None else 0.12 + 0.88 * voice, moving=True)
     if state == WORKING:
         return Ring(turn=age / TURN_S % 1.0, moving=True)
+    if state == COUNTDOWN and age < seconds:
+        return Ring(turn=age / seconds, moving=True)  # one round is the time that is left to cancel
     if state == ANSWER and age < DONE_S:
         return Ring(math.sin(math.pi * (age / DONE_S) ** 0.6), moving=True)
     return Ring()

@@ -70,12 +70,28 @@ def cmd_mode(args: argparse.Namespace) -> int:
     return _run_script("npu_mode.sh", args.target, *extra)
 
 
+def cmd_trace(args: argparse.Namespace) -> int:
+    from waypilot import trace
+
+    if args.what in ("on", "off"):
+        trace.switch(args.what == "on")
+    elif args.what == "clear":
+        trace.clear()
+    print(f"Tracing is {'ON: everything you say and Waypilot does is written down' if trace.is_on() else 'off'} ({trace.FILE})")
+    if not trace.is_on() and trace.FILE.exists():
+        print("An earlier trace is still there. Delete it with: waypilot trace clear")
+    return 0
+
+
 def cmd_status(_args: argparse.Namespace) -> int:
     cfg = load_config()
+    from waypilot import trace
     from waypilot.desktop_game_mcp import npu_status
 
     print(f"Waypilot v{__version__} | config={CONFIG_PATH}")
     print(f"LLM: {cfg.llm.model} ({cfg.llm.api_url})")
+    if trace.is_on():
+        print("Tracing: ON (turn it off with: waypilot trace off)")
     print(f"Voice TTS: {cfg.voice.tts_voice} (on_voice={cfg.voice.tts_on_voice}, always={cfg.voice.tts_always})")
     print()
     _run_script("npu_mode.sh", "status")
@@ -352,6 +368,10 @@ def main() -> None:
 
     p_status = sub.add_parser("status", help="Show NPU, Wayland services, and Loom status")
     p_status.set_defaults(func=cmd_status)
+
+    p_trace = sub.add_parser("trace", help="Write down what is heard and done, for testing (off by default)")
+    p_trace.add_argument("what", nargs="?", choices=["on", "off", "clear", "status"], default="status")
+    p_trace.set_defaults(func=cmd_trace)
 
     p_mode = sub.add_parser("mode", help="Switch exclusive /dev/accel/accel0 NPU mode")
     p_mode.add_argument("target", choices=["status", "option-a", "option-b", "loom", "off"])
