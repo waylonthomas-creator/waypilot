@@ -348,7 +348,10 @@ def browser_get_elements(
         const tag = el.tagName.toLowerCase();
         const role = el.getAttribute('role') || '';
         const type = el.getAttribute('type') || '';
-        const named = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+        let named = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+        const before = el.previousElementSibling;  // words beside a field that are not linked to it
+        const plain = tag === 'select' || (tag === 'input' && type !== 'checkbox' && type !== 'radio');
+        if (!named && !el.getAttribute('aria-label') && plain && before && !before.htmlFor && !before.matches(sel)) named = (before.innerText || '').slice(0, 40);
         const pic = el.querySelector('img[alt]');
         const alt = el.getAttribute('aria-label') || el.getAttribute('title') || (pic ? pic.getAttribute('alt') : '');
         // A select holds the text of all its options, and an icon button often only a number or a symbol.
@@ -373,6 +376,7 @@ def browser_get_elements(
         if (type && tag === 'input') item.type = type;
         if (el.getAttribute('placeholder')) item.placeholder = el.getAttribute('placeholder').slice(0, 50);
         if (href) item.href = href;
+        if (type === 'checkbox' || type === 'radio') item.checked = el.checked;
         if (r.top >= window.innerHeight) item.below = true;  // only visible after scrolling
         out.push(item);
         if (out.length >= limit) break;
