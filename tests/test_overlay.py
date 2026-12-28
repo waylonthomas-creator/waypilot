@@ -127,3 +127,21 @@ def test_voice_meter_follows_the_recording(tmp_path):
 def test_the_recording_reaches_the_bar():
     control_bus.publish_toast("Listening", kind="listening", audio="/dev/shm/x.wav")
     assert bar().audio == "/dev/shm/x.wav"
+
+
+def test_no_line_runs_from_a_label_to_the_click_marker(monkeypatch):
+    app = make_app(monkeypatch)
+    app._state = {"now": 100.0, "pw_w": 1920, "pw_h": 1080, "dev_mode": True, "dev_boxes": None,
+                  "reticle": {"x": 900, "y": 500, "label": "OK", "expires_at": 101.0}}
+    cr = MagicMock()
+    cr.text_extents.return_value = SimpleNamespace(width=20.0)
+    app._on_draw(None, cr, 1920, 1080)
+    calls = [c[0] for c in cr.method_calls]
+    after_text = False  # text leaves a point behind, which arc() connects to
+    for name in calls:
+        assert not (name == "arc" and after_text)
+        if name == "show_text":
+            after_text = True
+        elif name in ("new_path", "new_sub_path", "move_to", "rectangle"):
+            after_text = False
+    assert "show_text" in calls and "arc" in calls
