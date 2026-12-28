@@ -27,6 +27,7 @@ KEEP_FRAMES = 40  # 0.8 s
 BACKGROUND_S = 2.5  # nobody takes this long to say cancel, so longer speech is a television or a conversation
 
 DEAF = "I can't hear you, so saying cancel would not work."
+TALKED_OVER = "Somebody is speaking, so I could have missed a cancel."
 _TYPES = r"\b(?:type|write|enter(?= [\"“'\w]))\b"
 _SENDS = re.compile(rf"{_TYPES}.+?\b(?:(?:press|hit|tap)(?: the)? (?:enter|return)|(?:and|then) (?:enter|return|send|submit)|(?:send|submit) (?:it|that|this))\b", re.I | re.S)
 _ASKS_TO_TYPE = re.compile(rf"{_TYPES}|\bfill (?:in|out)\b", re.I)
@@ -87,11 +88,15 @@ def listen_for_cancel(asr: Any, open_microphone: Callable[[], Any], new_gate: Ca
     frame = RATE // 50 * 2  # bytes in 20 ms
     proc = None
 
-    def _judge(pcm: bytes, goes_on: bool) -> bool:
+    def _judge(pcm: bytes, goes_on: bool, cut: bool) -> bool:
         until = time.time() - (KEEP_FRAMES * 0.02 if goes_on else 0.0)
         heard = asr.transcribe_pcm(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768)
         cancelled = is_cancel(heard)
-        answer_countdown(token, "cancel" if cancelled else "talking" if goes_on else "quiet", by="voice", until=until)
+        # The speech model writes only the louder of two voices, so "no cancel" proves little while a television talks.
+        # Steady noise gives no words, and must not lead to a question.
+        ends_at = float((read_overlay().get("countdown") or {}).get("ends_at", 0.0))
+        over = not cancelled and bool(heard.text.strip()) and not _GO_ON.fullmatch(heard.text) and (cut or time.time() >= ends_at)
+        answer_countdown(token, "cancel" if cancelled else "talking" if goes_on else "quiet", by="voice", until=until, talked_over=over)
         return cancelled
 
     try:
@@ -118,13 +123,13 @@ def listen_for_cancel(asr: Any, open_microphone: Callable[[], Any], new_gate: Ca
                 if gate.frames and not speaking:
                     speaking = True
                     answer_countdown(token, "speaking")
-                if len(gate.frames) * 0.02 >= BACKGROUND_S:
+                if cut := len(gate.frames) * 0.02 >= BACKGROUND_S:
                     segment, gate = b"".join(gate.frames), new_gate()
                     for old in range(len(segment) - KEEP_FRAMES * frame, len(segment), frame):
                         gate.feed(segment[old:old + frame])  # a word that was cut in two is heard again in one piece
                 if segment:
                     speaking = bool(gate.frames)
-                    if _judge(segment, speaking):
+                    if _judge(segment, speaking, cut):
                         return
                 elif speaking and not gate.frames:  # a click or a cough
                     speaking = False
