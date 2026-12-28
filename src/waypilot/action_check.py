@@ -22,6 +22,8 @@ UNCLEAR_NOTE = "[Unclear] The request does not say what to act on. Do not guess:
 LIVE_VALUE_NOTE = "[Live value] Call system_info now. Values from earlier answers are out of date."
 ACTION_NOTE = "[Action] This needs a tool call now, even if you did the same before. Earlier results do not count."
 WHICH_ONE = "Nothing was done. Which one do you mean?"
+NOT_ASKED = "I had not asked you anything, so nothing was done."
+LEFT_ALONE = "Okay, nothing was done."
 NOT_DONE = "I did not do that, and nothing was changed. Please try again."
 
 _POLITE = re.compile(
@@ -118,6 +120,14 @@ class Failures:
 
 _NEEDS_CONTEXT = re.compile(r"\b(it|that|them|same|undo|repeat|more|less|back|another|continue)\b", re.I)
 _DROPPED = re.compile(r"^(no|ok|okay)?[\s,.]*(never ?mind|forget (it|that|about it)|cancel( that| it)?|nothing)\b[\s\w]{0,12}[.!]*$", re.I)
+
+
+def is_bare_yes(request: str) -> bool:
+    return bool(re.fullmatch(r"\W*(yes|yeah|yep|yup|sure|ok|okay|correct|right|go ahead|do it)([\s,]+(please|do it|go ahead))?\W*", request, re.I))
+
+
+def is_bare_no(request: str) -> bool:
+    return bool(re.fullmatch(r"\W*(no|nope|nah|don['’]?t)([\s,]+(no|thanks|thank you|please|don['’]?t))?\W*", request, re.I))
 
 
 def stands_alone(request: str) -> bool:

@@ -32,7 +32,7 @@ from waypilot.browser_cdp import (
     browser_read_page,
     browser_switch_tab,
 )
-from waypilot.close_guard import CloseGuard
+from waypilot.close_guard import CloseGuard, front_window_keys
 from waypilot.config import live_execution_allowed, load_config
 from waypilot.control_bus import (
     is_dev_overlay_enabled,
@@ -636,6 +636,7 @@ class WarmAgentEngine:
         self._closing = CloseGuard()
         self._was_action = False  # the previous request asked for an action
         self._was_question = False  # and Waypilot answered it with a question
+        self._own_question = False  # which came from Waypilot's code, so that "no" always means: do nothing
         self._before_question: list[dict[str, Any]] | None = None  # the history before that request
         self._last_execute: bool | None = None
         self._level_reports: list[str] = []
@@ -1117,6 +1118,38 @@ class WarmAgentEngine:
         except Exception as ex:
             return json.dumps({"error": str(ex) or type(ex).__name__}), None
 
+    def _answer_directly(self, goal: str, log_lines: list[str]) -> str | None:
+        """Handle the few requests that must not depend on the model. Returns None for all others."""
+        before, was_question, own = self._before_question, self._was_question, self._own_question
+        history = list(self.messages)
+        final = ""
+        keys = self._closing.confirmed_keys() or front_window_keys(goal)
+        if keys:
+            tc = {"function": {"name": "hold_key", "arguments": {"key": keys}}}
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            failures = action_check.Failures()
+            failures.add_result("hold_key", result, self._closing.question)
+            if '"dry_run": true' in result:
+                final = action_check.dry_run_answer([action_check.would_do("hold_key", {"key": keys})])
+            else:
+                final = failures.correct(f"I pressed {keys} to close it.")
+        elif action_check.is_never_mind(goal) or (action_check.is_bare_no(goal) and (own or not was_question)):
+            final = action_check.LEFT_ALONE
+        elif action_check.is_bare_yes(goal) and not was_question:
+            final = action_check.NOT_ASKED
+        if not final:
+            return None
+
+        self._was_action = bool(keys)
+        self._was_question = self._own_question = final.endswith("?")
+        self._before_question = history if self._was_question else None
+        if self._was_question:
+            self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": final}]
+        elif was_question and before is not None:
+            self.messages = list(before)  # the question is settled, so it must not influence the next command
+        return final
+
     def run_goal(self, goal: str, execute: bool, max_turns: int | None = None, from_voice: bool = False) -> dict[str, Any]:
         execute = execute and live_execution_allowed()
         # Interrupt any previous task and spoken TTS immediately
@@ -1149,15 +1182,23 @@ class WarmAgentEngine:
                     raise Cancelled  # replaced while waiting for the previous request to end
 
                 self.op.input.dry_run = not execute
-                self._levels.new_request(goal, from_voice)
-                self._closing.new_request(goal)
-                self._level_reports = []
-                tools_used = 0
                 if self._last_execute is not None and self._last_execute != execute:
                     # Results from a dry run would mislead the model about what is real now, and the reverse.
                     self.messages = self.messages[:1]
+                    self._levels, self._closing = LevelGuard(), CloseGuard()  # an old question must not get a real yes
+                    self._was_action = self._was_question = self._own_question = False
                     log_lines.append("  history cleared: dry run was switched")
                 self._last_execute = execute
+                self._levels.new_request(goal, from_voice)
+                self._closing.new_request(goal)
+                self._level_reports = []
+                direct = self._answer_directly(goal, log_lines)
+                if direct is not None:
+                    log_lines[:0] = [f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} (without the model)"]
+                    log_lines.append(f"FINAL: {direct}")
+                    self._tell(direct, from_voice, ok=True)
+                    return _result(True, direct)
+                tools_used = 0
                 wants_action = action_check.asks_for_action(goal, self._was_action, self._was_question)
                 note = action_check.note_for(goal, wants_action)
                 self._was_action, self._was_question = wants_action, False
@@ -1262,10 +1303,6 @@ class WarmAgentEngine:
                         self.messages.append({"role": "user", "content": parts})
 
                 finished = bool(final_txt)
-                before_question, self._before_question = self._before_question, None
-                if finished and action_check.is_never_mind(goal):
-                    # Nothing came of this exchange, so do not let it influence the next command.
-                    self.messages = list(history_before if before_question is None else before_question)
                 if not finished:
                     final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
                     self.messages.append({"role": "assistant", "content": final_txt})
@@ -1285,6 +1322,7 @@ class WarmAgentEngine:
                     if self.messages[-1]["role"] == "assistant":
                         self.messages[-1] = {"role": "assistant", "content": final_txt}
                 self._was_question = final_txt.endswith("?")
+                self._own_question = final_txt == action_check.WHICH_ONE or final_txt.startswith("Nothing was c")
                 self._before_question = history_before if self._was_question else None
                 log_lines.append(f"FINAL: {final_txt}")
                 self._tell(final_txt, from_voice, ok=finished)
