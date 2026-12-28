@@ -318,7 +318,8 @@ def test_unclear_speech_is_never_acted_on(tmp_path, monkeypatch, amplitude, text
 
 @pytest.mark.parametrize("text,score,ok", [
     ("Switch screens.", -0.54, True), ("Switch screens.", -0.75, False),
-    ("Subs by www.zeoranger.co.uk", -0.52, False), ("Open", -0.6, False), ("Open open open open", -0.6, False),
+    ("Subs by www.zeoranger.co.uk", -0.52, False), ("Open", -0.6, False),
+    ("Set the brightness to 50 percent.", -0.6, False), ("Set the brightness to 60 percent.", -0.6, True), ("Open open open open", -0.6, False),
 ])
 def test_short_commands_may_score_a_little_lower(tmp_path, text, score, ok):
     heard = asr_that_hears(text, score).transcribe_wav(make_wav(tmp_path / "a.wav", 0.3))
