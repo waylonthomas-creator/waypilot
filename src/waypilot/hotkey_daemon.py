@@ -7,13 +7,16 @@ Option (⌥ = physical Left Win) emits:
   - GUI apps:  KEY_LEFTMETA + KEY_LEFTALT
   - Terminals: KEY_LEFTCTRL + KEY_LEFTALT
 This daemon matches both cleanly (and excludes KEY_RIGHTCTRL = Cmd) so there are
-ZERO conflicts with Toshy (Cmd+Space, Ctrl+Space, Cmd+Opt+R) or KDE shortcuts.
+no conflicts with Toshy (Cmd+Space, Ctrl+Space, Cmd+Opt+R).
+
+This daemon only listens, so KDE sees every key too. A hotkey must therefore be free
+in KDE as Meta+Alt+<key>. R is not: Spectacle starts a screen recording with it.
 
 Hotkeys (macOS ⌃⌥ = physical Left Ctrl + Left Win):
   ⌃⌥Space      -> TYPE-TO-CONTROL floating Spotlight command bar
   Hold ⌃⌥V     -> PUSH-TO-TALK voice control (~160 ms local Zen 5 Whisper -> Qwen4)
   ⌃⌥Esc        -> INSTANT EMERGENCY STOP (blocks all agent uinput in <1 ms)
-  ⌃⌥R          -> RESUME operator (clears emergency stop)
+  ⌃⌥U          -> RESUME operator (clears emergency stop)
   ⌃⌥B          -> BOOKMARK last 45s of live PipeWire frames + inputs to repro_bundles/
   ⌃⌥N          -> TOGGLE NPU mode (Option B OmniParser <-> Option A FastFlowLM)
 """
@@ -189,7 +192,7 @@ class SkydiveHotkeyDaemon:
 
     def _dispatch_qwen4(self, goal: str, source_label: str, from_voice: bool = False) -> None:
         if is_emergency_stopped():
-            publish_toast("Blocked: E-STOP active (⌃⌥R to resume)", level="danger", duration_s=3.5)
+            publish_toast("Blocked: E-STOP active (⌃⌥U to resume)", level="danger", duration_s=3.5)
             return
         execute = _want_live_execute()
         mode_lbl = "LIVE" if execute else "DRY-RUN"
@@ -351,7 +354,7 @@ class SkydiveHotkeyDaemon:
         # An Emergency Stop stays on across a restart; only the user clears it.
         if is_emergency_stopped():
             print("[hotkeys] Emergency Stop is still on from before.", flush=True)
-            publish_toast("Emergency Stop is still on. Press ⌃⌥R (Ctrl+Win+R) to resume", level="danger", duration_s=8.0)
+            publish_toast("Emergency Stop is still on. Press ⌃⌥U (Ctrl+Win+U) to resume", level="danger", duration_s=8.0)
         publish_npu_badge(self._detect_npu_badge())
 
         # Pre-warm local CPU Whisper model in background so first PTT press is instant (~160 ms)
@@ -366,7 +369,7 @@ class SkydiveHotkeyDaemon:
         sel = selectors.DefaultSelector()
         self._rescan_keyboards(sel)
         next_scan = time.monotonic() + 2.0
-        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | Hold ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥R=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
+        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | Hold ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥U=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
 
         try:
             while not self.stop_event.is_set():
@@ -387,16 +390,16 @@ class SkydiveHotkeyDaemon:
                                 mac_opt = bool(self.pressed & MAC_OPT_CODES)
                                 mac_cmd = bool(self.pressed & MAC_CMD_CODES)
                                 if mac_ctrl and mac_opt and not mac_cmd:
-                                    if ev.code in (e.KEY_ESC, e.KEY_R, e.KEY_SPACE, e.KEY_V, e.KEY_B, e.KEY_N, e.KEY_D):
+                                    if ev.code in (e.KEY_ESC, e.KEY_U, e.KEY_SPACE, e.KEY_V, e.KEY_B, e.KEY_N, e.KEY_D):
                                         print(f"[hotkeys] pressed Ctrl+Win+{name} on {dev.name}", flush=True)
                                     if ev.code == e.KEY_ESC and self._debounced("estop"):
                                         print("[hotkeys] EMERGENCY STOP TRIGGERED!", flush=True)
                                         set_emergency_stop(True, reason="⌃⌥Esc")
                                         send_daemon_request({"cmd": "cancel"}, timeout_s=0.3, wait_reply=False)
-                                        notify("Waypilot EMERGENCY STOP", "All agent input blocked. Press ⌃⌥R (Ctrl+Win+R) to resume.", "critical")
-                                    elif ev.code == e.KEY_R and self._debounced("resume"):
+                                        notify("Waypilot EMERGENCY STOP", "All agent input blocked. Press ⌃⌥U (Ctrl+Win+U) to resume.", "critical")
+                                    elif ev.code == e.KEY_U and self._debounced("resume"):
                                         print("[hotkeys] Operator RESUMED.", flush=True)
-                                        set_emergency_stop(False, reason="⌃⌥R")
+                                        set_emergency_stop(False, reason="⌃⌥U")
                                         notify("Waypilot Resumed", "Agent input re-enabled (ARMED).")
                                     elif ev.code == e.KEY_SPACE and self._debounced("cmdbar", 0.5):
                                         self._launch_command_bar()

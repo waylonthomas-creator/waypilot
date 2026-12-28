@@ -59,7 +59,7 @@ def not_allowed(would: str, value: Any) -> dict[str, Any] | None:
     if not live_execution_allowed():
         return {"ok": True, "dry_run": True, would: value}
     if is_emergency_stopped():
-        return {"ok": False, "emergency_stop": True, "error": "Emergency Stop is active (press ⌃⌥R to resume)"}
+        return {"ok": False, "emergency_stop": True, "error": "Emergency Stop is active (press ⌃⌥U to resume)"}
     return None
 
 

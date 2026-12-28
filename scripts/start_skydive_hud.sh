@@ -2,7 +2,7 @@
 # Starts Skydive-style controls:
 #   1. waypilot-hotkeys.service : global Wayland evdev hotkeys + always-on 45s PipeWire ring buffer
 #        Ctrl+Alt+Esc -> Instant Emergency Stop (<1 ms)
-#        Ctrl+Alt+R   -> Resume (ARMED)
+#        Ctrl+Alt+U   -> Resume (ARMED)
 #        Ctrl+Alt+B   -> Bookmark last 45s -> repro_bundles/
 #        Ctrl+Alt+N   -> Toggle NPU (Option B OmniParser <-> Option A FastFlowLM)
 #   2. waypilot-overlay.service : transparent click-through GTK4 Layer-Shell HUD + click reticle
@@ -43,4 +43,4 @@ sleep 1.5
 echo "=== Waypilot Services Status ==="
 systemctl --user is-active waypilot-agentd.service waypilot-hotkeys.service waypilot-overlay.service || true
 echo "Hotkeys (Toshy macOS ⌃⌥ = physical Left Ctrl + Left Win):"
-echo "  ⌃⌥Space (Type) | Hold ⌃⌥V (Voice) | ⌃⌥Esc (E-STOP) | ⌃⌥R (Resume) | ⌃⌥B (Repro 45s) | ⌃⌥N (Toggle NPU)"
+echo "  ⌃⌥Space (Type) | Hold ⌃⌥V (Voice) | ⌃⌥Esc (E-STOP) | ⌃⌥U (Resume) | ⌃⌥B (Repro 45s) | ⌃⌥N (Toggle NPU)"
