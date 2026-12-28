@@ -33,22 +33,23 @@ from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell, Pango  #
 # Runs under the system python (for GTK), where the waypilot package is not installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from waypilot import typed_command  # noqa: E402
-from waypilot.bar_view import IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, View, look  # noqa: E402
+from waypilot.bar_view import ANSWER, IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, View, look  # noqa: E402
 from waypilot.control_bus import clear_typing_request, is_emergency_stopped  # noqa: E402
 from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
 SHM_FRAME_META = Path("/dev/shm/waypilot-frame.json")
+ASSETS = Path(__file__).resolve().parents[2] / "assets"
 POSITION_FILE = Path.home() / ".cache" / "waypilot" / "bar_position.json"
 
 BAR_WIDTH = 480
 BAR_BOTTOM = 72  # px kept free below the bar, for the KDE panel
-ORB = 30
-MINT, RED, AMBER = (0.455, 0.890, 0.769), (1.0, 0.420, 0.369), (1.0, 0.769, 0.420)
+ORB = 36
+CYAN, RED, AMBER = (0.369, 0.902, 0.980), (1.0, 0.420, 0.369), (1.0, 0.769, 0.420)
 
 CSS = """
 window, window.background { background-color: transparent; }
-.bar { background-color: #17191e; border: 1px solid #3a3f48; border-radius: 26px; padding: 10px 16px 10px 11px; color: #ffffff; font-size: 15px; }
+.bar { background-color: #17191e; border: 1px solid #3a3f48; border-radius: 26px; padding: 8px 16px 8px 9px; color: #ffffff; font-size: 15px; }
 .bar.stopped { background-color: #b3261e; border-color: #e0675e; }
 .bar label { color: #ffffff; }
 .bar label.key { border: 1px solid #5b626d; border-radius: 5px; padding: 1px 6px; font-size: 12px; color: #d5dae1; }
@@ -56,22 +57,24 @@ window, window.background { background-color: transparent; }
 .bar label.small { font-size: 13px; color: #d5dae1; }
 .bar.stopped label.small { color: #ffffff; }
 .bar label.dry { font-size: 12px; font-weight: 600; color: #ffc46b; }
-.bar entry, .bar entry:focus-within { background: none; border: none; box-shadow: none; outline: none; color: #ffffff; caret-color: #74e3c4; font-size: 15px; padding: 0; min-height: 30px; }
+.bar entry, .bar entry:focus-within { background: none; border: none; box-shadow: none; outline: none; color: #ffffff; caret-color: #5ee6fa; font-size: 15px; padding: 0; min-height: 30px; }
 .bar button { background: none; border: 1px solid #5b626d; box-shadow: none; text-shadow: none; color: #ffffff; border-radius: 10px; min-height: 34px; padding: 4px 16px; font-size: 14px; font-weight: 600; }
 .bar button:hover { background-color: #2a2e36; }
-.bar button.yes { background-color: #74e3c4; border-color: #74e3c4; }
+.bar button.yes { background-color: #5ee6fa; border-color: #5ee6fa; }
 .bar button.yes label { color: #17191e; }
 .bar button.mode { min-height: 22px; padding: 1px 8px; font-size: 12px; }
 .bar button.mode.dry label { color: #ffc46b; }
 .bar button.dismiss { background-color: #343943; border: none; border-radius: 14px; min-width: 28px; min-height: 28px; padding: 0; }
 """
 
-# Strokes on a 24 x 24 grid, one icon for each state.
+# States that show the logo. The others need to be told apart at a glance, so they have their own symbol.
+LOGO_STATES = {TYPING, WORKING, ANSWER}
+# Strokes on a 24 x 24 grid. Those of the logo states are only used if the logo cannot be read.
 ICONS = {
     LISTENING: [[(7, 10), (7, 14)], [(10, 7), (10, 17)], [(14, 5), (14, 19)], [(17, 9), (17, 15)]],
     TYPING: [[(6, 7), (18, 7)], [(12, 7), (12, 18)]],
     WORKING: [[(6.5, 12), (6.5, 12)], [(12, 12), (12, 12)], [(17.5, 12), (17.5, 12)]],
-    "answer": [[(6, 12.5), (10, 16.5), (18, 7.5)]],
+    ANSWER: [[(6, 12.5), (10, 16.5), (18, 7.5)]],
     PROBLEM: [[(12, 6), (12, 13)], [(12, 17.5), (12, 17.5)]],
     QUESTION: [[(9, 9), (9.6, 7), (12, 6), (14.6, 7), (15, 9), (14, 11), (12, 12.4), (12, 14)], [(12, 17.7), (12, 17.7)]],
 }
@@ -127,6 +130,12 @@ class Bar:
         self._bottom = BAR_BOTTOM
         self._drag_from = (0.0, 0.0)
         self._load_position()
+        try:
+            self._logo = cairo.ImageSurface.create_from_png(str(ASSETS / "waypilot-icon-dark.png"))
+            self._logo_on_red = cairo.ImageSurface.create_from_png(str(ASSETS / "waypilot-icon.png"))
+        except (OSError, cairo.Error) as ex:
+            print(f"[overlay] could not read the logo: {ex}", flush=True)
+            self._logo = self._logo_on_red = None
 
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.box.add_css_class("bar")
@@ -239,11 +248,19 @@ class Bar:
     def _draw_orb(self, _area, cr: cairo.Context, width: int, height: int) -> None:
         state = self.view.state
         stopped = self.view.stopped
-        color = (1.0, 1.0, 1.0) if stopped else {PROBLEM: RED, QUESTION: AMBER}.get(state, MINT)
+        logo = self._logo_on_red if stopped else self._logo
+        if logo is not None and state in LOGO_STATES:
+            scale = min(width, height) / logo.get_width()
+            cr.scale(scale, scale)
+            cr.set_source_surface(logo, 0, 0)
+            cr.get_source().set_filter(cairo.FILTER_BEST)
+            cr.paint()
+            return
+        color = (1.0, 1.0, 1.0) if stopped else {PROBLEM: RED, QUESTION: AMBER}.get(state, CYAN)
         cr.set_source_rgb(*color)
         cr.arc(width / 2, height / 2, min(width, height) / 2, 0, 2 * math.pi)
         cr.fill()
-        size = min(width, height) - 8
+        size = min(width, height) - 10
         cr.translate((width - size) / 2, (height - size) / 2)
         cr.scale(size / 24, size / 24)
         if state == STOPPED:

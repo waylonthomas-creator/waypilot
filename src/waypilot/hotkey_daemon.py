@@ -80,7 +80,7 @@ def notify(title: str, body: str, urgency: str = "normal") -> None:
     if shutil.which("notify-send"):
         try:
             subprocess.Popen(
-                ["notify-send", "-u", urgency, "-t", "3500", title, body],
+                ["notify-send", "-a", "Waypilot", "-i", str(ROOT / "assets" / "waypilot-icon.png"), "-u", urgency, "-t", "3500", title, body],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except Exception:
