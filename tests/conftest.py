@@ -82,7 +82,7 @@ def real_actions(monkeypatch, tmp_path):
         return MagicMock()
 
     def fake_run(cmd, *_a, **_k):
-        if "setClipboardContents" in cmd or "showDesktop" in cmd or cmd[0] == "wl-copy":
+        if "setClipboardContents" in cmd or "showDesktop" in cmd or cmd[0] == "wl-copy" or "set-volume" in cmd:
             acted.append(f"run:{cmd[0]}")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -95,6 +95,7 @@ def real_actions(monkeypatch, tmp_path):
     monkeypatch.setattr(desktop_ops, "subprocess", fake_subprocess)
     monkeypatch.setattr(browser_cdp, "subprocess", fake_subprocess)
     monkeypatch.setattr(desktop_ops, "_run_kwin_script", fake_kwin)
+    monkeypatch.setattr(desktop_ops, "get_active_window", lambda: {"caption": "Library", "cls": "steam"})
     monkeypatch.setattr(desktop_ops.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(
         desktop_ops, "_scan_desktop_entries", lambda: [{"id": "steam", "name": "Steam", "path": "/x/steam.desktop"}]

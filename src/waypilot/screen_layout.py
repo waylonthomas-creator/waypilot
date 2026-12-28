@@ -49,6 +49,7 @@ class Frame:
     height: int
     kind: str = "stream"
     position: tuple[int, int] | None = None
+    monitor: str | None = None
 
 
 class LayoutError(RuntimeError):
@@ -119,6 +120,7 @@ def frame_from_meta(meta: dict[str, Any]) -> Frame:
         int(meta["height"]),
         "window" if meta.get("source_type") == 2 else "stream",
         (int(pos[0]), int(pos[1])) if pos else None,
+        meta.get("monitor"),
     )
 
 
@@ -126,6 +128,9 @@ def find_output(frame: Frame, outputs: list[Output]) -> Output | None:
     """The monitor a frame shows, or None if that is ambiguous."""
     if frame.kind != "stream":
         return None
+    named = [o for o in outputs if o.name == frame.monitor]
+    if named:
+        return named[0]
     if frame.position is not None:
         at_pos = [o for o in outputs if (o.x, o.y) == frame.position]
         if len(at_pos) == 1:

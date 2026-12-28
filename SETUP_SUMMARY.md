@@ -109,9 +109,9 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 
 Registered globally for Antigravity in `~/.gemini/config/mcp_config.json` (portable copy in `waypilot/mcp_config.example.json`) under server name **`waypilot`**, pointing at `Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom` (`http://127.0.0.1:13305/api/v1/chat/completions`).
 
-**36 exposed MCP tools:**
+**38 exposed MCP tools:**
 - **Perception & Visual Control:** `npu_status`, `see_screen`, `zoom_region`, `get_screen_state`, `click_element`, `click_xy`, `hold_key`, `move_mouse_rel`, `scroll`, `drag`, `paste_text`, `type_text`, `inspect_crop`, `analyze_screen_flm`, `run_reflex_procedure`, `get_debug_history`, `save_repro_bundle`
-- **OS-Native Desktop:** `list_windows`, `launch_app`, `focus_window`, `open_url`
+- **OS-Native Desktop:** `list_windows`, `launch_app`, `focus_window`, `open_url`, `switch_monitor`, `set_level`
 - **Chrome CDP Bridge (`127.0.0.1:9222`):** `browser_list_tabs`, `browser_switch_tab`, `browser_navigate`, `browser_get_elements`, `browser_click`, `browser_fill`, `browser_read_page`
 - **Context & Memory:** `read_clipboard`, `find_recent_files`, `remember_fact`, `forget_fact`
 - **Saved Reflex Workflows:** `save_workflow`, `list_workflows`, `run_workflow`, `delete_workflow`
@@ -143,7 +143,7 @@ Registered globally for Antigravity in `~/.gemini/config/mcp_config.json` (porta
   - `voice_asr.py` & `voice_tts.py` — Zen 5 CPU `faster-whisper` PTT ASR + `piper-tts` (`pw-play`) spoken replies (0% GPU/NPU).
   - `desktop_ops.py` — KDE Plasma 6 KWin scripting (`list_windows`, `focus_window`, `is_terminal_active`), `launch_app`, `open_url`, Klipper clipboard.
   - `qwen4_agent.py` — One-shot Qwen4 agent + `see_screen` Set-of-Marks & `zoom_region` precision NPU renderer.
-  - `desktop_game_mcp.py` — MCP 2.x stdio server (36 tools).
+  - `desktop_game_mcp.py` — MCP 2.x stdio server (38 tools).
   - `reflex_engine.py`, `xdna_vision_client.py`, `flm_vision_client.py` — 3-speed controller, auto-sizing XDNA 2 ZMQ client (`320`/`640`), FastFlowLM VLM client.
   - `capture.py`, `pipewire_capture_daemon.py`, `atspi_helper.py`, `input_ctrl.py`, `control_bus.py`, `ring_buffer.py`, `hotkey_daemon.py`, `command_bar.py`, `overlay_hud.py` — PipeWire capture, AT-SPI2, `/dev/uinput`, E-stop/reticle bus, 45 s ring buffer, Toshy hotkeys, command bar, and transparent HUD.
 

@@ -55,6 +55,11 @@ class Transcript:
     def too_loud(self) -> bool:
         return self.clipped > CLIPPED_SHARE
 
+    @property
+    def spoken_problem(self) -> str:
+        """The problem without what was heard, which can be nonsense."""
+        return re.sub(r' \(heard ".*"\)', "", self.problem)
+
     def describe(self) -> str:
         return (
             f"{self.seconds:.1f}s audio, peak {self.peak:.3f}, clipped {self.clipped:.1%}, "
