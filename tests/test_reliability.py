@@ -315,6 +315,15 @@ def test_unclear_speech_is_never_acted_on(tmp_path, monkeypatch, amplitude, text
     assert problem in control_bus.read_overlay()["toast"]["message"]
 
 
+@pytest.mark.parametrize("text,score,ok", [
+    ("Switch screens.", -0.54, True), ("Switch screens.", -0.75, False),
+    ("Subs by www.zeoranger.co.uk", -0.52, False), ("Open", -0.6, False), ("Open open open open", -0.6, False),
+])
+def test_short_commands_may_score_a_little_lower(tmp_path, text, score, ok):
+    heard = asr_that_hears(text, score).transcribe_wav(make_wav(tmp_path / "a.wav", 0.3))
+    assert (heard.problem == "") is ok
+
+
 def test_distorted_speech_names_the_microphone(tmp_path):
     heard = asr_that_hears("The Boom Puffin Scrubbing!", -1.2).transcribe_wav(make_wav(tmp_path / "a.wav", 1.0))
     assert heard.too_loud and "too loud" in heard.problem
