@@ -61,7 +61,7 @@ Say or type "switch to the other screen" to change it. The first time, KDE asks 
 
 ## The bar
 
-One small bar shows what Waypilot is doing, its answers and questions, and the type box. It sits above the KDE panel, and nothing is on screen while Waypilot is idle. Drag it by the logo to move it; the place is remembered. Clicks pass through the rest of the bar, except while you type or answer a yes or no question. Problems and questions stay until you dismiss them, answer them or give a new command. While Emergency Stop is on, the bar is red.
+One small bar shows what Waypilot is doing, its answers and questions, and the type box. It sits above the KDE panel, and nothing is on screen while Waypilot is idle. Drag it by the logo to move it; the place is remembered. Clicks pass through the rest of the bar, except while you type or answer a yes or no question. Problems and questions stay until you dismiss them, answer them or give a new command. If Waypilot asks about a spot on the screen, an amber ring marks it for up to 20 seconds, until you answer. While Emergency Stop is on, the bar is red.
 
 The ring around the logo moves with your voice while Waypilot listens, a light travels around it while Waypilot works, and it glows once when an answer arrives. Otherwise it is still.
 

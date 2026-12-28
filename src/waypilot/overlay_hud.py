@@ -674,6 +674,7 @@ class SkydiveOverlayApp(Gtk.Application):
             "pw_h": int(pw_meta.get("height", 1600)) if pw_meta else 1600,
             "dev_mode": bool(ov.get("dev_mode", False)),
             "dev_boxes": ov.get("dev_boxes"),
+            "asking": self.bar is not None and self.bar.view.state == QUESTION,
             "dev_boxes_hidden_until": float(ov.get("dev_boxes_hidden_until", 0.0) or 0.0),
         }
         if self.area is not None and self._needs_redraw():
@@ -726,6 +727,21 @@ class SkydiveOverlayApp(Gtk.Application):
         fading = (0 < left(st["dev_boxes"]) < 1.6 and not boxes_hidden)
         return changed or fading
 
+    @staticmethod
+    def _draw_asked_spots(cr: cairo.Context, marks: dict, width: int, height: int, now: float) -> None:
+        """A ring around what the bar asks about, in the color of its question symbol."""
+        sx, sy = width / max(1, int(marks["screen_w"])), height / max(1, int(marks["screen_h"]))
+        fade = min(1.0, max(0.25, (float(marks["expires_at"]) - now) / 1.5))
+        for item in marks.get("items") or []:
+            x, y = float(item["cx"]) * sx, float(item["cy"]) * sy
+            radius = max(20.0, (float(item["x2"]) - float(item["x1"])) * sx / 2)
+            for line, color, alpha in ((6.0, SHADE, 0.35), (3.0, AMBER, 1.0)):
+                cr.new_path()
+                cr.arc(x, y, radius, 0, 2 * math.pi)
+                cr.set_line_width(line)
+                cr.set_source_rgba(*color, alpha * fade)
+                cr.stroke()
+
     def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
         # Clear fully transparent
         cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -769,7 +785,10 @@ class SkydiveOverlayApp(Gtk.Application):
                     cr.move_to(3, ly + 11)
                     cr.show_text(str(py_val))
 
-            if isinstance(dev_boxes, dict) and now < float(dev_boxes.get("expires_at", 0.0)):
+            if isinstance(dev_boxes, dict) and dev_boxes.get("region") == "question":
+                if st.get("asking") and now < float(dev_boxes.get("expires_at", 0.0)):
+                    self._draw_asked_spots(cr, dev_boxes, width, height, now)
+            elif isinstance(dev_boxes, dict) and now < float(dev_boxes.get("expires_at", 0.0)):
                 items = dev_boxes.get("items") or []
                 sw = max(1, int(dev_boxes.get("screen_w", st.get("pw_w", width))))
                 sh = max(1, int(dev_boxes.get("screen_h", st.get("pw_h", height))))
