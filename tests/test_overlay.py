@@ -193,3 +193,18 @@ def test_the_spot_asked_about_is_marked_only_while_the_question_is_open(monkeypa
 
     assert set(drawn()) == {(950.0, 50.0)}
     assert not drawn(asking=False) and not drawn(now=121.0) and not drawn(hidden_until=100.2)
+
+
+def test_a_light_leads_to_the_spot_of_each_question_once(monkeypatch):
+    app = make_app(monkeypatch)
+    app.win, app.bar, app.clicks = MagicMock(), MagicMock(), MagicMock()
+    app.win.get_width.return_value, app.win.get_height.return_value = 1280, 800
+    app._logo_center = lambda: (433.0, 733.0)
+    app.bar.moves.return_value = True
+    marks = {"region": "question", "screen_w": 2560, "screen_h": 1600, "expires_at": 120.0, "items": [{"cx": 1900, "cy": 100}]}
+    app._point_out(marks, 100.0)
+    app._point_out(marks, 100.1)
+    app.clicks.show_click.assert_called_once_with((950.0, 50.0), (433.0, 733.0), False, True, asks=True)
+    app._point_out({**marks, "expires_at": 150.0, "region": "full"}, 130.0)  # developer boxes
+    app._point_out({**marks, "expires_at": 129.0}, 130.0)
+    assert app.clicks.show_click.call_count == 1
