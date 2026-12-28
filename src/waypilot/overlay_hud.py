@@ -260,7 +260,7 @@ class Bar:
         if view == self.view:
             return False
         shown_at = time.monotonic()
-        if not (view.state == self.view.state and view.state in (WORKING, COUNTDOWN)):  # from step to step the light travels on
+        if not view.state == self.view.state == WORKING:  # from step to step the light travels on
             self._ring_from = shown_at
         self.view, self._shown_at = view, shown_at
         state = view.state

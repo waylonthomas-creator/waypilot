@@ -66,7 +66,7 @@ from waypilot.desktop_ops import (
     wrong_window,
 )
 from waypilot.flm_vision_client import FlmVisionClient
-from waypilot.frame_finder import box_beside, icon_middle, is_framed
+from waypilot.frame_finder import boxes_beside, icon_middle, is_framed
 from waypilot.hands import Hands
 from waypilot.level_guard import LevelGuard
 from waypilot.private_files import private_stream, private_text
@@ -93,6 +93,7 @@ NOT_ON_SCREEN = {"set_level", "remember_fact", "forget_fact", "save_workflow", "
 HANDS_ON = {"click_element", "click_xy", "drag", "scroll", "hold_key", "paste_text", "type_text", "run_reflex_procedure"}
 _WRITES = {"paste_text", "type_text", "browser_fill", "run_reflex_procedure"}  # what a countdown comes before
 _RUN_IT = re.compile(r"^\W*(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|run it)(?:[\s,]+(?:please|do it|go ahead|run it))?\W*$", re.I)
+FRONT_CHECK_S = 0.2  # how often a countdown looks whether the same window is in front
 APP_START_S = 10.0  # how long the next step waits for an app or page to come to the front
 SETTLED_S = 0.35  # a page has loaded when nothing has changed for this long
 SETTLE_LIMIT_S = 4.0
@@ -746,6 +747,8 @@ class WarmAgentEngine:
         self._typed = False  # something was typed in this request
         self._to_run: tuple[str, dict[str, Any]] | None = None  # (text, window) for a terminal, waiting for a yes
         self._run_question = ""
+        self._left = ""  # the part of the request that is not done yet
+        self._to_send: tuple[str, str, dict[str, Any]] | None = None  # (what is left, the request, window), waiting for a yes
         self._confirmed_run: tuple[str, dict[str, Any]] | None = None  # what the previous request asked about
         self._may_run = False
 
@@ -891,21 +894,29 @@ class WarmAgentEngine:
     def _count_down(self) -> None:
         """Show what was heard, and go on unless the user cancels."""
         self._read_back = True
-        window = self._front().get("id")
-        started = time.monotonic()
+        window = self._front()
+        started = checked = time.monotonic()
         token = start_countdown(f"I heard: {self._said}", sending.read_seconds(self._said), self.op.input.dry_run)
-        due = started + sending.read_seconds(self._said) + sending.GRACE_S
-        unclear = False
+        unclear = deaf = moved = False
         try:
             while not self._stopped(True):
                 count = read_overlay().get("countdown") or {}
                 if count.get("id") != token or count.get("cancelled_by"):
                     break
-                if time.monotonic() >= due:
-                    if not count.get("speaking"):
+                if count.get("deaf") or not count.get("hearing") and time.monotonic() - started > sending.MIC_S:
+                    deaf = True
+                    break
+                late = time.time() - float(count["ends_at"]) if count.get("hearing") else -1.0
+                if late >= sending.GRACE_S:
+                    if not count.get("speaking") or float(count.get("judged_at", 0.0)) >= float(count["ends_at"]):
                         break
-                    if time.monotonic() >= due + sending.SPEAKING_LIMIT_S:
+                    if late >= sending.GRACE_S + sending.SPEAKING_LIMIT_S:
                         unclear = True
+                        break
+                if time.monotonic() - checked >= FRONT_CHECK_S:
+                    now, checked = self._front(), time.monotonic()
+                    if now.get("id") and now.get("id") != window.get("id"):  # even if it goes away again: the keys may land elsewhere
+                        moved = True
                         break
                 time.sleep(0.03)
         finally:
@@ -916,8 +927,11 @@ class WarmAgentEngine:
         if unclear or cancelled_by:
             self._last_step = self._said  # for "no, I meant hi there"
             raise NotSent("" if cancelled_by == "talk" else "I could not tell whether you said cancel, so I typed nothing." if unclear else "Cancelled. Nothing was typed.")
-        if self._front().get("id") != window:
+        if moved or self._front().get("id") != window.get("id"):
             raise NotSent("Another window came to the front, so I typed nothing. Please say it again.")
+        if deaf:
+            self._to_send = (self._left or self._said, self._said, window)
+            raise NotSent(f"{sending.DEAF} Shall I send it?")
 
     def _enter_in_terminal(self, name: str, args: dict[str, Any]) -> str | None:
         """Why this must not be done yet: in a terminal, Enter runs what was typed before the user has seen it."""
@@ -1579,6 +1593,7 @@ class WarmAgentEngine:
             if early:  # the finished sentence says something else
                 finals += [f"{e['final']} That was a mishearing." for e in early]
                 early = []
+            self._left = " and then ".join(todo[i:])
             following = todo[i + 1] if i + 1 < len(todo) else ""
             searching = quick_commands.searches_here(following)
             visit = self._visit(step, searching)
@@ -1741,7 +1756,7 @@ class WarmAgentEngine:
                     items += self._crosses(target, items)
                 image = self.op.last_image
                 framed = (lambda box: is_framed(image, box)) if isinstance(image, Image.Image) else None
-                beside = (lambda box: box_beside(image, box)) if isinstance(image, Image.Image) else None
+                beside = (lambda box: boxes_beside(image, box)) if isinstance(image, Image.Image) else None
                 found, tool = click_target.find(target, items, framed, beside), "click_element"
                 look = [
                     {"role": "assistant", "content": "", "tool_calls": [tc]},
@@ -2018,7 +2033,15 @@ class WarmAgentEngine:
                 if not self._was_question and (fixed := corrections.rewrite(goal, self._last_step)):
                     log_lines.append(f"  {goal!r} corrects {self._last_step!r}: {fixed!r}")
                     goal = fixed
-                self._said = goal
+                to_send, self._to_send = self._to_send, None
+                self._said = self._left = goal
+                if to_send and _RUN_IT.match(goal):
+                    goal, self._said, window = to_send
+                    self._left, self._read_back, self._was_question = goal, True, False
+                    if get_active_window().get("id") != window.get("id") and execute:
+                        raise NotSent("Another window is in front now, so I typed nothing. Please say it again.")
+                    if self._before_question is not None:
+                        self.messages = list(self._before_question)
                 self._new_request(goal, from_voice)
                 self._look = []
                 self._level_reports = []
@@ -2048,7 +2071,7 @@ class WarmAgentEngine:
                     self._tell(direct, from_voice, ok=True)
                     return _result(True, direct)
                 if self._rest:
-                    goal = self._rest
+                    goal = self._left = self._rest
                     self._new_request(goal, from_voice)
                 self._last_step = goal
                 tools_used = 0
@@ -2211,6 +2234,11 @@ class WarmAgentEngine:
                     self.messages = self._close_open_turn(self.messages)
                 if isinstance(ex, NotSent):
                     log_lines.append(f"Not sent: {ex}")
+                    if str(ex).endswith("?"):
+                        self._was_action = self._was_question = self._own_question = True
+                        self._before_question = None
+                        self._tell(str(ex), from_voice, ok=True)
+                        return _result(True, str(ex))
                     if str(ex):
                         publish_toast(str(ex), level="ok", duration_s=answer_seconds(str(ex)))
                     return _result(False, str(ex) or "Interrupted.")

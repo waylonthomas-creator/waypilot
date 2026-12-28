@@ -37,12 +37,14 @@ def quick(engine, monkeypatch):  # noqa: F811
     return engine
 
 
-def during(act):
+def during(act, hears=True):
     """Do this as soon as a countdown is on the screen."""
     def _run():
         limit = time.monotonic() + 3
         while not (count := control_bus.read_overlay().get("countdown")) and time.monotonic() < limit:
             time.sleep(0.01)
+        if hears:
+            control_bus.answer_countdown(count["id"], "hearing")
         act(count)
 
     thread = threading.Thread(target=_run)
@@ -94,7 +96,9 @@ def test_correction_after_a_cancel_is_still_sent(quick):
     watcher = during(lambda _count: control_bus.cancel_countdown("talk"))
     quick.run_goal(SAID, False, from_voice=True)
     watcher.join()
+    watcher = during(lambda _count: None)
     final = quick.run_goal("No, I meant goodbye.", False, from_voice=True)["final"]
+    watcher.join()
     assert final == 'Dry run: I would type "goodbye" in org.kde.kate, then press enter.'
     assert corrections.rewrite("no, take a screenshot", "open chrome") == "take a screenshot"
 
@@ -132,6 +136,47 @@ def test_another_window_in_front_gets_nothing(quick):
     watcher = during(lambda _count: quick.front.update(now={**KATE, "id": "9"}))
     assert "Another window" in quick.run_goal(SAID, False, from_voice=True)["final"] and quick.done == []
     watcher.join()
+
+
+def test_a_window_that_comes_and_goes_stops_it_too(quick, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "FRONT_CHECK_S", 0.02)
+
+    def _flash(_count):
+        quick.front["now"] = {**KATE, "id": "9"}
+        time.sleep(0.1)
+        quick.front["now"] = KATE
+
+    watcher = during(_flash)
+    assert "Another window" in quick.run_goal(SAID, False, from_voice=True)["final"] and quick.done == []
+    watcher.join()
+
+
+@pytest.mark.parametrize("fails", ["never", "later"])
+def test_without_a_microphone_it_asks(quick, monkeypatch, fails):
+    monkeypatch.setattr(sending, "MIC_S", 0.15)
+    watcher = during(lambda count: control_bus.answer_countdown(count["id"], "deaf") if fails == "later" else None, hears=fails == "later")
+    final = quick.run_goal(f"Open Dolphin and {SAID}", False, from_voice=True)["final"]
+    watcher.join()
+    assert final.endswith("Shall I send it?") and quick.done == ["launch_app"]
+    assert quick.run_goal("yes", False, from_voice=True)["final"].startswith('Dry run: I would type "') and quick.done == ["launch_app", "paste_text", "hold_key"]
+    watcher = during(lambda count: control_bus.answer_countdown(count["id"], "deaf"))
+    quick.done.clear()
+    quick.run_goal(SAID, False, from_voice=True)
+    watcher.join()
+    assert quick.run_goal("no", False)["final"] == "Okay, nothing was done."
+    assert "nothing was done" in quick.run_goal("yes", False)["final"] and quick.done == []
+
+
+def test_a_television_does_not_block_it(quick):
+    def _talk(count):
+        control_bus.answer_countdown(count["id"], "speaking")
+        time.sleep(0.35)
+        control_bus.answer_countdown(count["id"], "talking", until=time.time())
+
+    watcher = during(_talk)
+    quick.run_goal(SAID, False, from_voice=True)
+    watcher.join()
+    assert quick.done == ["paste_text", "hold_key"]
 
 
 @pytest.mark.parametrize("from_voice", [True, False])
@@ -176,14 +221,14 @@ def test_text_is_not_typed_key_by_key(key, request_, want):
 
 
 @pytest.mark.parametrize("words,problem,want", [
-    ("Cancel.", "", True), ("Council", "unclear", True), ("No, don't send that", "", True), ("mumble", "unclear", True), ("", "No speech detected", False),
+    ("Cancel.", "", True), ("Council", "unclear", True), ("No, don't send that", "", True), ("mumble", "unclear", True), ("Top.", "", True), ("What?", "", True), ("Console", "", True), ("Yes.", "", False), ("", "No speech detected", False),
     ("And now the weather in Phoenix", "", False), ("and it was a long day at the office", "unclear", False),
 ])
 def test_what_counts_as_cancel(words, problem, want):
     assert sending.is_cancel(SimpleNamespace(text=words, problem=problem)) == want
 
 
-@pytest.mark.parametrize("words,cancelled", [("cancel", "voice"), ("nice weather today", None)])
+@pytest.mark.parametrize("words,cancelled", [("cancel", "voice"), ("nice weather in Phoenix today", None)])
 def test_the_microphone_is_heard_during_the_countdown(words, cancelled):
     out, into = os.pipe()
     killed = []
@@ -214,6 +259,40 @@ def test_the_microphone_is_heard_during_the_countdown(words, cancelled):
     assert killed and not listener.is_alive()
 
 
+@pytest.mark.parametrize("sound", [b"", bytes(64000)])
+def test_a_dead_or_muted_microphone_is_told(sound):
+    out, into = os.pipe()
+    os.write(into, sound)
+    os.close(into)
+    mic = SimpleNamespace(stdout=os.fdopen(out, "rb"), kill=lambda: None, wait=lambda: None)
+    token = control_bus.start_countdown("x", 2.0)
+    sending.listen_for_cancel(None, lambda: mic, Segmenter, lambda: True)
+    count = control_bus.read_overlay()["countdown"]
+    assert count["deaf"] and not count.get("hearing")
+    control_bus.end_countdown(token)
+
+
+def test_a_word_cut_in_two_is_heard_whole():
+    out, into = os.pipe()
+    mic = SimpleNamespace(stdout=os.fdopen(out, "rb"), kill=lambda: None, wait=lambda: None)
+    heard = []
+    asr = SimpleNamespace(transcribe_pcm=lambda pcm: heard.append(len(pcm) / 16000) or SimpleNamespace(text="a long talk about something", problem=""))
+    token = control_bus.start_countdown("x", 2.0)
+    listener = threading.Thread(target=sending.listen_for_cancel, args=(asr, lambda: mic, Segmenter, lambda: True))
+    listener.start()
+    loud = (np.sin(np.arange(16000 * 3) / 5) * 8000).astype("<i2").tobytes()
+    writer = threading.Thread(target=lambda: os.write(into, loud + bytes(20000)))
+    writer.start()
+    limit = time.monotonic() + 3
+    while len(heard) < 2 and time.monotonic() < limit:
+        time.sleep(0.01)
+    control_bus.end_countdown(token)
+    writer.join()
+    listener.join(timeout=2)
+    os.close(into)
+    assert 2.4 <= heard[0] <= 2.6 and heard[1] >= 1.2  # 0.5 s that were left, and the last 0.8 s again
+
+
 def test_the_listener_gives_up_without_a_countdown():
     sending.listen_for_cancel(None, lambda: pytest.fail("the microphone must stay off"), Segmenter, lambda: False)
 
@@ -221,8 +300,10 @@ def test_the_listener_gives_up_without_a_countdown():
 def test_the_bar_shows_the_countdown():
     count = {"id": "a", "text": "I heard: type hi", "ts": 100.0, "seconds": 2.0, "ends_at": 102.0, "dry_run": True}
     toast = {"message": "Type hi", "ts": 101.0, "expires_at": 130.0}
-    view = look({"countdown": count, "toast": toast}, False, False, 101.0)
-    assert (view.state, view.text, view.hint, view.dry_run) == (COUNTDOWN, "I heard: type hi", "cancels", True)
+    view = look({"countdown": {**count, "hearing": True}, "toast": toast}, False, False, 101.0)
+    assert (view.state, view.text, view.seconds, view.dry_run) == (COUNTDOWN, "I heard: type hi", 2.0, True)
+    waiting = look({"countdown": count}, False, False, 101.0)
+    assert (waiting.hint, waiting.seconds) == ("cancels", 0.0)  # the time starts when the microphone works
     assert look({"countdown": {**count, "hearing": True}}, False, False, 101.0).hint == 'cancels, or say "cancel"'
     assert look({"countdown": count}, True, False, 101.0).state == "stopped"
     assert look({"countdown": count}, False, False, 111.0).state == "idle"  # left behind
