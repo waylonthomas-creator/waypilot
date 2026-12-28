@@ -82,14 +82,45 @@ def test_repeated_answer_is_sent_back_and_then_acts(engine):
     engine.script("Would set it to 60.", SET_60, "Would set it to 60.")
     res = engine.run_goal("Set brightness to 60%.", False)
     assert engine.left == [] and "would_set" in res["log"]
-    assert "[Check]" in engine.seen[-2][-1]["content"]
-    assert "[Check]" not in json.dumps(engine.messages)
+    assert [m["role"] for m in engine.seen[-2]] == ["system", "user"]  # afresh, without the earlier answer
+    assert "Would set it to 60." in engine.messages[-1]["content"] and len(engine.messages) == 5
 
 
 def test_claim_without_action_is_never_shown(engine):
     engine.script("Scrolled down.", "I scrolled down.")
     assert engine.run_goal("scroll down", False)["final"] == action_check.NOT_DONE
-    assert engine.messages[-1] == {"role": "assistant", "content": action_check.NOT_DONE}
+    assert [m["role"] for m in engine.messages] == ["system"]  # nothing left to copy
+
+
+def test_follow_up_keeps_its_context_and_gets_a_reminder(engine):
+    engine.script(SET_60, "Would set it to 60.")
+    engine.run_goal("Set brightness to 60%.", False)
+    engine.script("Would set it to 70.", {"tool": "set_level", "args": {"setting": "brightness", "change": 10}}, "Would set it to 70.")
+    engine.run_goal("a bit more", False)
+    assert "[Check]" in engine.seen[-2][-1]["content"] and "would_set" in json.dumps(engine.seen[-2])
+    assert "[Check]" not in json.dumps(engine.messages)
+
+
+def test_commands_work_again_after_a_vague_exchange(engine):
+    """Seen on the real machine: every later command was answered with "I did not do that"."""
+    engine.script("Which thing?")
+    engine.run_goal("open the thing", False)
+    engine.script("Okay.")
+    engine.run_goal("never mind", False)
+    assert [m["role"] for m in engine.messages] == ["system"]
+    engine.messages.append({"role": "assistant", "content": action_check.NOT_DONE})
+    engine.script(action_check.NOT_DONE, SET_60, "Done — it would be 60 percent.")
+    res = engine.run_goal("Set brightness to 60%", False)
+    assert res["final"] == "Dry run, nothing was done. It would be 60 percent."
+    assert action_check.NOT_DONE not in json.dumps(engine.messages)
+
+
+@pytest.mark.parametrize("request_,dropped", [
+    ("Never mind.", True), ("no, forget it", True), ("cancel", True), ("nothing", True),
+    ("never mind that, open Dolphin and Chrome", False), ("cancel the download in Chrome", False), ("open Dolphin", False),
+])
+def test_never_mind(request_, dropped):
+    assert action_check.is_never_mind(request_) is dropped
 
 
 def test_looking_is_not_acting(engine, monkeypatch):
@@ -121,6 +152,7 @@ def test_history_is_dropped_when_dry_run_is_switched(engine, set_live):
 
 def test_reminder_is_forgotten_when_time_runs_out(engine):
     engine.script("Scrolled down.")
+    engine._was_action = True
     ask = engine._ask_llm
 
     def ask_until_late(*a):
@@ -129,7 +161,7 @@ def test_reminder_is_forgotten_when_time_runs_out(engine):
         return ask(*a)
 
     engine._ask_llm = ask_until_late
-    assert engine.run_goal("scroll down", False)["ok"] is False
+    assert engine.run_goal("scroll down more", False)["ok"] is False
     assert "[Check]" not in json.dumps(engine.messages)
 
 
