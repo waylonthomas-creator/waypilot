@@ -9,5 +9,5 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 "${ROOT_DIR}/scripts/npu_mode.sh" off || true
 
 if command -v notify-send >/dev/null 2>&1; then
-  notify-send -t 3500 "Waypilot Stopped" "All NPU, PipeWire, HUD, and Hotkey services stopped." || true
+  notify-send -a Waypilot -i "${ROOT_DIR}/assets/waypilot-icon.png" -t 3500 "Waypilot Stopped" "All NPU, PipeWire, HUD, and Hotkey services stopped." || true
 fi
