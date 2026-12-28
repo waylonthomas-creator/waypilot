@@ -732,6 +732,7 @@ class SkydiveOverlayApp(Gtk.Application):
             alpha = min(1.0, rem * 2.5)
             radius = 18.0 + 8.0 * math.sin(now * 16.0)
 
+            cr.new_path()  # else cairo draws a line to the circle from the last ruler or box label
             cr.set_line_width(2.5)
             cr.set_source_rgba(0.0, 0.92, 1.0, 0.92 * alpha)
             cr.arc(rx, ry, radius, 0, 2 * math.pi)
