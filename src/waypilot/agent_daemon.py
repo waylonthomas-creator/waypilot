@@ -1117,6 +1117,7 @@ class WarmAgentEngine:
             log_lines: list[str] = []
             turns_used = 0
             history_before: list[dict[str, Any]] | None = None
+            reminder: dict[str, Any] | None = None
             self._deadline = time.monotonic() + self.cfg.llm.max_seconds
 
             def _result(ok: bool, final: str) -> dict[str, Any]:
@@ -1148,7 +1149,6 @@ class WarmAgentEngine:
                 wants_action = action_check.asks_for_action(goal, self._was_action, self._was_question)
                 self._was_action, self._was_question = wants_action, False
                 acted = False
-                reminder: dict[str, Any] | None = None
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
                 history_before = list(self.messages)
@@ -1218,8 +1218,6 @@ class WarmAgentEngine:
                             parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
                         self.messages.append({"role": "user", "content": parts})
 
-                if reminder is not None:
-                    self.messages = [m for m in self.messages if m is not reminder]
                 finished = bool(final_txt)
                 self._was_question = final_txt.endswith("?")
                 if not finished:
@@ -1259,6 +1257,8 @@ class WarmAgentEngine:
                 self._tell(err, from_voice, ok=False, spoken="Sorry, that didn't work. The reason is on your screen.")
                 return _result(False, err)
             finally:
+                if reminder is not None:
+                    self.messages = [m for m in self.messages if m is not reminder]
                 self._busy = False
                 self._write_logs(log_lines)
 
