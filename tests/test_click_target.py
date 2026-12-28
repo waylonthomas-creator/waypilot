@@ -12,6 +12,7 @@ from waypilot import action_check, agent_daemon, browser_cdp, click_target, ocr_
 from waypilot.click_target import find, page_items, parse, screen_items
 from waypilot.cross_finder import find_crosses
 from waypilot.frame_finder import is_framed
+from waypilot.reflex_engine import changed_around
 from waypilot.xdna_vision_client import ScreenElement
 
 
@@ -605,3 +606,18 @@ def test_slow_answer_needs_the_same_screen(engine, monkeypatch, color, clicked):
     engine.script(("see_screen", {}), ("click_element", {"element_id": 3}), "Done.")
     engine.run_goal("start the login for me", False)
     assert engine.op.click_element.called is clicked
+
+
+def test_small_changes_after_a_click():
+    before = Image.new("RGB", (900, 600), "white")
+    pointer, opened = before.copy(), before.copy()
+    ImageDraw.Draw(pointer).polygon([(300, 300), (300, 330), (320, 322)], fill="black")
+    ImageDraw.Draw(opened).rectangle([280, 380, 400, 460], outline="black")
+    assert not changed_around(before, pointer, (300, 300))
+    assert changed_around(before, opened, (300, 300))
+
+
+def test_answer_uses_the_users_words_and_no_false_alarm(engine):
+    engine.op.verify_visual_change.return_value = {"screen_changed": "unclear"}
+    engine.op.click_element.side_effect = lambda *_a, **_k: {"clicked": "Pullrequests", "x": 1, "y": 1, "dry_run": False}
+    assert engine.run_goal("click pull requests", False)["final"] == 'I clicked "Pull requests".'
