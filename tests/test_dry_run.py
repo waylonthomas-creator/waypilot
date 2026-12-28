@@ -183,6 +183,7 @@ def test_daemon_goal(engine, real_actions, set_live, live, tool):
     save_everything()
     set_live(toml(live))
     call = {"id": "1", "function": {"name": tool, "arguments": json.dumps(AGENT_ACTS[tool])}}
+    engine._clicks.refusal = lambda *_a: None  # test_click_target.py covers clicks without a look
     engine.http = MagicMock()
     engine.http.post.return_value.json.side_effect = [
         {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}}]},

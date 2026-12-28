@@ -25,6 +25,8 @@ import zmq
 from PIL import Image, ImageDraw
 from rapidocr_onnxruntime import RapidOCR
 
+from waypilot.ocr_lines import read_items
+
 
 @dataclass
 class ScreenElement:
@@ -36,12 +38,13 @@ class ScreenElement:
     bbox: tuple[int, int, int, int]  # x1, y1, x2, y2
     score: float
     clickable: bool = True  # False when the position is not known in screen pixels
+    letters: tuple[int, ...] = ()  # x position of each character, for text only
 
     def to_compact_line(self) -> str:
         if not self.clickable:
             return f'[{self.id}] {self.kind} "{self.label}" (position unknown, not clickable by ID)'
         x1, y1, x2, y2 = self.bbox
-        return f'[{self.id}] {self.kind} "{self.label}" center=({self.cx},{self.cy}) box=({x1},{y1},{x2},{y2}) conf={self.score:.2f}'
+        return f'[{self.id}] {self.kind} "{self.label[:80]}" center=({self.cx},{self.cy}) box=({x1},{y1},{x2},{y2}) conf={self.score:.2f}'
 
 
 def infer_model_input_size(model_path: Path | None, default: tuple[int, int] = (320, 320)) -> tuple[int, int]:
@@ -229,10 +232,10 @@ class FastScreenParser:
         else:
             timings["xdna_yolo_ms"] = -1.0
 
-        # 2. Fast PP-OCR text extraction (downscale >1280px frames and rescale coords back)
+        # 2. Fast PP-OCR text extraction (downscale >1920px frames and rescale coords back)
         t0 = time.perf_counter()
         orig_w, orig_h = image.size
-        max_w = 1280
+        max_w = 1920
         if orig_w > max_w:
             scale = max_w / orig_w
             ocr_img = image.convert("RGB").resize((max_w, int(orig_h * scale)), Image.Resampling.BILINEAR)
@@ -240,25 +243,22 @@ class FastScreenParser:
         else:
             ocr_img = image.convert("RGB")
             inv = 1.0
-        rgb = np.asarray(ocr_img)
-        ocr_res, _ = self.ocr(rgb)
+        items = read_items(self.ocr, np.asarray(ocr_img), inv)
         timings["ocr_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
 
-        if ocr_res:
-            for box, text, score in ocr_res:
-                xs = [int(pt[0] * inv) for pt in box]
-                ys = [int(pt[1] * inv) for pt in box]
-                x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
-                elements.append(ScreenElement(
-                    id=next_id,
-                    kind="text",
-                    label=str(text),
-                    cx=(x1 + x2) // 2,
-                    cy=(y1 + y2) // 2,
-                    bbox=(x1, y1, x2, y2),
-                    score=float(score),
-                ))
-                next_id += 1
+        for item in items:
+            x1, y1, x2, y2 = item.bbox
+            elements.append(ScreenElement(
+                id=next_id,
+                kind="text",
+                label=item.text,
+                cx=(x1 + x2) // 2,
+                cy=(y1 + y2) // 2,
+                bbox=item.bbox,
+                score=item.score,
+                letters=item.letters,
+            ))
+            next_id += 1
 
         return elements, timings
 
