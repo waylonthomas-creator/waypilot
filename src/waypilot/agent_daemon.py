@@ -1257,7 +1257,7 @@ class WarmAgentEngine:
             log_lines.append(f"  <- {result[:220]}")
             elements = json.loads(result).get("elements") or []
             found, tool = click_target.find(target, click_target.page_items(elements)), "browser_click"
-            look = [{"role": "assistant", "content": "", "tool_calls": [tc]}, {"role": "tool", "tool_call_id": tc["id"], "content": result}]
+            look = [{"role": "assistant", "content": "", "tool_calls": [tc]}, {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_page_list(elements)}]
         if found.kind == "none":
             tc = self._tool_call("see_screen", {"region": "full"})
             result, img = self._run_tool_call(tc, log_lines)
@@ -1266,7 +1266,7 @@ class WarmAgentEngine:
                 found, tool = click_target.find(target, click_target.screen_items(self.op.last_elements, goal)), "click_element"
                 look = [
                     {"role": "assistant", "content": "", "tool_calls": [tc]},
-                    {"role": "tool", "tool_call_id": tc["id"], "content": result},
+                    {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
                     self._image_message([img]),
                 ]
         log_lines.append(f"  looking for {target.words!r}: {found.kind} {[(i.id, i.label[:40]) for i in found.items[:6]]}")
@@ -1532,7 +1532,8 @@ class WarmAgentEngine:
                                 self.messages[-1] = {"role": "assistant", "content": final_txt}
                                 break
                             question = action_check.is_only_a_question(final_txt)
-                            if not retried and turn < turns_limit and not question:
+                            not_there = bool(self._look) and action_check.says_it_is_not_there(final_txt)
+                            if not retried and turn < turns_limit and not question and not not_there:
                                 retried = True
                                 if tools_used == 0 and action_check.stands_alone(goal):
                                     # Something in the conversation makes the model answer instead of act,
