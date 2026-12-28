@@ -207,10 +207,13 @@ class LocalVoiceASR:
 
     def transcribe_wav(self, wav_path: Path) -> Transcript:
         """Also works on a recording that is still being made, up to what has been written so far."""
+        return self.transcribe_pcm(read_pcm(wav_path))
+
+    def transcribe_pcm(self, audio: np.ndarray) -> Transcript:
+        """Recognize a mono 16 kHz float32 utterance, without saving audio to disk."""
         self.load()
         assert self._model is not None
         t0 = time.perf_counter()
-        audio = read_pcm(wav_path)
         out = Transcript(seconds=len(audio) / RATE)
         if len(audio):
             out.clipped = float((np.abs(audio) > 0.99).mean())

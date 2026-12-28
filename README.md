@@ -98,7 +98,21 @@ Speech that is silent, unclear or impossibly long for the clip is not acted on. 
 - Screen buffers, overlay messages and speech files are written with owner-only access. Other programs running under the same account may still read them. Spoken responses use temporary files removed after playback. The explicit `waypilot say` command keeps its output WAV.
 - The rolling desktop bookmark still contains screenshots, including any text visible on screen. It no longer records physical keystrokes. Treat exported bundles as sensitive. Dry run still permits observation.
 
+## Continuous listening preview
+
+Set `shortcut_mode = "toggle"` in the existing `[voice]` section of `config.toml` and restart Waypilot to opt in. The default is `"hold"`. Each launch starts with the preview off.
+
+1. Tap **Ctrl+Win+V** once. Wait for **Preview · Listening**. The microphone stays on across pauses and unrelated commands. No wake phrase is needed.
+2. Try “volume thirty”, “a little lower”, then “open Konsole”. The bar previews recognized settings, relative changes and known app names. A short follow-up can refer to the last setting for eight seconds. No commands run from this preview, even in Live mode. Typed commands and the usual push-to-talk path have their own execution settings.
+3. Tap the shortcut again, click **Mute mic**, press the Copilot key or say “stop listening”. Use the button or shortcut if speech is unclear. While preview is off, the Copilot key still supports tap to type and hold to talk.
+
+The local recognizer can hear nearby conversations and speaker audio. It processes short segments in memory. This path never sends speech to the agent, starts screen analysis or writes a recording. The existing desktop replay feature operates separately. An utterance ends after about 400 ms of quiet. Long uninterrupted sound is discarded after 15 seconds. Under load, the newest waiting phrase replaces the previous one.
+
+The HUD must be running and KDE must report an unlocked session before the stream opens. Emergency Stop, a lost keyboard, a missing indicator, screen lock, suspend or loss of the audio stream ends preview. Start it deliberately again after recovery.
+
 ## Speed
+
+These actions apply to regular commands outside continuous preview.
 
 - **It starts while you talk.** "Open Chrome and ..." opens Chrome before you finish the sentence. Only opening or switching to a known app starts early, and only after two readings of your voice agree. Everything else waits until you let go. Turn it off with `act_while_talking = false` under `[voice]`.
 - **Several steps in one sentence.** "Open Dolphin and go to youtube.com and scroll down" runs step by step, without the language model wherever each step is an exact command: apps, websites, "search YouTube for ...", scrolling, tabs, single keys and "type ...". The model gets only what is left.
@@ -112,7 +126,7 @@ Speech that is silent, unclear or impossibly long for the clip is not acted on. 
 
 - **Copilot key** — The main shortcut: hold it to talk and release it to send, or tap it to open the type box
 - **`⌃⌥Space`** — Open or close the type box (`Live` / `Dry run`, `/dev`, `/scan`, `/run <macro>`, `/workflows`, `/reset`)
-- **Hold `⌃⌥V`** — Push-to-Talk Voice Control (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
+- **`⌃⌥V`** — Tap in toggle mode for continuous preview. By default, hold for push-to-talk (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
 - **`⌃⌥D`** — Toggle **Developer Overlay Mode** (draws live cyan NPU icon boxes + green OCR text boxes + red click dots + X/Y rulers directly on screen, 100% click-through)
 - **`⌃⌥Esc`** — Instant Emergency Stop: interrupts drags, typing and held keys, and blocks app, link and Chrome actions. Stays on across a restart until you resume
 - **`⌃⌥U`** — Resume (`ARMED`)

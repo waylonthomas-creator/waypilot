@@ -52,6 +52,7 @@ class ControlConfig:
 
 @dataclass
 class VoiceConfig:
+    shortcut_mode: str = "hold"  # "toggle" enables continuous preview on Ctrl+Win+V
     whisper_model: str = "base.en"
     mic_target: str = ""  # PipeWire source name; empty = the default microphone
     vocabulary: str = ""  # extra names to listen for, comma separated
@@ -110,6 +111,7 @@ class WaypilotConfig:
             f"toshy_mac_shortcuts = {'true' if self.control.toshy_mac_shortcuts else 'false'}\n"
             f"dev_overlay = {'true' if self.control.dev_overlay else 'false'}\n\n"
             "[voice]\n"
+            f'shortcut_mode = "{self.voice.shortcut_mode}"\n'
             f'whisper_model = "{self.voice.whisper_model}"\n'
             f"mic_target = {json.dumps(self.voice.mic_target)}\n"
             f"vocabulary = {json.dumps(self.voice.vocabulary)}\n"
@@ -177,6 +179,7 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.control.dev_overlay = bool(c.get("dev_overlay", cfg.control.dev_overlay))
 
         v = raw.get("voice", {})
+        cfg.voice.shortcut_mode = "toggle" if v.get("shortcut_mode") == "toggle" else "hold"
         cfg.voice.whisper_model = str(v.get("whisper_model", cfg.voice.whisper_model))
         cfg.voice.mic_target = str(v.get("mic_target", cfg.voice.mic_target))
         cfg.voice.vocabulary = str(v.get("vocabulary", cfg.voice.vocabulary))

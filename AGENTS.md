@@ -9,12 +9,13 @@ Both agents may work on Waypilot. Before starting, read this file on the latest 
 - **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-28 UTC · Codex · `codex/privacy-and-reset` · based on PR 7 at `3f5400a`
+### Current handoff · 2026-12-28 UTC · Codex · `codex/continuous-listening` · based on PR 7 at `d7605cd`
 
-- **Changed** — Reset, cancel, stop/resume and dry/live transitions invalidate pending answers, early steps and correction targets before reuse. A changed tab caption requires a fresh confirmation. The hotkey replay no longer stores physical key names. See README “Privacy and reset” for private file handling, metadata-only run logs, fallback stdin and spoken reply cleanup.
-- **Checks** — Isolated pytest and the independent synthetic benchmark cover the previous reset, correction, confirmation and privacy failures. No real desktop, microphone, NPU or service restart. The owner's running PR 6 checkout and settings remain untouched.
-- **Limits** — Tabs with the same caption in one window remain ambiguous. Existing diagnostic files were not removed. Replay still holds screen images. Shared memory paths remain compatible with the current services. Owner-only modes do not isolate other processes running under the same account.
-- **Next** — Review this branch before integration. Keep the PR 5 dropdown fix when reconciling PRs. The owner wants a continuous listening toggle with no wake phrase. Proposed next step is a simulated toggle with no desktop effects. Keep microphone state independent from screen watching, stop/resume and live execution. Retain push-to-talk as an option.
+- **Published** — The owner approved the privacy and reset changes for PR 7. Pushed `d7605cd` and verified the PR head. Same-title tabs remain ambiguous. Past logs and replay exports were left intact.
+- **Developed separately** — Continuous listening preview, off at launch. The default shortcut remains hold-to-talk. With `[voice] shortcut_mode = "toggle"`, Ctrl+Win+V starts or ends a local preview. Preview has no agent dispatch, model-server request, speech playback, early action or screen-lookup path. Do not forward ambient speech to the normal agent just to make this live. Dry run alone still permits side effects.
+- **Design** — `continuous_voice.py` uses a PipeWire PCM stream, bounded utterances and one pending clip. `overlay_hud.py` acknowledges a mapped mute button only after checking KDE's lock state. `control_bus.py` scopes mute and heartbeat by session. Only known apps and levels appear as previews, with short relative level follow-ups. The existing background desktop replay remains independent.
+- **Verified** — Isolated pytest passed, including `tests/test_continuous_voice.py`. In a separate synthetic Piper → fake pipe → Whisper test, volume, “a little lower”, Konsole, reported speech and “stop listening” behaved as intended. Checked the read-only KDE lock query. The owner's active PR 6 checkout, services and config were left alone.
+- **Open** — No physical microphone, real PipeWire audio, GTK display, screen capture, NPU, suspend or real input trial was run for this preview. Obtain permission before any live trial. Measure false accepts, speaker echo, quiet speech, mute latency and CPU use before deciding whether any final utterances may act. Keep “stop listening” separate from command cancellation. Retain the PR 5 dropdown fix during integration.
 
 ## The goal
 
@@ -162,7 +163,7 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 ## Proposed next checks
 
 1. Check tab identity when two tabs have the same title. Keep the unexplained extra click under investigation before wider live use.
-2. Compare resolved app targets as well as transcribed words in the synthetic speech check. Evaluate the listening toggle with simulated inputs and desktop effects disabled.
+2. Compare resolved app targets as well as transcribed words in the synthetic speech check. Extend simulated preview checks to noisy speech, change-of-mind phrases and echo. Never rely on speech alone to authorize sensitive actions.
 3. Recheck PR bases, the combined changes and tests before asking for integration approval. Keep drawing work on the backlog.
 4. Obtain separate permission for any real voice, display or input trial under the rules above. `waypilot race` requires live actions and the owner present.
 
