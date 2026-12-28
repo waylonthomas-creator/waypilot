@@ -182,10 +182,46 @@ def test_an_action_makes_the_look_out_of_date(engine):
 
 
 def test_other_text_than_the_user_named_is_refused(engine):
-    engine.script(("click_element", {"element_id": 1}), ("click_xy", {"x": 430, "y": 20}), "I can't find a checkout button here.")
-    assert engine.run_goal("click the checkout button", False)["final"] == "I can't find a checkout button here."
+    engine.script(("click_element", {"element_id": 1}), ("click_xy", {"x": 430, "y": 20}), "I can't find a cart button here.")
+    assert engine.run_goal("click the cart button", False)["final"] == "I can't find a cart button here."
     engine.op.click_element.assert_not_called()
     engine.op.input.click_abs.assert_not_called()
+
+
+def test_missing_name_is_told_without_the_model(engine):
+    assert engine.run_goal("click the gift card button", False)["final"] == 'I can\'t find "gift card" on this screen.'
+    assert [m["role"] for m in engine.messages] == ["system"]
+    for descriptive in ("click the search button", "click the second result", "click the video about cats"):
+        engine.script("I can't see it.", "I can't see it.")
+        assert engine.run_goal(descriptive, False)["final"] == "I can't see it."
+
+
+@pytest.fixture
+def two_screens(engine, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "get_outputs", lambda: ["HDMI-A-1", "eDP-1"])
+    monkeypatch.setattr(agent_daemon, "read_stream_frame", lambda: None)
+    monkeypatch.setattr(agent_daemon, "switch_monitor", MagicMock(return_value={"ok": True, "watching": "eDP-1"}))
+    return engine
+
+
+def test_missing_name_offers_the_other_screen_once(two_screens):
+    offer = 'I can\'t find "gift card" on this screen. Shall I look on the other one?'
+    assert two_screens.run_goal("click the gift card button", False)["final"] == offer
+    assert two_screens.run_goal("no", False)["final"] == "Okay, nothing was done."
+    agent_daemon.switch_monitor.assert_not_called()
+    two_screens.run_goal("click the gift card button", False)
+    assert two_screens.run_goal("yes", False)["final"] == 'I can\'t find "gift card" on this screen.'
+    agent_daemon.switch_monitor.assert_called_once_with("other")
+    assert [m["role"] for m in two_screens.messages] == ["system"]
+
+
+def test_named_screen_is_looked_at_first(two_screens):
+    assert two_screens.run_goal("click Donate on the TV", False)["final"] == 'Dry run: I would click "Donate".'
+    agent_daemon.switch_monitor.assert_called_once_with("external")
+    agent_daemon.switch_monitor.return_value = {"ok": False, "error": "eDP-1 is not shared."}
+    two_screens.op.click_element.reset_mock()
+    assert two_screens.run_goal("click Donate on the other monitor", False)["final"] == "That did not work. eDP-1 is not shared."
+    two_screens.op.click_element.assert_not_called()
 
 
 def test_position_given_by_the_user_needs_no_look():

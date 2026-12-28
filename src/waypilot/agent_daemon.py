@@ -1219,6 +1219,19 @@ class WarmAgentEngine:
         target = self._clicks.target
         if target is None or action_check.is_vague(goal):
             return None
+        two_screens = len(get_outputs()) > 1
+        if two_screens and self._screens.may_offer() and (screen := screen_guard.requested_monitor(goal)):
+            # Look on the screen that the user named, not on the one that happens to be watched.
+            target = click_target.parse(screen_guard.without_screen(goal))
+            if target is None or screen_guard.requested_monitor(screen_guard.without_screen(goal)):
+                return None
+            result, _img = self._run_tool_call(self._tool_call("switch_monitor", {"monitor": screen}), log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if '"ok": true' not in result:
+                failures = action_check.Failures()
+                failures.add_result("switch_monitor", result)
+                return failures.correct("")
+            self._clicks.target = target
         if target.opening and not any(re.search("chrom|firefox|browser|edge", str(w.get("cls", "")), re.I) for w in list_windows() if not w.get("minimized")):
             return None
 
@@ -1250,6 +1263,13 @@ class WarmAgentEngine:
             question = click_target.which_one(found)
             self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
             return question
+        if found.kind == "none" and tool == "click_element" and (name := target.missing_name):
+            answer = f'I can\'t find "{name}" on this screen.'
+            if two_screens and self._screens.may_offer():
+                self._screens.asked()
+                answer += f" {screen_guard.OFFER}"
+                self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": answer}]
+            return answer
         if found.kind != "one":
             if not target.opening:
                 self._look = look
