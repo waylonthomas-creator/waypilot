@@ -1370,6 +1370,8 @@ class WarmAgentEngine:
             return None
 
         item = found.items[0]
+        if target.ticked is not None and item.checked is target.ticked:
+            return f'"{item.label[:60]}" is already {"ticked" if item.checked else "not ticked"}.'
         args: dict[str, Any] = {"wp_id": item.id} if tool == "browser_click" else {"element_id": item.id}
         if tool == "click_element" and target.button != "left":
             args["button"] = target.button
