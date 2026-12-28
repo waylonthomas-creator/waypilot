@@ -343,7 +343,7 @@ def browser_get_elements(
         if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
         const r = el.getBoundingClientRect();
         if (r.width < 4 || r.height < 4) continue;
-        if (r.bottom < 0 || r.top > window.innerHeight + 600) continue;
+        if (!filt && (r.bottom < 0 || r.top > window.innerHeight + 600)) continue;
         const tag = el.tagName.toLowerCase();
         const role = el.getAttribute('role') || '';
         const type = el.getAttribute('type') || '';
