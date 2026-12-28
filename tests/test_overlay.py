@@ -1,4 +1,4 @@
-"""The overlay redraws only when the picture changes (GTK replaced by stand-ins)."""
+"""The overlay: what the bar shows, and when the drawing changes (GTK replaced by stand-ins)."""
 from __future__ import annotations
 
 import importlib
@@ -6,11 +6,16 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
+from waypilot import action_check, control_bus
+from waypilot.bar_view import View, answer_seconds, look, yes_label
+
 
 def make_app(monkeypatch):
     gtk = MagicMock()
     gtk.Application = type("Application", (), {"__init__": lambda self, **_k: None})
-    repo = SimpleNamespace(Gdk=MagicMock(), GLib=MagicMock(), Gtk=gtk, Gtk4LayerShell=MagicMock())
+    repo = SimpleNamespace(Gdk=MagicMock(), GLib=MagicMock(), Gtk=gtk, Gtk4LayerShell=MagicMock(), Pango=MagicMock())
     for name, mod in {"gi": MagicMock(repository=repo), "gi.repository": repo, "cairo": MagicMock()}.items():
         monkeypatch.setitem(sys.modules, name, mod)
     monkeypatch.delitem(sys.modules, "waypilot.overlay_hud", raising=False)
@@ -23,36 +28,72 @@ def test_redraws_only_on_change(monkeypatch):
     app = make_app(monkeypatch)
 
     def tick(now, **state):
-        app._state = {"now": now, "estop": False, "toast": None, "reticle": None, "dev_boxes": None,
+        app._state = {"now": now, "estop": False, "reticle": None, "dev_boxes": None,
                       "dev_boxes_hidden_until": 0.0, **state}
         return app._needs_redraw()
 
-    toast = {"message": "hi", "expires_at": 105.0}
-    assert tick(100, toast=toast)
-    assert not tick(101, toast=toast)  # nothing new
-    assert tick(106, toast=toast)  # it expired and must disappear
-    assert not tick(107, toast=toast)
-    assert tick(108, estop=True) and not tick(109, estop=True)
+    assert tick(100) and not tick(101)
     click = {"expires_at": 111.0}
     assert tick(110, reticle=click) and tick(110.1, reticle=click)  # the click marker is animated
+    assert tick(112, reticle=click) and not tick(113, reticle=click)  # it expired and must disappear
     boxes = {"expires_at": 130.0, "items": []}
     assert tick(120, dev_boxes=boxes) and not tick(121, dev_boxes=boxes)
     assert tick(129, dev_boxes=boxes) and tick(129.1, dev_boxes=boxes)  # fading out
 
 
-def test_only_the_stop_notice_stays_on_screen(monkeypatch):
-    app = make_app(monkeypatch)
+def bar(now_offset=0.0, stopped=False, typing=False, dismissed=0.0):
+    state = control_bus.read_overlay()
+    shown = (state.get("toast") or {}).get("ts", 0.0)
+    return look(state, stopped, typing, shown + now_offset, dismissed)
 
-    def texts(**state):
-        app._state = {"now": 100.0, "estop": False, "toast": None, "reticle": None, "dev_boxes": None, **state}
-        cr = MagicMock()
-        cr.text_extents.return_value = SimpleNamespace(width=400.0)
-        app._on_draw(None, cr, 1920, 1080)
-        moves = [c.args for c in cr.move_to.call_args_list]
-        return list(zip([c.args[0] for c in cr.show_text.call_args_list], moves[-1:], strict=False))
 
-    assert texts() == []
-    assert texts(toast={"message": "old", "expires_at": 99.0}) == []
-    [(text, (x, y))] = texts(estop=True)
-    assert "stopped" in text and "Left Ctrl + Left Win + U" in text
-    assert 480 < x < 1440 and y > 900  # bottom center, away from window controls
+def test_nothing_is_on_screen_while_idle():
+    assert bar() == View()
+    control_bus.publish_toast("Done", level="ok", duration_s=6.0)
+    assert bar(5.9).state == "answer" and bar(6.1) == View()
+
+
+@pytest.mark.parametrize("level,kind,state,stays", [
+    ("info", "", "working", False), ("ok", "", "answer", False), ("info", "listening", "listening", False),
+    ("danger", "", "problem", True), ("ok", "question", "question", True),
+])
+def test_kinds_of_message(level, kind, state, stays):
+    control_bus.publish_toast("one\ntwo", level=level, kind=kind, duration_s=3.0, dry_run=True)
+    view = bar(1.0)
+    assert (view.state, view.text, view.dry_run) == (state, "one two", True)
+    assert (bar(3600.0).state == state) is stays
+    assert bar(1.0, dismissed=view.message_id).state == ("idle" if stays else state)
+
+
+def test_emergency_stop_beats_messages_but_not_typing():
+    control_bus.publish_toast("Shall I close it?", kind="question")
+    assert bar(stopped=True).state == "stopped" and not bar(stopped=True).yes_label
+    assert bar(stopped=True, typing=True) == View("typing", stopped=True)
+
+
+@pytest.mark.parametrize("question,label", [
+    ('Nothing was closed. The window in front is Dolphin. Shall I close it?', "Yes, close it"),
+    ("Nothing was closed. The window in front is Konsole. Shall I close its current tab?", "Yes, close it"),
+    ("Nothing was changed. Shall I raise the volume from 20 to 90 percent?", "Yes"),
+    ("Nothing was changed. Did you mean the screen brightness or the sound volume?", ""),
+    ("Nothing was done. Which one do you mean?", ""),
+])
+def test_buttons_only_for_yes_or_no(question, label):
+    assert yes_label(question) == label
+
+
+def test_long_answers_stay_longer():
+    assert answer_seconds("Done.") == 6.0
+    assert 10 < answer_seconds("x" * 200) <= 20.0
+
+
+@pytest.mark.parametrize("tool,args,text", [
+    ("see_screen", {}, "Looking at the screen"),
+    ("system_info", {}, "Looking that up"),
+    ("launch_app", {"query": "Dolphin"}, "Open Dolphin"),
+    ("set_level", {"setting": "volume", "percent": 40}, "Set the volume to 40 percent"),
+    ("set_level", {"setting": "volume", "change": "lots"}, "Working"),
+    ("remember_fact", {"fact": "x"}, "Working"),
+])
+def test_steps_are_shown_in_words(tool, args, text):
+    assert action_check.step_text(tool, args) == text

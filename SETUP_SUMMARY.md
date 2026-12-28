@@ -48,7 +48,7 @@ Workloads are split across your three compute engines to avoid GPU/NPU contentio
    ├── Screen Capture: Persistent KDE Portal + GStreamer PipeWire daemon → `/dev/shm/waypilot-frame.json` (~3.4 ms)
    ├── Desktop Tree:   AT-SPI2 Layer 0 helper (~3.4–8 ms) + RapidOCR fallback
    ├── Input Hands:    Native Linux `/dev/uinput` (`evdev.UInput` with `INPUT_PROP_DIRECT`: abs clicks, held game keys, relative 3D camera mouse)
-   └── Overlay HUD:    GTK4 + `Gtk4LayerShell` transparent click-through status pill, toasts & animated click reticle
+   └── Overlay HUD:    GTK4 + `Gtk4LayerShell` one small bar (status, answers, type box) & animated click reticle
 ```
 
 ---
@@ -103,7 +103,7 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 | `waypilot-flm.service` (user systemd) | `http://127.0.0.1:52625/v1` | **Option A** FastFlowLM NPU VLM (`minicpm-v-4.7:1b`, backed by matched XRT `2.28.0`) |
 | `waypilot-pipewire.service` (user systemd) | `/dev/shm/waypilot-frame.json` | Persistent KDE Portal + GStreamer PipeWire RGB frame stream (saves restore token in `~/.cache/waypilot/portal_restore_token`) |
 | `waypilot-hotkeys.service` (user systemd) | `/dev/shm/waypilot-control.json` | Global `evdev` hotkeys, warm `faster-whisper`, and 45 s rolling PipeWire ring buffer |
-| `waypilot-overlay.service` (user systemd) | `/dev/shm/waypilot-overlay.json` | GTK4 Layer-Shell click-through HUD pill, toast banners & click reticle |
+| `waypilot-overlay.service` (user systemd) | `/dev/shm/waypilot-overlay.json` | GTK4 Layer-Shell overlay: bar with type box & click reticle |
 
 ---
 
@@ -147,7 +147,7 @@ Registered globally for Antigravity in `~/.gemini/config/mcp_config.json` (porta
   - `qwen4_agent.py` — One-shot Qwen4 agent + `see_screen` Set-of-Marks & `zoom_region` precision NPU renderer.
   - `desktop_game_mcp.py` — MCP 2.x stdio server (39 tools).
   - `reflex_engine.py`, `xdna_vision_client.py`, `flm_vision_client.py` — 3-speed controller, auto-sizing XDNA 2 ZMQ client (`320`/`640`), FastFlowLM VLM client.
-  - `capture.py`, `pipewire_capture_daemon.py`, `atspi_helper.py`, `input_ctrl.py`, `control_bus.py`, `ring_buffer.py`, `hotkey_daemon.py`, `command_bar.py`, `overlay_hud.py` — PipeWire capture, AT-SPI2, `/dev/uinput`, E-stop/reticle bus, 45 s ring buffer, Toshy hotkeys, command bar, and transparent HUD.
+  - `capture.py`, `pipewire_capture_daemon.py`, `atspi_helper.py`, `input_ctrl.py`, `control_bus.py`, `ring_buffer.py`, `hotkey_daemon.py`, `overlay_hud.py`, `bar_view.py`, `typed_command.py` — PipeWire capture, AT-SPI2, `/dev/uinput`, E-stop/reticle bus, 45 s ring buffer, Toshy hotkeys, and the overlay with its bar.
 
 ---
 

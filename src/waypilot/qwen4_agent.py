@@ -25,6 +25,7 @@ import httpx
 import numpy as np
 from PIL import Image, ImageDraw
 
+from waypilot.action_check import step_text
 from waypilot.config import load_config
 from waypilot.control_bus import publish_dev_boxes, publish_toast, temporarily_hide_dev_boxes
 from waypilot.flm_vision_client import FlmVisionClient
@@ -667,7 +668,7 @@ def main() -> None:
                 final_txt = msg.get("content", "").strip()
                 print(f"\n[Turn {turn} | {llm_ms} ms] FINAL:\n{final_txt}")
                 if final_txt:
-                    publish_toast(f"Qwen4: {final_txt.splitlines()[0][:100]}", level="ok", duration_s=5.0)
+                    publish_toast(final_txt.splitlines()[0][:300], level="ok", duration_s=8.0)
                 break
 
             print(f"[Turn {turn} | {llm_ms} ms] {len(tool_calls)} tool call(s):")
@@ -677,7 +678,7 @@ def main() -> None:
                 raw_args = tc["function"].get("arguments") or "{}"
                 parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                 print(f"  -> {fn}({parsed_args})")
-                publish_toast(f"Qwen4 -> {fn}({json.dumps(parsed_args)[:60]})", level="info", duration_s=3.0)
+                publish_toast(step_text(fn, parsed_args), duration_s=30.0, dry_run=op.input.dry_run)
                 result, img_b64 = dispatch_tool(op, flm, fn, parsed_args)
                 print(f"  <- {result[:200]}{'...' if len(result) > 200 else ''}")
                 messages.append({

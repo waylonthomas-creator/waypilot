@@ -47,7 +47,7 @@ def set_emergency_stop(stopped: bool, reason: str = "") -> dict[str, Any]:
     publish_toast(
         f"EMERGENCY STOP ACTIVE ({reason or 'hotkey'}) — Press ⌃⌥U (Ctrl+Win+U) to resume"
         if stopped
-        else "Waypilot RESUMED (ARMED)",
+        else "Resumed",
         level="danger" if stopped else "ok",
         duration_s=4.0,
     )
@@ -83,13 +83,30 @@ def publish_click_target(x: int, y: int, label: str = "", duration_s: float = 0.
         }
 
 
-def publish_toast(message: str, level: str = "info", duration_s: float = 3.0) -> None:
+def publish_toast(message: str, level: str = "info", duration_s: float = 3.0, kind: str = "", dry_run: bool = False) -> None:
+    """Show a message in the overlay bar. See bar_view.py for the kinds; by default the level decides."""
+    now = time.time()
     with _edit_overlay() as cur:
         cur["toast"] = {
             "message": message[:320],
             "level": level,
-            "expires_at": time.time() + duration_s,
+            "kind": kind,
+            "dry_run": dry_run,
+            "ts": now,
+            "expires_at": now + duration_s,
         }
+
+
+def request_typing() -> None:
+    """Ask the overlay to open its type box, or to close it if it is open."""
+    with _edit_overlay() as cur:
+        cur["typing_at"] = time.time()
+
+
+def clear_typing_request() -> bool:
+    """Take the request away, and say whether there was one. The overlay does this when it opens the type box."""
+    with _edit_overlay() as cur:
+        return cur.pop("typing_at", None) is not None
 
 
 def publish_npu_badge(badge: str) -> None:
