@@ -247,6 +247,21 @@ def test_closing_a_notice_never_accepts(engine, monkeypatch):
     assert engine.run_goal("Close the cookie notice", False)["final"] == 'Dry run: I would click "Close".'
 
 
+def test_a_cross_closes_only_the_notice_it_stands_beside():
+    notice = text(1, "We use cookies", 100, 500)
+    far, beside, tab = text(2, "X", 900, 900, 12), text(3, "×", 700, 490, 12), text(4, "x", 300, 5, 12)
+    request = "close the cookie notice"
+    assert find(parse(request), screen_items([notice, far, tab])).kind == "none"
+    found = find(parse(request), screen_items([notice, far, tab, beside]))
+    assert (found.kind, found.spot) == ("close", (706, 500))
+    assert "may close the" in click_target.which_one(found, (1000, 1000), True)
+    assert find(parse(request), page_items([{"id": 1, "text": "X", "href": "https://x.com"}])).kind == "none"
+    guard = click_target.ClickGuard()
+    guard.new_request(request, lambda _r: False)
+    guard.saw_screen()
+    assert guard.refusal("click_element", {"element_id": 4}, [notice, tab], (1000, 1000)) and guard.question.endswith("Shall I click it?")
+
+
 def test_choices_and_names_without_a_kind():
     sizes = [text(1, "Small", 10, 10), text(2, "Medium", 100, 10), text(3, "Large", 200, 10), text(4, "Index of Dolphin species", 10, 90)]
     assert [i.id for i in find(parse("choose large"), screen_items(sizes)).items] == [3]

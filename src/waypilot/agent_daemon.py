@@ -1274,7 +1274,7 @@ class WarmAgentEngine:
             raise Cancelled
         if found.kind in ("many", "close"):
             self._clicks.asked(found)
-            question = click_target.which_one(found)
+            question = click_target.which_one(found, getattr(self.op.last_image, "size", (1, 1)), target.closing)
             self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
             return question
         if found.kind == "none" and tool == "click_element" and (name := target.missing_name):
