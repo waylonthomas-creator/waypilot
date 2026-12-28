@@ -1,0 +1,275 @@
+"""Clicks follow a look in the same request, aim at the named words, and are asked about when unclear."""
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+
+from waypilot import agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
+from waypilot.click_target import find, page_items, parse, screen_items
+from waypilot.xdna_vision_client import ScreenElement
+
+
+def text(id_, label, x, y, w=None):
+    w = w or 10 * len(label)
+    letters = tuple(round(x + (i + 0.5) * w / len(label)) for i in range(len(label)))
+    return ScreenElement(id_, "text", label, x + w // 2, y + 10, (x, y, x + w, y + 20), 0.9, letters=letters)
+
+
+def icon(id_, x, y, label="ui_icon"):
+    return ScreenElement(id_, "object", label, x + 15, y + 15, (x, y, x + 30, y + 30), 0.9)
+
+
+SCREEN = [
+    text(1, "Donate", 100, 10), text(2, "Create account", 200, 10), text(3, "Log in", 400, 10), icon(4, 500, 5),
+    text(5, "Cats live with human beings and other animals", 100, 60),
+    text(6, "Alpha report", 100, 100), text(7, "Delete", 300, 100), text(8, "Beta report", 100, 140), text(9, "Delete", 300, 140),
+    text(10, "Pullrequests", 100, 200), text(11, "Erase all files", 100, 240), text(12, "Doc", 100, 280), icon(13, 100, 320, "ui_icon:Settings"),
+]
+
+
+@pytest.mark.parametrize("request_,name,extra", [
+    ("Click Log in.", "log in", {}), ("Please click on the Donate button", "donate button", {}),
+    ("Double-click Modules", "modules", {"double": True}), ("right click the Doc folder", "doc folder", {"button": "right"}),
+    ("press the Search button", "search button", {}), ("Open the Doc folder", "doc folder", {"opening": True}),
+    ("click Log in on this page", "log in", {"on_page": True}), ("okay, now tap Save", "save", {}),
+])
+def test_parse(request_, name, extra):
+    t = parse(request_)
+    assert t.tries[0].name.lower() == name
+    assert {k: getattr(t, k) for k in ("double", "opening", "on_page")} == {"double": False, "opening": False, "on_page": False} | {k: v for k, v in extra.items() if k != "button"}
+    assert t.button == extra.get("button", "left")
+
+
+@pytest.mark.parametrize("request_", [
+    "press enter", "open Dolphin", "open the Downloads folder", "open a new tab", "how do I click Save?", "scroll down",
+    "select all", "press control s", "don't click Save", "what did you click?",
+])
+def test_not_a_click(request_):
+    assert parse(request_) is None
+
+
+@pytest.mark.parametrize("request_,kind,at", [
+    ("click login", "one", (430, 20)), ("click human beings", "one", (310, 70)), ("open the doc folder", "one", (115, 290)),
+    ("click the pull requests tab", "one", (160, 210)), ("click settings", "one", (115, 335)), ("click the create acount link", "one", (270, 20)),
+    ("click Delete", "many", None), ("click the second Delete button", "one", (330, 150)), ("click the last delete", "one", (330, 150)),
+    ("click Delete next to Alpha report", "one", (330, 110)), ("click Delete for beta report", "one", (330, 150)),
+    ("click the third Delete button", "many", None), ("click report", "some", None), ("click erase", "close", None),
+    ("click the checkout button", "none", None), ("click it", "none", None), ("click the button", "none", None),
+])
+def test_find_on_the_screen(request_, kind, at):
+    found = find(parse(request_), screen_items(SCREEN, request_))
+    assert found.kind == kind
+    if at:
+        el = next(e for e in SCREEN if e.id == found.items[0].id)
+        assert (found.items[0].aim(found.name) or (el.cx, el.cy)) == at
+
+
+def test_waypilots_own_words_on_the_screen_are_not_a_target():
+    shown = [text(1, 'Dry run: I would click "Search".', 10, 10), text(2, "Click Search", 10, 40)]
+    assert screen_items(shown, "click Search") == []
+
+
+def test_find_on_a_page():
+    page = page_items([
+        {"id": 1, "text": "Issues", "href": "/issues"}, {"id": 2, "text": "Issues", "href": "/issues"},
+        {"id": 3, "text": "Edit"}, {"id": 4, "text": "Edit", "below": True}, {"id": 5, "text": "Reply"}, {"id": 6, "text": "Reply"},
+    ])
+    assert [find(parse(f"click {n}"), page).kind for n in ("Issues", "Edit", "Reply", "the last Reply")] == ["one", "one", "many", "one"]
+
+
+@pytest.fixture
+def engine(real_actions, set_live, monkeypatch):
+    set_live("false")
+    op = MagicMock()
+    op.return_value.input.dry_run = True
+    monkeypatch.setattr(agent_daemon, "ThreeSpeedOperator", op)
+    monkeypatch.setattr(agent_daemon, "LocalVoiceTTS", MagicMock())
+    monkeypatch.setattr(agent_daemon, "get_window_context_line", lambda: "")
+    monkeypatch.setattr(agent_daemon, "get_outputs", lambda: ["eDP-1"])
+    eng = agent_daemon.WarmAgentEngine()
+    eng.windows = [{"cls": "google-chrome", "caption": "Example - Google Chrome", "active": True}]
+    monkeypatch.setattr(agent_daemon, "list_windows", lambda: eng.windows)
+    monkeypatch.setattr(agent_daemon, "tab_in_window", lambda *_a: None)
+    eng.looks = 0
+
+    def look(op_, _region, **_k):
+        eng.looks += 1
+        op_.last_elements = SCREEN
+        return "Annotated full image", "aW1n"
+
+    monkeypatch.setattr(agent_daemon, "_render_som_image", look)
+
+    def click(element_id, button="left", double=False, words=""):
+        el = next(e for e in SCREEN if e.id == element_id)
+        x, y = click_target.Item(el.label, el.id, (0, 0), el.bbox, el.letters).aim(words) or (el.cx, el.cy)
+        return {"clicked": el.label, "x": x, "y": y, "dry_run": True}
+
+    eng.op.click_element = MagicMock(side_effect=click)
+    eng.op.verify_visual_change.return_value = {}
+    eng.seen = []
+
+    def script(*replies):
+        left = eng.left = list(replies)
+
+        def ask(*_a):
+            eng.seen.append(json.loads(json.dumps(eng.messages)))
+            r = left.pop(0)
+            if isinstance(r, tuple):
+                return {"role": "assistant", "tool_calls": [{"id": str(len(eng.seen)), "function": {"name": r[0], "arguments": json.dumps(r[1])}}]}
+            return {"role": "assistant", "content": r}
+
+        eng._ask_llm = ask
+
+    eng.script = script
+    script()
+    return eng
+
+
+def test_clear_match_is_clicked_without_the_model(engine):
+    assert engine.run_goal("Click Log in.", False)["final"] == 'Dry run: I would click "Log in".'
+    assert engine.op.click_element.call_args.args == (3,) and engine.looks == 1
+    res = engine.run_goal("click human beings", False)
+    assert '"x": 310' in res["log"] and res["final"] == 'Dry run: I would click "human beings".'
+
+
+def test_equal_matches_are_asked_about_and_the_answer_is_used(engine):
+    assert engine.run_goal("click Delete", False)["final"] == 'I see 2 items called "Delete". Which one do you mean, counting from the top?'
+    engine.op.click_element.assert_not_called()
+    assert engine.run_goal("the second one", False)["final"] == 'Dry run: I would click "Delete".'
+    assert engine.op.click_element.call_args.args == (9,) and engine.looks == 2
+    engine.run_goal("click Delete", False)
+    engine.run_goal("the one next to Alpha report", False)
+    assert engine.op.click_element.call_args.args == (7,)
+
+
+def test_no_and_a_new_command_drop_the_question(engine):
+    engine.run_goal("click Delete", False)
+    assert engine.run_goal("no", False)["final"] == "Okay, nothing was done."
+    engine.op.click_element.assert_not_called()
+    assert [m["role"] for m in engine.messages] == ["system"]
+
+
+def test_risky_near_match_needs_a_yes(engine):
+    assert engine.run_goal("click erase", False)["final"] == 'The closest I can find is "Erase all files". Shall I click that?'
+    engine.op.click_element.assert_not_called()
+    engine.run_goal("yes", False)
+    assert engine.op.click_element.call_args.args == (11,)
+
+
+def test_unclear_target_goes_to_the_model_with_a_fresh_look(engine):
+    engine.script(("click_element", {"element_id": 4}), "Done.")
+    assert engine.run_goal("click the gear icon", False)["final"].startswith("Dry run: I would click")
+    assert [m["role"] for m in engine.seen[0]] == ["system", "user", "assistant", "tool", "user"] and engine.looks == 1
+
+
+def test_click_without_a_look_is_refused(engine):
+    engine.run_goal("Click Log in.", False)
+    engine.op.click_element.reset_mock()
+    engine.script(("click_element", {"element_id": 3}), ("click_xy", {"x": 430, "y": 20}), ("browser_click", {"wp_id": 3}), "Done.")
+    assert engine.run_goal("start the login for me", False)["final"].startswith("That did not work. Not done:")
+    engine.op.click_element.assert_not_called()
+    engine.op.input.click_abs.assert_not_called()
+
+
+def test_an_action_makes_the_look_out_of_date(engine):
+    engine.script(("see_screen", {}), ("click_element", {"element_id": 1}), ("click_element", {"element_id": 3}), "Done.")
+    engine.run_goal("sort out the donation for me", False)
+    engine.op.click_element.assert_called_once()
+
+
+def test_other_text_than_the_user_named_is_refused(engine):
+    engine.script(("click_element", {"element_id": 1}), ("click_xy", {"x": 430, "y": 20}), "I can't find a checkout button here.")
+    assert engine.run_goal("click the checkout button", False)["final"] == "I can't find a checkout button here."
+    engine.op.click_element.assert_not_called()
+    engine.op.input.click_abs.assert_not_called()
+
+
+def test_position_given_by_the_user_needs_no_look():
+    guard = click_target.ClickGuard()
+    guard.new_request("click at 500, 300", lambda _r: False)
+    assert guard.refusal("click_xy", {"x": 500, "y": 300}, []) is None
+    assert guard.refusal("click_xy", {"x": 501, "y": 300}, []) is not None
+
+
+def test_open_folder_on_a_page_is_a_click(engine):
+    assert engine.run_goal("Open the Doc folder", False)["final"] == 'Dry run: I would click "Doc".'
+    engine.windows = [{"cls": "org.kde.konsole", "caption": "~", "active": True}]
+    engine.script(("launch_app", {"query": "dolphin"}), "ok")
+    assert engine.run_goal("Open the Doc folder", False)["final"] == "Dry run: I would open dolphin."
+
+
+def test_chrome_tools_are_used_when_its_page_is_in_front(engine, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "tab_in_window", lambda *_a: "tab1")
+    asked = MagicMock(return_value={"ok": True, "elements": [{"id": 1, "text": "Donate"}, {"id": 2, "text": "Log in"}]})
+    monkeypatch.setattr(agent_daemon, "browser_get_elements", asked)
+    res = engine.run_goal("Click Log in", False)
+    assert res["final"] == 'Dry run: I would click "Log in" in Chrome.' and engine.looks == 0
+    assert '"would_browser_click": 2' in res["log"] and asked.call_args.kwargs["tab_query"] == "tab1"
+    engine.run_goal("click Create account", False)  # not on the page, but on the screen
+    assert engine.looks == 1 and engine.op.click_element.call_args.args == (2,)
+
+
+def test_window_is_matched_to_its_page(monkeypatch):
+    pages = [{"id": "a", "title": "Issues"}, {"id": "b", "title": "Issues · python/cpython"}, {"id": "c", "title": "Same"}, {"id": "d", "title": "Same"}]
+    monkeypatch.setattr(browser_cdp, "_fetch_raw_pages", lambda _b: pages)
+    got = [browser_cdp.tab_in_window(c) for c in ("Issues - Google Chrome", "Issues · python/cpython - Google Chrome", "Same - Google Chrome", "Mail - Google Chrome")]
+    assert got == ["a", "b", None, None]
+
+
+# --- reading ------------------------------------------------------------------
+
+
+def ocr_line(chars, start, step=10, y=(0, 20)):
+    """An OCR result whose letters stand at the given places."""
+    boxes = [[[x, y[0]], [x + step - 2, y[0]], [x + step - 2, y[1]], [x, y[1]]] for x in start]
+    x2 = start[-1] + step
+    return [[[start[0], y[0]], [x2, y[0]], [x2, y[1]], [start[0], y[1]]], chars, 0.9, boxes, list(chars), [0.9] * len(chars)]
+
+
+def test_line_is_split_at_wide_gaps_only():
+    image = np.full((20, 200, 3), 255, np.uint8)
+    start = [0, 10, 24, 34, 60, 70]  # "ab cd", then a gap, then "ef"
+    for x in start:
+        image[5:15, x:x + 8] = 0
+    items = ocr_lines.split_line(image, ocr_line("abcdef", start))
+    assert [i.text for i in items] == ["abcd", "ef"]
+    assert items[1].bbox[0] >= 58 and items[1].letters == (64, 74)
+    assert [i.text for i in ocr_lines.split_line(image, ocr_line("abcdef", start)[:3])] == ["abcdef"]  # no letter positions
+
+
+def test_neighbouring_links_are_separate_targets():
+    rapid = pytest.importorskip("rapidocr_onnxruntime")
+    if isinstance(rapid, MagicMock):
+        pytest.skip("OCR is not installed")
+    from PIL import ImageFont
+
+    image = Image.new("RGB", (900, 200), "white")
+    draw, font, x = ImageDraw.Draw(image), ImageFont.load_default(22), 40
+    places = {}
+    for word in ("Donate", "Create account", "Log in"):
+        w = int(draw.textlength(word, font=font))
+        draw.text((x, 80), word, fill="black", font=font)
+        places[word] = (x, x + w)
+        x += w + 18
+    op = MagicMock()
+    op.parser.ocr = rapid.RapidOCR(use_cls=False)
+    elements, _ms = qwen4_agent._detect_ocr_region(op, image, (0, 0, 900, 200))
+    for word, (x1, x2) in places.items():
+        found = find(parse(f"click {word}"), screen_items(qwen4_agent._merge_npu_and_ocr([], elements)))
+        assert found.kind == "one" and x1 < found.items[0].order[1] < x2
+
+
+def test_name_that_was_split_is_still_found():
+    parts = [text(1, "Log", 100, 10), text(2, "in", 137, 12), text(3, "Log", 100, 90), text(4, "out", 400, 90)]
+    found = find(parse("click Log in"), screen_items(parts))
+    assert (found.kind, [i.id for i in found.items]) == ("one", [1])
+
+
+def test_texts_in_one_box_stay_separate():
+    group = ScreenElement(0, "object", "ui_icon", 250, 20, (90, 0, 480, 40), 0.9)
+    merged = qwen4_agent._merge_npu_and_ocr([group, icon(0, 500, 100)], [*SCREEN[:3], text(0, "OK", 505, 105)])
+    assert sorted(e.label for e in merged) == ["Create account", "Donate", "Log in", "ui_icon", "ui_icon:OK"]

@@ -28,6 +28,7 @@ from PIL import Image, ImageDraw
 from waypilot.config import load_config
 from waypilot.control_bus import publish_dev_boxes, publish_toast, temporarily_hide_dev_boxes
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.ocr_lines import read_items
 from waypilot.reflex_engine import ThreeSpeedOperator
 
 SYSTEM_PROMPT = """You are a fast, precise local Linux KDE desktop & game control operator running on Qwen4-35B-A3B.
@@ -277,13 +278,13 @@ def _detect_ocr_region(
     img: Image.Image,
     crop_box: tuple[int, int, int, int],
 ) -> tuple[list[Any], float]:
-    """Run fast Zen 5 RapidOCR on crop_box (downscaled <=1280px wide) and return full-screen ScreenElements."""
+    """Run fast Zen 5 RapidOCR on crop_box (downscaled <=1920px wide) and return full-screen ScreenElements."""
     from waypilot.xdna_vision_client import ScreenElement
 
     cx1, cy1, cx2, cy2 = crop_box
     sub = img.crop(crop_box).convert("RGB")
     sw, sh = sub.size
-    max_w = 1920 if sw > 2560 else 1280  # text on a 4K monitor is unreadable at a third of its size
+    max_w = 1920  # small text is unreadable below this
     if sw > max_w:
         scale = max_w / sw
         ocr_img = sub.resize((max_w, max(1, int(sh * scale))), Image.Resampling.BILINEAR)
@@ -293,30 +294,23 @@ def _detect_ocr_region(
         inv = 1.0
 
     t0 = time.perf_counter()
-    ocr_res, _ = op.parser.ocr(np.asarray(ocr_img))
+    items = read_items(op.parser.ocr, np.asarray(ocr_img), inv, (cx1, cy1))
     ocr_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     out: list[ScreenElement] = []
-    if not ocr_res:
-        return out, ocr_ms
-
-    for box, text, score in ocr_res:
-        txt = str(text).strip()
-        if not txt or float(score) < 0.55:
-            continue
-        xs = [cx1 + int(pt[0] * inv) for pt in box]
-        ys = [cy1 + int(pt[1] * inv) for pt in box]
-        x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+    for item in items:
+        x1, y1, x2, y2 = item.bbox
         if (x2 - x1) < 8 or (y2 - y1) < 8:
             continue
         out.append(ScreenElement(
             id=0,
             kind="text",
-            label=txt[:64],
+            label=item.text[:160],
             cx=(x1 + x2) // 2,
             cy=(y1 + y2) // 2,
-            bbox=(x1, y1, x2, y2),
-            score=float(score),
+            bbox=item.bbox,
+            score=item.score,
+            letters=item.letters[:160],
         ))
     return out, ocr_ms
 
@@ -338,9 +332,11 @@ def _merge_npu_and_ocr(npu_elements: list[Any], ocr_elements: list[Any]) -> list
         for el in npu_elements
     ]
 
+    inside: dict[int, list[ScreenElement]] = {}  # the texts within each icon box
+    boxes = list(merged)
     for ocr_el in ocr_elements:
         matched_parent: ScreenElement | None = None
-        for obj in merged:
+        for obj in boxes:
             if obj.kind != "object":
                 continue
             ox1, oy1, ox2, oy2 = obj.bbox
@@ -351,10 +347,15 @@ def _merge_npu_and_ocr(npu_elements: list[Any], ocr_elements: list[Any]) -> list
                 matched_parent = obj
                 break
         if matched_parent is not None:
-            if matched_parent.label == "ui_icon":
-                matched_parent.label = f"ui_icon:{ocr_el.label[:28]}"
+            inside.setdefault(id(matched_parent), []).append(ocr_el)
         else:
             merged.append(ocr_el)
+    for box in boxes:
+        texts = inside.get(id(box), [])
+        if len(texts) == 1 and box.label == "ui_icon":
+            box.label = f"ui_icon:{texts[0].label[:64]}"
+        elif len(texts) > 1:  # a group, such as a row of links: each text is a target of its own
+            merged.extend(texts)
 
     merged.sort(key=lambda el: (el.bbox[1] // 36, el.bbox[0]))
     for idx, el in enumerate(merged, start=1):
