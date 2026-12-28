@@ -254,9 +254,17 @@ def _joined(name: str, items: list[Item]) -> list[Item]:
 def find(target: Target, items: list[Item]) -> Found:
     """The best match for the target among these items."""
     if target.closing:
-        shut = _distinct(i for i in items if key(i.label) in _CLOSES or i.label.strip().lower() in _CROSS)
+        shut = _distinct(i for i in items if key(i.label) in _CLOSES)
         if shut:
             return Found("one" if len(shut) == 1 else "many", shut, shut[0].label)
+        # A cross can also close a tab, or be a link to X. It must stand beside the notice, and needs a yes.
+        near = [i.bbox for i in items if i.bbox and any(_contains(w, i.label) for w in content_words(target.words))]
+        cross = _distinct(
+            i for i in items if i.bbox and i.label.strip().lower() in _CROSS
+            and any(b[1] - 80 <= (i.bbox[1] + i.bbox[3]) // 2 <= b[3] + 80 and b[0] - 80 <= i.bbox[0] <= b[2] + 800 for b in near)
+        )
+        if len(cross) == 1 and (b := cross[0].bbox):
+            return Found("close", cross, target.words, ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2))
         refuse = _distinct(i for i in items if key(i.label) in _REJECTS)
         return Found("close", refuse, refuse[0].label) if len(refuse) == 1 else Found("none")
     for t in target.tries:
@@ -329,7 +337,11 @@ def visible_text(element: Any) -> str:
     return label.partition(":")[2] if label.startswith("ui_icon:") else ""
 
 
-def which_one(found: Found) -> str:
+def which_one(found: Found, size: tuple[int, int] = (1, 1), closing: bool = False) -> str:
+    if found.spot:
+        place = f"the item {where_on_screen(found.spot, size)} of the screen"
+        what = f'{place} may close the "{found.name}"' if closing else f'"{found.name}" may be {place}'
+        return f"I can't read a name on it, but {what}. Shall I click it?"
     if found.kind == "close":
         return f'The closest I can find is "{found.items[0].label[:60]}". Shall I click that?'
     return f'I see {len(found.items)} items called "{found.items[0].label[:40]}". Which one do you mean, counting from the top?'
@@ -420,6 +432,10 @@ class ClickGuard:
         for serious in (_AGREES, _RISKY):
             if (m := serious.search(label)) and len(label.split()) <= 6 and m[0].lower() not in said and not (target and any(key(t.name) == key(label) for t in target.tries)):
                 return self._ask(label, None, size)
+        if target and target.closing:
+            if key(label) in _CLOSES:
+                return None
+            return self._ask("" if spot and len(key(label)) < 2 else label or "an item without a name", spot if len(key(label)) < 2 else None, size)
         if target is None or not target.tries:
             return None
         if len(key(label)) < 2 and label.strip().lower() not in _CROSS:
@@ -439,9 +455,6 @@ class ClickGuard:
     def _ask(self, label: str, spot: tuple[int, int] | None, size: tuple[int, int]) -> str:
         words = self.target.words if self.target else ""
         found = Found("close", [Item(label, 0, (0, 0))], label or words, spot)
-        if spot:
-            self.question = f'I can\'t read a name on it, but "{words}" may be the item {where_on_screen(spot, size)} of the screen. Shall I click it?'
-        else:
-            self.question = which_one(found)
+        self.question = which_one(found, size, bool(self.target and self.target.closing))
         self.asked(found)
         return "Not clicked: the user has to confirm this first."
