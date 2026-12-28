@@ -13,15 +13,41 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
+from waypilot import click_target
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import load_config
+from waypilot.desktop_ops import wrong_window
 from waypilot.input_ctrl import InputController
 from waypilot.ring_buffer import DebugRingBuffer
 from waypilot.xdna_vision_client import FastScreenParser, ScreenElement
 
 ATSPI_HELPER = Path(__file__).resolve().parent / "atspi_helper.py"
+
+
+REFLEX_STEP_FIELDS = {
+    "wait_ms": ("ms",),
+    "hold_key": ("key",),
+    "click_label": ("contains",),
+    "click_xy": ("x", "y"),
+    "move_rel": ("dx", "dy"),
+    "type": ("text",),
+}
+
+
+def check_reflex_steps(steps: list[Any]) -> str | None:
+    """Describe the first invalid step, or return None. Checked before anything runs."""
+    for i, step in enumerate(steps, start=1):
+        op = step.get("op") if isinstance(step, dict) else None
+        if op not in REFLEX_STEP_FIELDS:
+            valid = "; ".join(f"{k}({', '.join(v)})" for k, v in REFLEX_STEP_FIELDS.items())
+            return f"Step {i} has unknown op {op!r}. Nothing was run. Valid ops and required fields: {valid}"
+        missing = [f for f in REFLEX_STEP_FIELDS[op] if f not in step]
+        if missing:
+            return f"Step {i} ({op}) lacks {', '.join(missing)}. Nothing was run."
+    return None
 
 
 def query_atspi_elements() -> tuple[list[dict[str, Any]], float]:
@@ -39,6 +65,21 @@ def query_atspi_elements() -> tuple[list[dict[str, Any]], float]:
     except Exception:
         pass
     return [], 0.0
+
+
+def changed_around(before: Image.Image, after: Image.Image, at: tuple[int, int]) -> bool:
+    """Whether something changed near a click, apart from the mouse pointer itself."""
+    if before.size != after.size:
+        return True
+    x, y = at
+    box = (max(0, x - 400), max(0, y - 300), min(before.width, x + 400), min(before.height, y + 300))
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return False
+    a, b = (np.asarray(i.crop(box).convert("L"), dtype=np.int16) for i in (before, after))
+    changed = np.abs(a - b) > 25
+    left, top = x - box[0], y - box[1]
+    changed[max(0, top - 16):top + 64, max(0, left - 16):left + 64] = False  # the pointer
+    return int(changed.sum()) >= 60
 
 
 class ScreenDiffTracker:
@@ -108,7 +149,7 @@ class ThreeSpeedOperator:
         cap_ms = 0.0
         if image is None:
             image, cap_ms = self.capturer.capture(active_window=active_window)
-            self.input.screen_width, self.input.screen_height = image.size
+            self.input.frame = self.capturer.last_frame
 
         delta = compute_frame_delta(self.last_image, image)
 
@@ -127,6 +168,7 @@ class ThreeSpeedOperator:
                     cx=a["cx"], cy=a["cy"],
                     bbox=(x1, y1, x2, y2),
                     score=1.0,
+                    clickable=False,  # Wayland apps do not know where on the screen they are
                 ))
                 next_id += 1
         timings["capture_ms"] = cap_ms
@@ -190,11 +232,49 @@ class ThreeSpeedOperator:
                 return e
         raise KeyError(f"Element id={element_id} not in last observation (have {len(self.last_elements)})")
 
-    def click_element(self, element_id: int, button: str = "left", double: bool = False) -> dict[str, Any]:
+    def click_element(self, element_id: int, button: str = "left", double: bool = False, words: str = "") -> dict[str, Any]:
+        """words: click on these words if they are only a part of the element's text."""
         el = self.find_element(element_id)
-        rec = self.input.click_abs(el.cx, el.cy, button=button, double=double, label=f"[{el.id}] {el.label}")
+        if not el.clickable:
+            raise ValueError(f"Element [{el.id}] {el.label!r} has no known screen position. Use see_screen and click the box or its coordinates.")
+        x, y = click_target.Item(el.label, el.id, (0, 0), el.bbox, tuple(el.letters)).aim(words) or (el.cx, el.cy)
+        rec = self.input.click_abs(x, y, button=button, double=double, label=f"[{el.id}] {el.label}")
         self.ring.record(None, [], 0.0, action={"action": rec.action, "params": rec.params, "target": el.label})
-        return {"clicked": el.label, "x": el.cx, "y": el.cy, "dry_run": rec.dry_run}
+        return {"clicked": click_target.visible_text(el) or "the icon", "x": x, "y": y, "dry_run": rec.dry_run}
+
+    def ensure_npu_connected(self) -> None:
+        """Reconnect the NPU sidecar if it was started after this process."""
+        det = self.parser.detector
+        if det is not None and not (self.parser.npu_detector_connected and getattr(det, "is_ready", True)):
+            self.parser.npu_detector_connected = self.parser.detector.connect()
+
+    def verify_visual_change(self, before_img: Image.Image | None, at: tuple[int, int] | None = None) -> dict[str, Any]:
+        """Quick 3 ms PipeWire check after an action to verify the screen actually reacted."""
+        if self.input.dry_run or before_img is None:
+            return {}
+        time.sleep(0.14)
+        after_pw = self.capturer._try_pipewire_shm()
+        if after_pw is None:
+            return {}
+        after_img, _ = after_pw
+        delta = round(compute_frame_delta(before_img, after_img), 4)
+        if delta < 0.002 and at is not None:
+            # A tick or an opened list is too small for that comparison, and slower than the first look.
+            time.sleep(0.2)
+            later = self.capturer._try_pipewire_shm()
+            if later is None or not changed_around(before_img, later[0], at):
+                return {"screen_changed": "unclear", "note": "A small change under the pointer cannot be seen this way. Look before you click again: a second click can undo the first."}
+            return {"screen_changed": True, "frame_delta": delta}
+        return {"screen_changed": delta >= 0.002, "frame_delta": delta}
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 260) -> dict[str, Any]:
+        """Drag from (x1, y1) to (x2, y2) and report whether the screen reacted."""
+        before = self.capturer._try_pipewire_shm()
+        before_img = before[0] if before else self.last_image
+        rec = self.input.drag_abs(x1, y1, x2, y2, duration_ms=duration_ms)
+        res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
+        res.update(self.verify_visual_change(before_img))
+        return res
 
     def inspect_crop_b64(self, element_id: int, pad: int = 16) -> dict[str, Any]:
         """Escape hatch: return only a tight base64 PNG crop for VLM inspection."""
@@ -222,15 +302,17 @@ class ThreeSpeedOperator:
           - {"op": "click_label", "contains": "PLAY", "include_ocr": true}
           - {"op": "click_xy", "x": 500, "y": 400}
           - {"op": "move_rel", "dx": 120, "dy": 0, "steps": 6}
-          - {"op": "type", "text": "hello"}
+          - {"op": "type", "text": "hello", "window": "kate"}
         """
+        if (problem := check_reflex_steps(steps)) is not None:
+            raise ValueError(problem)
         log: list[dict[str, Any]] = []
         t_start = time.perf_counter()
         for it in range(max(1, max_iterations)):
             for idx, step in enumerate(steps):
                 op = step.get("op")
                 if op == "wait_ms":
-                    time.sleep(max(0.0, float(step.get("ms", 100)) / 1000.0))
+                    self.input._sleep(max(0.0, float(step.get("ms", 100)) / 1000.0))
                     log.append({"iter": it, "step": idx, "op": op, "ok": True})
                 elif op == "hold_key":
                     rec = self.input.hold_key(str(step["key"]), int(step.get("hold_ms", 100)))
@@ -250,11 +332,13 @@ class ThreeSpeedOperator:
                 elif op == "click_label":
                     needle = str(step["contains"]).lower()
                     obs = self.observe(include_ocr=bool(step.get("include_ocr", True)), note=f"find:{needle}")
-                    match = next((e for e in self.last_elements if needle in e.label.lower()), None)
+                    fits = [e for e in self.last_elements if e.clickable and needle in e.label.lower()]
+                    exact = [e for e in fits if click_target.key(click_target.visible_text(e)) == click_target.key(needle)]
+                    match = next(iter(exact or fits), None)
                     if match is None:
                         log.append({"iter": it, "step": idx, "op": op, "contains": needle, "ok": False, "error": "not_found"})
                         return {"status": "target_not_found", "elapsed_ms": round((time.perf_counter() - t_start) * 1000, 1), "log": log}
-                    res = self.click_element(match.id)
+                    res = self.click_element(match.id, words=needle)
                     log.append({"iter": it, "step": idx, "op": op, "ok": True, **res})
                 elif op == "click_xy":
                     rec = self.input.click_abs(int(step["x"]), int(step["y"]), button=str(step.get("button", "left")))
@@ -263,6 +347,8 @@ class ThreeSpeedOperator:
                     rec = self.input.move_rel(int(step["dx"]), int(step["dy"]), steps=int(step.get("steps", 4)))
                     log.append({"iter": it, "step": idx, "op": op, "ok": True, "dry_run": rec.dry_run})
                 elif op == "type":
+                    if step.get("window") and not self.input.dry_run and (why := wrong_window(str(step["window"]))):
+                        raise ValueError(why)
                     rec = self.input.type_text(str(step["text"]))
                     log.append({"iter": it, "step": idx, "op": op, "ok": True, "dry_run": rec.dry_run})
                 else:

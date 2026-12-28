@@ -12,15 +12,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
+from PIL import Image
 
+from waypilot import action_check, click_target, quick_commands, screen_guard
 from waypilot.browser_cdp import (
     browser_click,
     browser_fill,
@@ -29,25 +34,77 @@ from waypilot.browser_cdp import (
     browser_navigate,
     browser_read_page,
     browser_switch_tab,
+    tab_in_window,
 )
 from waypilot.capture import compute_frame_delta
-from waypilot.config import load_config
+from waypilot.close_guard import CloseGuard, front_window_keys
+from waypilot.config import live_execution_allowed, load_config
 from waypilot.control_bus import (
     is_dev_overlay_enabled,
     is_emergency_stopped,
+    publish_dev_boxes,
     publish_toast,
     set_dev_overlay,
 )
-from waypilot.desktop_ops import focus_window, get_window_context_line, launch_app, list_windows, open_url, show_desktop
+from waypilot.cross_finder import find_crosses
+from waypilot.desktop_ops import (
+    APP_ALIASES,
+    _scan_desktop_entries,
+    focus_window,
+    get_active_window,
+    get_volume,
+    get_window_context_line,
+    launch_app,
+    list_windows,
+    open_url,
+    set_level,
+    wrong_window,
+)
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.frame_finder import icon_middle, is_framed
+from waypilot.level_guard import LevelGuard
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
+from waypilot.monitors import switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
-from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
+from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
+from waypilot.system_info import system_info
 from waypilot.voice_tts import LocalVoiceTTS
 from waypilot.workflows import delete_workflow, list_workflows, run_workflow, save_workflow
+from waypilot.xdna_vision_client import ScreenElement
 
 SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "waypilot-agentd.sock"
 LOG_FILE = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
+HISTORY_LOG_FILE = LOG_FILE.with_name("agent_history.log")
+HISTORY_LOG_MAX_BYTES = 1_000_000
+
+# Actions after which the numbers and positions seen before are still right.
+NOT_ON_SCREEN = {"set_level", "remember_fact", "forget_fact", "save_workflow", "delete_workflow"}
+
+LLM_ATTEMPTS = 3
+LLM_SLOW_SECONDS = 6.0  # after this, say that the model is still busy
+LOOK_EXPIRES_SECONDS = 10.0  # after a longer wait, check that the screen is still the one that was looked at
+LLM_RESTART_SECONDS = 15.0  # how long to wait for a model server that crashed or restarts
+RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a malformed tool call
+SERVER_CRASHED = re.compile(r"data_loss|page fault|gpu|terminated|connection|disconnected|not (ready|loaded|running)|loading", re.I)
+
+DRY_RUN_NOTE = (
+    "[Mode] DRY RUN: tools only report what they would do. Nothing opens, clicks or types. "
+    "Say what you would do, and never say that it happened. Only switch_monitor, remember_fact and "
+    "forget_fact really work now: say that those were done."
+)
+VOICE_NOTE = (
+    "[Voice] This request was transcribed from speech, so words can be misheard. Prefer the reading that "
+    "matches an app, window or saved workflow name. If it still makes no sense, ask instead of acting."
+)
+
+
+class OutOfTime(Exception):
+    """The request used up the time allowed for one command."""
+
+
+class Cancelled(Exception):
+    """The user stopped this request or replaced it with a newer one."""
 
 AGENT_SYSTEM_PROMPT = """You are Waypilot, a fast, smooth local Linux KDE desktop co-pilot on Qwen4-35B-A3B.
 
@@ -56,7 +113,11 @@ Choose the fastest tool for each job:
    - Open an app -> `launch_app(query="chrome" | "files" | "terminal" | "settings" | ...)`
    - Switch to an open app -> check the auto-injected `[Desktop Context]` (or call `list_windows()`) and call `focus_window(query=...)`
    - Open a website -> `open_url(url="https://...")`
-   - Enter text / URLs / symbols -> `paste_text(text="...")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
+   - Enter text / URLs / symbols -> `paste_text(text="...", window="chrome")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
+   - Typing always needs `window=` naming the app that should receive it. If it is refused, call `focus_window` first. Never type a shell command unless a terminal is the named window.
+   - Screen brightness or sound volume -> `set_level(setting="brightness" | "volume", percent=50)` or `change=-10` ("down by 10" is change=-10, "down to 10" is percent=10). Never use a terminal for these. If it is refused, ask the user as it says.
+   - Processes, CPU, memory, disk space, battery or power profile -> `system_info()` (it cannot change them). Never look for these on the screen.
+   - See or use the other monitor -> `switch_monitor(monitor="other" | "built-in" | "HDMI-A-1")`, only if the user asks for another screen. If it says that KDE is asking the user, tell them and stop.
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
    - Drag/drop -> `drag(x1, y1, x2, y2)`
    - Shortcuts -> `hold_key(key="enter" | "esc" | "ctrl+l" | "ctrl+t" | "super" | ...)`
@@ -71,13 +132,52 @@ Choose the fastest tool for each job:
    - When the user asks to save or run a repeatable routine -> `save_workflow(name, description, steps)` / `list_workflows()` / `run_workflow(name)` / `delete_workflow(name)`.
 5. VISUAL CLICKING (PipeWire ~3 ms + XDNA 2 NPU OmniParser 640 + parallel RapidOCR):
    - Call `see_screen(region="full" | "top" | "taskbar" | "left_sidebar")`. It returns an annotated image with **cyan NPU icon boxes**, **green OCR text/search-bar boxes** (e.g. `"Search Amazon"`), **red click-center dots**, AND **both Top X & Left Y pixel rulers + faint grid**.
+   - Every click needs a fresh `see_screen` (or `browser_get_elements` for `browser_click`) in the same request; numbers from earlier requests are refused. If several things fit equally well, ask which one. If nothing fits, say so and do not click something else.
    - Prefer `click_element(id)` whenever a cyan or green box's red dot sits on your target; otherwise read exact X from the top ruler and Y from the left ruler and call `click_xy(x, y)`.
    - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
-   - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected a reaction, call `see_screen` once and retry accurately.
-7. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
+   - Actions return `screen_changed` (`frame_delta`). If an action had `screen_changed: false` or "unclear" when you expected a reaction, call `see_screen` once. Click again only if the picture shows that the click did not work.
+7. DO ONLY WHAT WAS ASKED: decide quickly, and do not try unrelated tools. If no tool can do the request, say so at once.
+8. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
 
 DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "switch_monitor",
+            "description": "Choose which monitor see_screen and clicks cover. Only when the user asks for another screen.",
+            "parameters": {
+                "type": "object",
+                "properties": {"monitor": {"type": "string", "description": "'other', 'built-in', or a name such as 'HDMI-A-1'"}},
+                "required": ["monitor"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_level",
+            "description": "Set screen brightness or sound volume. Give percent for a level, or change for a step up or down.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "setting": {"type": "string", "enum": ["brightness", "volume"]},
+                    "percent": {"type": "integer"},
+                    "change": {"type": "integer", "description": "e.g. -10 for a bit lower"},
+                    "monitor": {"type": "string", "description": "Brightness only: 'built-in', 'HDMI' or 'all', if the user names a screen. Omit it for the watched screen."},
+                },
+                "required": ["setting"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "system_info",
+            "description": "Read process count, CPU, memory, disk space, battery and power profile, with the busiest and largest programs.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -244,9 +344,10 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "text": {"type": "string"},
+                    "window": {"type": "string", "description": "App or title of the window that must be active, e.g. 'konsole'"},
                     "press_enter": {"type": "boolean", "default": False},
                 },
-                "required": ["text"],
+                "required": ["text", "window"],
             },
         },
     },
@@ -257,8 +358,11 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
             "description": "Type ASCII text character-by-character into the focused field (use paste_text for faster input).",
             "parameters": {
                 "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
+                "properties": {
+                    "text": {"type": "string"},
+                    "window": {"type": "string", "description": "App or title of the window that must be active, e.g. 'konsole'"},
+                },
+                "required": ["text", "window"],
             },
         },
     },
@@ -296,11 +400,18 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_reflex_procedure",
-            "description": "Execute a compiled-once sequence of steps at native NPU+CPU speed without per-step LLM calls.",
+            "description": "Run several steps without a model call for each. Fields per op: wait_ms(ms), hold_key(key, hold_ms), click_label(contains), click_xy(x, y), move_rel(dx, dy), type(text, window). It cannot open or focus apps.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "steps": {"type": "array", "items": {"type": "object"}},
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"op": {"type": "string", "enum": list(REFLEX_STEP_FIELDS)}},
+                            "required": ["op"],
+                        },
+                    },
                     "max_iterations": {"type": "integer", "default": 1},
                 },
                 "required": ["steps"],
@@ -535,8 +646,23 @@ class WarmAgentEngine:
         self.http = httpx.Client(timeout=120.0)
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
         self._run_lock = threading.Lock()
-        self._cancel_event = threading.Event()
+        self._cancel_event = threading.Event()  # belongs to the newest request
+        self._cancel_lock = threading.Lock()
+        self._active_cancel = self._cancel_event  # belongs to the request that is running
+        self._deadline = float("inf")
+        self._send_thinking_switch = not self.cfg.llm.thinking
         self._busy = False
+        self._levels = LevelGuard()
+        self._closing = CloseGuard()
+        self._screens = screen_guard.ScreenGuard()
+        self._clicks = click_target.ClickGuard()
+        self._look: list[dict[str, Any]] = []  # a look taken for the model before it answers a click request
+        self._was_action = False  # the previous request asked for an action
+        self._was_question = False  # and Waypilot answered it with a question
+        self._own_question = False  # which came from Waypilot's code, so that "no" always means: do nothing
+        self._before_question: list[dict[str, Any]] | None = None  # the history before that request
+        self._last_execute: bool | None = None
+        self._level_reports: list[str] = []
         self._warm_npu()
         if self.cfg.control.dev_overlay:
             set_dev_overlay(True, clear_boxes=False)
@@ -556,15 +682,26 @@ class WarmAgentEngine:
         except Exception:
             pass
 
-    def reset_memory(self) -> None:
-        self._cancel_event.set()
+    def _supersede(self) -> threading.Event:
+        """Cancel every earlier request and return a cancel flag for a new one.
+
+        Each request has its own flag, so starting one can never un-cancel another.
+        """
+        with self._cancel_lock:
+            self._cancel_event.set()
+            self._cancel_event = threading.Event()
+            cancel = self._cancel_event
         self.tts.stop_speaking()
+        return cancel
+
+    def reset_memory(self) -> None:
+        self._supersede()
         with self._run_lock:
             self.messages = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
-            self._cancel_event.clear()
 
     def cancel(self) -> None:
-        self._cancel_event.set()
+        with self._cancel_lock:
+            self._cancel_event.set()
         self.tts.stop_speaking()
 
     def stop_tts(self) -> None:
@@ -587,22 +724,64 @@ class WarmAgentEngine:
                 rest.pop(0)
         self.messages = [sys_msg, *rest]
 
-    def _verify_visual_change(self, before_img) -> dict[str, Any]:
-        """Quick 3 ms PipeWire check after an action to verify the screen actually reacted."""
-        if self.op.input.dry_run or before_img is None:
-            return {}
-        time.sleep(0.14)
-        after_pw = self.op.capturer._try_pipewire_shm()
-        if after_pw is None:
-            return {}
-        after_img, _ = after_pw
-        delta = round(compute_frame_delta(before_img, after_img), 4)
-        return {"screen_changed": delta >= 0.002, "frame_delta": delta}
+    def _set_level(self, args: dict[str, Any]) -> dict[str, Any]:
+        setting = str(args.get("setting", ""))
+        percent = None if args.get("percent") is None else int(args["percent"])
+        change = None if args.get("change") is None else int(args["change"])
+        if (why := self._levels.refusal(setting, percent, change, lambda: get_volume()[0])) is not None:
+            return {"ok": False, "error": why}
+        if self.op.input.dry_run:
+            self._levels.record(setting, None)
+            return {"ok": True, "dry_run": True, "would_set": args}
+        res = set_level(setting, percent=percent, change=change, monitor=str(args.get("monitor") or ""))
+        if res.get("ok"):
+            was = res.get("was_percent")
+            if isinstance(was, dict):
+                was = next(iter(was.values())) if len(was) == 1 else None
+            self._levels.record(setting, was)
+            if "report" in res:
+                self._level_reports.append(res["report"])
+        return res
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
+        if name in ("click_element", "click_xy", "drag", "browser_click", "browser_fill", "run_reflex_procedure"):
+            if (why := self._clicks.refusal(name, args, self.op.last_elements, getattr(self.op.last_image, "size", (1, 1)))) is not None:
+                return json.dumps({"ok": False, "error": why}), None
+            if name.startswith("browser_") and not args.get("tab_query"):
+                args["tab_query"] = self._clicks.page_tab  # the numbers belong to the page that was looked at
+        result, image = self._dispatch_checked(name, args)
+        failed = '"error"' in result[:200] and name != "browser_get_elements"
+        if name in ("see_screen", "zoom_region", "get_screen_state") and not failed:
+            self._clicks.saw_screen()
+        elif name == "browser_get_elements":
+            self._clicks.saw_page(json.loads(result).get("elements") or [], args.get("tab_query"))
+        elif name not in action_check.LOOKING | NOT_ON_SCREEN and not (name == "browser_fill" and not _to_bool(args.get("press_enter"))):
+            self._clicks.changed()
+        return result, image
+
+    def _dispatch_checked(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
         # Reconnect NPU sidecar automatically if it was started after daemon boot
-        if name in ("see_screen", "zoom_region", "get_screen_state") and self.op.parser.detector is not None and not self.op.parser.npu_detector_connected:
-            self.op.parser.npu_detector_connected = self.op.parser.detector.connect()
+        if name in ("see_screen", "zoom_region", "get_screen_state"):
+            self.op.ensure_npu_connected()
+
+        if name in ("paste_text", "type_text") and not self.op.input.dry_run:
+            if (why := wrong_window(str(args.get("window", "")))) is not None:
+                return json.dumps({"error": why}), None
+
+        if name == "switch_monitor":
+            target = str(args.get("monitor", "other"))
+            if len(get_outputs()) > 1 and not (target := self._screens.target(target)):
+                return json.dumps({"ok": False, "not_asked": True, "error": screen_guard.REFUSED}), None
+            res = switch_monitor(target)
+            if res.get("ok"):
+                self._screens.record_switch()
+            return json.dumps(res), None
+
+        if name == "set_level":
+            return json.dumps(self._set_level(args)), None
+
+        if name == "system_info":
+            return json.dumps(system_info()), None
 
         if name == "list_windows":
             return json.dumps(list_windows()), None
@@ -652,8 +831,9 @@ class WarmAgentEngine:
                 int(args["element_id"]),
                 button=str(args.get("button", "left")),
                 double=_to_bool(args.get("double"), False),
+                words=next((self._clicks.words_for(e) for e in self.op.last_elements if e.id == int(args["element_id"])), ""),
             )
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img, (int(res["x"]), int(res["y"]))))
             return json.dumps(res), None
 
         if name == "click_xy":
@@ -667,7 +847,7 @@ class WarmAgentEngine:
                 label=str(args.get("label", "")) or f"({args['x']},{args['y']})",
             )
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img, (int(args["x"]), int(args["y"]))))
             return json.dumps(res), None
 
         if name == "scroll":
@@ -679,19 +859,14 @@ class WarmAgentEngine:
                 y=int(args["y"]) if args.get("y") is not None else None,
             )
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
 
         if name == "drag":
-            before = self.op.capturer._try_pipewire_shm()
-            before_img = before[0] if before else self.op.last_image
-            rec = self.op.input.drag_abs(
+            return json.dumps(self.op.drag(
                 int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"]),
                 duration_ms=int(args.get("duration_ms", 260)),
-            )
-            res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
-            return json.dumps(res), None
+            )), None
 
         if name == "paste_text":
             rec = self.op.input.paste_text(str(args["text"]))
@@ -704,12 +879,18 @@ class WarmAgentEngine:
             rec = self.op.input.type_text(str(args["text"]))
             return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}), None
 
+        if name in ("hold_key", "run_reflex_procedure"):
+            # Reflex steps are checked before any of them runs.
+            combos = [args.get("key")] if name == "hold_key" else [st.get("key") for st in args.get("steps") or [] if isinstance(st, dict)]
+            if (why := self._closing.refusal([str(c) for c in combos if c], get_active_window)) is not None:
+                return json.dumps({"ok": False, "error": why}), None
+
         if name == "hold_key":
             before = self.op.capturer._try_pipewire_shm()
             before_img = before[0] if before else self.op.last_image
             rec = self.op.input.hold_key(str(args["key"]), hold_ms=int(args.get("hold_ms", 60)))
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self._verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
 
         if name == "analyze_screen_flm":
@@ -726,6 +907,11 @@ class WarmAgentEngine:
             return json.dumps(self.flm.analyze_image(img, str(args["prompt"]))), None
 
         if name == "run_reflex_procedure":
+            problem = check_reflex_steps(list(args["steps"]))
+            if problem is None and any(st["op"] == "type" and not st.get("window") for st in args["steps"]):
+                problem = "Every 'type' step needs a window field naming the app that should receive the text. Nothing was run."
+            if problem is not None:
+                return json.dumps({"error": problem}), None
             return json.dumps(self.op.run_reflex_procedure(list(args["steps"]), max_iterations=int(args.get("max_iterations", 1)))), None
 
         if name == "save_repro_bundle":
@@ -766,7 +952,7 @@ class WarmAgentEngine:
 
         if name == "browser_click":
             if self.op.input.dry_run:
-                return json.dumps({"ok": True, "dry_run": True, "would_browser_click": int(args["wp_id"])}), None
+                return json.dumps({"ok": True, "dry_run": True, "would_browser_click": int(args["wp_id"]), "clicked": self._clicks.page.get(int(args["wp_id"]), "")}), None
             return json.dumps(browser_click(int(args["wp_id"]), tab_query=args.get("tab_query"), cdp_url=cdp_url)), None
 
         if name == "browser_fill":
@@ -811,6 +997,12 @@ class WarmAgentEngine:
             return json.dumps(forget_fact(str(args["key"]))), None
 
         # Saved Reflex Workflows
+        if name in ("save_workflow", "delete_workflow"):
+            if not action_check.names_a_workflow(self._clicks.said):
+                return json.dumps({"ok": False, "error": "Not done: the user did not ask to save or delete a workflow."}), None
+            if self.op.input.dry_run:
+                return json.dumps({"ok": True, "dry_run": True, f"would_{name}": str(args["name"])}), None
+
         if name == "save_workflow":
             return json.dumps(
                 save_workflow(
@@ -830,7 +1022,7 @@ class WarmAgentEngine:
                     self.op,
                     dry_run=self.op.input.dry_run,
                     cdp_url=cdp_url,
-                    cancel_event=self._cancel_event,
+                    cancel_event=self._active_cancel,
                 )
             ), None
 
@@ -842,8 +1034,7 @@ class WarmAgentEngine:
     def dev_scan(self, region: str = "full", duration_s: float = 15.0, include_ocr: bool = True) -> dict[str, Any]:
         """Run an instant NPU 640 + RapidOCR scan and render clickable boxes onto the live desktop overlay."""
         with self._run_lock:
-            if self.op.parser.detector is not None and not self.op.parser.npu_detector_connected:
-                self.op.parser.npu_detector_connected = self.op.parser.detector.connect()
+            self.op.ensure_npu_connected()
             t0 = time.perf_counter()
             summary, _b64 = _render_som_image(
                 self.op,
@@ -866,14 +1057,14 @@ class WarmAgentEngine:
             }
 
     def run_saved_workflow(self, name: str, execute: bool) -> dict[str, Any]:
-        self._cancel_event.set()
-        self.tts.stop_speaking()
+        execute = execute and live_execution_allowed()
+        cancel = self._supersede()
         with self._run_lock:
-            self._cancel_event.clear()
+            self._active_cancel = cancel
             self._busy = True
             try:
                 if execute and is_emergency_stopped():
-                    msg = "Blocked: Emergency Stop is active (press ⌃⌥R to resume)."
+                    msg = "Blocked: Emergency Stop is active (press ⌃⌥U to resume)."
                     publish_toast(msg, level="danger", duration_s=4.0)
                     return {"ok": False, "error": msg}
                 return run_workflow(
@@ -881,127 +1072,745 @@ class WarmAgentEngine:
                     self.op,
                     dry_run=not execute,
                     cdp_url=self.cfg.browser.cdp_url,
-                    cancel_event=self._cancel_event,
+                    cancel_event=cancel,
                 )
             finally:
                 self._busy = False
 
+    def _stopped(self, execute: bool) -> bool:
+        return self._active_cancel.is_set() or (execute and is_emergency_stopped())
+
+    def _post_llm(self, temperature: float, execute: bool) -> httpx.Response:
+        """Ask the model, giving up as soon as the user stops or replaces the request."""
+        box: dict[str, Any] = {}
+        socks: list[socket.socket] = []
+
+        def _trace(event: str, info: dict[str, Any]) -> None:
+            if event == "connection.connect_tcp.complete":
+                socks.append(info["return_value"].get_extra_info("socket"))
+
+        body = {
+            "model": self.cfg.llm.model,
+            "messages": self.messages,
+            "tools": DAEMON_TOOLS_SCHEMA,
+            "temperature": temperature,
+            "max_tokens": self.cfg.llm.max_tokens,
+        }
+        if self._send_thinking_switch:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+
+        def _worker() -> None:
+            try:
+                box["resp"] = self.http.post(
+                    self.cfg.llm.api_url,
+                    json=body,
+                    # One connection per request, so that dropping it stops only this reply.
+                    headers={"Connection": "close"},
+                    extensions={"trace": _trace},
+                )
+            except Exception as ex:
+                box["error"] = ex
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        slow_at: float | None = time.monotonic() + LLM_SLOW_SECONDS
+        while worker.is_alive():
+            worker.join(0.05)
+            if slow_at is not None and worker.is_alive() and time.monotonic() > slow_at:
+                slow_at = None
+                publish_toast("The AI model is taking longer than usual.", level="info", duration_s=30.0)
+            late = time.monotonic() > self._deadline
+            if worker.is_alive() and (late or self._stopped(execute)):
+                for sock in socks:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                worker.join(1.0)
+                raise OutOfTime if late else Cancelled
+        if "error" in box:
+            raise box["error"]
+        return box["resp"]
+
+    def _post_llm_patiently(self, temperature: float, execute: bool, log_lines: list[str]) -> httpx.Response:
+        """Like _post_llm, but if the server crashed, wait for it to come back and ask the same again."""
+        give_up, wait = time.monotonic() + LLM_RESTART_SECONDS, 1.0
+        while True:
+            resp, problem = None, ""
+            try:
+                resp = self._post_llm(temperature, execute)
+                if resp.status_code in (502, 503) or (resp.status_code == 500 and SERVER_CRASHED.search(resp.text)):
+                    problem = f"{resp.status_code} {resp.text[:200]}"
+            except httpx.TimeoutException:
+                raise
+            except httpx.TransportError as ex:
+                problem = f"{type(ex).__name__} {ex}"
+                if time.monotonic() + wait > give_up:
+                    raise
+            if resp is not None and (not problem or time.monotonic() + wait > give_up):
+                return resp
+            log_lines.append(f"  model server is not answering, trying again in {wait:.0f} s: {problem}")
+            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 30.0)
+            until = min(time.monotonic() + wait, self._deadline)
+            while time.monotonic() < until:
+                if self._stopped(execute):
+                    raise Cancelled
+                time.sleep(0.05)
+            if time.monotonic() >= self._deadline:
+                raise OutOfTime
+            wait = min(wait * 2, 4.0)
+
+    def _ask_llm(self, execute: bool, log_lines: list[str]) -> dict[str, Any]:
+        """Return the model's next message, retrying replies that the server could not parse."""
+        for attempt in range(1, LLM_ATTEMPTS + 1):
+            # The same request at the same low temperature tends to fail the same way again.
+            resp = self._post_llm_patiently(self.cfg.llm.temperature + 0.25 * (attempt - 1), execute, log_lines)
+            if attempt < LLM_ATTEMPTS and resp.status_code in RETRY_STATUS:
+                log_lines.append(f"  model server returned {resp.status_code}, retrying: {resp.text[:200]}")
+                continue
+            if resp.status_code in (400, 422) and self._send_thinking_switch:
+                # Perhaps this server does not know the setting that turns long reasoning off.
+                self._send_thinking_switch = False
+                log_lines.append(f"  model server refused the request ({resp.status_code}), retrying without the thinking setting")
+                resp = self._post_llm(self.cfg.llm.temperature, execute)
+            resp.raise_for_status()
+            choice = resp.json()["choices"][0]
+            msg = choice["message"]
+            if choice.get("finish_reason") == "length":
+                log_lines.append(f"  reply cut off at {self.cfg.llm.max_tokens} tokens")
+                if not msg.get("tool_calls") and not (msg.get("content") or "").strip():
+                    raise RuntimeError("the model thought for too long without answering. Try asking for one thing at a time.")
+            return msg
+        raise AssertionError("unreachable")
+
+    def _run_tool_call(self, tc: dict[str, Any], log_lines: list[str]) -> tuple[str, str | None]:
+        fn = tc["function"]["name"]
+        raw_args = tc["function"].get("arguments") or "{}"
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            if not isinstance(args, dict):
+                raise ValueError("arguments must be a JSON object")
+        except ValueError as ex:
+            log_lines.append(f"  -> {fn}: unreadable arguments {str(raw_args)[:120]!r}")
+            return json.dumps({"error": f"Arguments were not valid JSON ({ex}). Call the tool again."}), None
+        log_lines.append(f"  -> {fn}({args})")
+        publish_toast(f"Waypilot -> {fn}({json.dumps(args)[:70]})", level="info", duration_s=3.5)
+        try:
+            return self._dispatch(fn, args)
+        except KeyError as ex:
+            return json.dumps({"error": f"Missing or unknown value: {ex}"}), None
+        except Exception as ex:
+            return json.dumps({"error": str(ex) or type(ex).__name__}), None
+
+    def _quick_command(self, goal: str, log_lines: list[str]) -> str | None:
+        """Carry out an exact, unambiguous command without the model. The same tools, so the same checks apply."""
+        volume = self._levels.confirmed_volume()
+        if volume is not None and action_check.is_bare_yes(goal):
+            tool, args = "set_level", {"setting": "volume", "percent": volume}
+        elif (level := quick_commands.parse_level(goal)) is not None:
+            tool, args = "set_level", level
+        elif (screen := quick_commands.parse_screen(goal)) and len(get_outputs()) > 1:
+            tool, args = "switch_monitor", {"monitor": screen}
+        elif (parsed := quick_commands.parse_app(goal)) is not None:
+            if re.search(rf"\b{re.escape(parsed[0])}\b", format_memory_context(), re.I):
+                return None  # the user has told Waypilot something about this name
+            call = quick_commands.app_call(goal, APP_ALIASES, _scan_desktop_entries, list_windows)
+            if call is None:
+                return None
+            tool, args = call
+        else:
+            return None
+
+        tc = self._tool_call(tool, args)
+        result, _img = self._run_tool_call(tc, log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        failures = action_check.Failures()
+        failures.add_result(tool, result, self._levels.question if tool == "set_level" else "")
+        if '"dry_run": true' in result:
+            final = action_check.dry_run_answer([action_check.would_do(tool, args)])
+        elif self._level_reports:
+            final = " ".join(self._level_reports)
+        else:
+            done = {"switch_monitor": f"Now watching {json.loads(result).get('watching') or 'the other screen'}.", "launch_app": "Opening {}.", "focus_window": "Switched to {}."}.get(tool, "Done.").format(str(args.get("query", "")).title())
+            if '"verified": false' in result:
+                done = done.replace("Switched to", "I asked KDE to switch to")
+            final = failures.correct(done)
+            if final != done and tool not in ("set_level", "switch_monitor"):
+                log_lines.append("  left to the model")
+                return None
+        # The model sees this like a call of its own, so that "a bit more" works afterwards.
+        self.messages += [
+            {"role": "user", "content": goal},
+            {"role": "assistant", "content": "", "tool_calls": [tc]},
+            {"role": "tool", "tool_call_id": tc["id"], "content": result},
+            {"role": "assistant", "content": final},
+        ]
+        return final
+
+    @staticmethod
+    def _front_window(windows: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The window that the user most likely means on the watched screen."""
+        outputs = get_outputs()
+        frame = read_stream_frame() if len(outputs) > 1 else None
+        watched = find_output(frame, outputs) if frame else None
+        here = [w for w in windows if watched is None or w.get("monitor") in ("", None, watched.name)]
+        return next((w for w in here if w.get("active")), here[0] if len(here) == 1 else None)
+
+    def _chrome_tab(self) -> str | None:
+        """The controllable page that a click request is about, if Chrome is what the user is looking at."""
+        target = self._clicks.target
+        windows = [w for w in list_windows() if not w.get("minimized")]
+        chrome = [w for w in windows if re.search("chrom(e|ium)", str(w.get("cls", "")), re.I)]
+        front = self._front_window(windows)
+        window = front if front in chrome else chrome[0] if len(chrome) == 1 and target and target.on_page else None
+        return tab_in_window(str(window.get("caption", "")), self.cfg.browser.cdp_url) if window else None
+
+    def _click(self, goal: str, log_lines: list[str]) -> str | None:
+        """Look for what the user wants clicked, and click it if exactly one thing fits.
+
+        Returns None to leave the request to the model, with what was seen in self._look.
+        """
+        target = self._clicks.target
+        if target is None or action_check.is_vague(goal):
+            return None
+        two_screens = len(get_outputs()) > 1
+        if two_screens and self._screens.may_offer() and (screen := screen_guard.requested_monitor(goal)):
+            # Look on the screen that the user named, not on the one that happens to be watched.
+            target = click_target.parse(screen_guard.without_screen(goal))
+            if target is None or screen_guard.requested_monitor(screen_guard.without_screen(goal)):
+                return None
+            result, _img = self._run_tool_call(self._tool_call("switch_monitor", {"monitor": screen}), log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if '"ok": true' not in result:
+                failures = action_check.Failures()
+                failures.add_result("switch_monitor", result)
+                return failures.correct("")
+            self._clicks.target = target
+        if target.spot:
+            return self._click_confirmed(target, goal, log_lines)
+        if target.opening or target.closing:
+            windows = [w for w in list_windows() if not w.get("minimized")]
+            if target.exact:  # "open settings" mostly means an app
+                front = self._front_window(windows)
+                windows = [front] if front else []
+            if not any(re.search("chrom|firefox|browser|edge", str(w.get("cls", "")), re.I) for w in windows):
+                return None
+
+        said = self._clicks.said
+        at_the_end = False
+        if target.scroll:
+            tc = self._tool_call("scroll", {"clicks": -8, **self._middle_of_screen()})
+            before = self.op.last_image
+            if self.op.input.dry_run:
+                return self._finish(goal, tc, log_lines, "")
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            time.sleep(0.4)  # smooth scrolling
+            self.op.capturer.capture()
+        found, tool, look = click_target.Found("none"), "", []
+        plain = target.button == "left" and not target.double and not any(t.anchor for t in target.tries)
+        if plain and (tab := self._chrome_tab()) is not None:
+            tc = self._tool_call("browser_get_elements", {"limit": 150, "tab_query": tab})
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            elements = json.loads(result).get("elements") or []
+            if target.missing_name and click_target.find(target, click_target.page_items(elements)).kind == "none":
+                # The rest of the page. A click there scrolls by itself.
+                word = max(click_target.content_words(target.missing_name) or [target.missing_name], key=len)
+                tc = self._tool_call("browser_get_elements", {"limit": 150, "tab_query": tab, "filter_text": word})
+                result, _img = self._run_tool_call(tc, log_lines)
+                log_lines.append(f"  <- {result[:220]}")
+                elements = json.loads(result).get("elements") or []
+            found, tool = click_target.find(target, click_target.page_items(elements)), "browser_click"
+            look = [{"role": "assistant", "content": "", "tool_calls": [tc]}, {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_page_list(elements)}]
+        if found.kind == "none":
+            tc = self._tool_call("see_screen", {"region": "full"})
+            result, img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if img:
+                items = click_target.screen_items(self.op.last_elements, said, icons=target.closing)
+                if target.closing:
+                    items += self._crosses(target, items)
+                image = self.op.last_image
+                framed = (lambda box: is_framed(image, box)) if isinstance(image, Image.Image) else None
+                found, tool = click_target.find(target, items, framed), "click_element"
+                look = [
+                    {"role": "assistant", "content": "", "tool_calls": [tc]},
+                    {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
+                    self._image_message([img]),
+                ]
+        log_lines.append(f"  looking for {target.words!r}: {found.kind} {[(i.id, i.label[:40]) for i in found.items[:6]]}")
+        if self._stopped(not self.op.input.dry_run):
+            raise Cancelled
+        if target.scroll and isinstance(before, Image.Image) and isinstance(self.op.last_image, Image.Image):
+            at_the_end = compute_frame_delta(before, self.op.last_image) < 0.002
+        if found.kind in ("many", "close"):
+            self._clicks.asked(found)
+            self._show_spot(found.spot)
+            question = click_target.which_one(found, getattr(self.op.last_image, "size", (1, 1)), target.closing)
+            self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
+            return question
+        if found.kind == "none" and tool == "click_element" and (name := target.missing_name):
+            answer = f'I can\'t find "{name}" on this screen.'
+            front = self._front_window([w for w in list_windows() if not w.get("minimized")])
+            if not at_the_end and front and re.search("chrom|firefox|browser|edge", str(front.get("cls", "")), re.I):
+                self._clicks.asked(click_target.Found("scroll", name=name))
+                answer += f" {click_target.SCROLL}"
+            elif two_screens and self._screens.may_offer():
+                self._screens.asked(said)
+                answer += f" {screen_guard.OFFER}"
+            if answer.endswith("?"):
+                self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": answer}]
+            return answer
+        if found.kind == "none" and (keys := self._browser_button(target, log_lines)):
+            return self._finish(goal, self._tool_call("hold_key", {"key": keys}), log_lines, f"I pressed {keys} for that.")
+        if found.kind != "one":
+            if not target.opening or found.kind == "some":
+                self._look = look
+            return None
+
+        item = found.items[0]
+        if target.ticked is not None and item.checked is target.ticked:
+            return f'"{item.label[:60]}" is already {"ticked" if item.checked else "not ticked"}.'
+        args: dict[str, Any] = {"wp_id": item.id} if tool == "browser_click" else {"element_id": item.id}
+        if tool == "click_element" and target.button != "left":
+            args["button"] = target.button
+        if tool == "click_element" and target.double:
+            args["double"] = True
+        tc = self._tool_call(tool, args)
+        # Aim at the words that were found. The label counts too: it was matched in code, by another name of the same symbol perhaps.
+        self._clicks.target = click_target.Target((click_target.Try(found.name), click_target.Try(item.label)), words=found.name)
+        same = click_target.key(found.name) == click_target.key(item.label)  # the text that was read often lacks spaces
+        label = (found.name if same or item.aim(found.name) is not None else item.label)[:60]
+        label = label[:1].upper() + label[1:] if same and item.label[:1].isupper() else label
+        return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
+
+    def _crosses(self, target: click_target.Target, items: list[click_target.Item]) -> list[click_target.Item]:
+        """Drawn crosses beside the words of a notice."""
+        image = self.op.last_image
+        if not isinstance(image, Image.Image):
+            return []
+        boxes: set[tuple[int, int, int, int]] = set()
+        for x1, y1, x2, y2 in click_target.notice_boxes(target, items)[:4]:
+            boxes.update(find_crosses(image, (x1, y1 - 80, image.width, y2 + 80)))
+        return [click_target.Item("×", 0, ((b[1] + b[3]) // 48, (b[0] + b[2]) // 2), b) for b in sorted(boxes)]
+
+    def _screen_moved_on(self) -> bool:
+        """Whether the screen now differs from the last look. If that cannot be told, it counts as changed."""
+        try:
+            now, _ms = self.op.capturer.capture()
+            return compute_frame_delta(self.op.last_image, now) > 0.01
+        except Exception:
+            return True
+
+    def _middle_of_screen(self) -> dict[str, int]:
+        size = getattr(self.op.last_image, "size", None)
+        return {"x": size[0] // 2, "y": size[1] // 2} if isinstance(size, tuple) else {}
+
+    def _show_spot(self, spot: tuple[int, int] | None) -> None:
+        """Mark the place that Waypilot asks about. The next look hides the mark first."""
+        size = getattr(self.op.last_image, "size", None)
+        if spot and isinstance(size, tuple):
+            x, y = spot
+            mark = ScreenElement(1, "object", "this one?", x, y, (x - 32, y - 32, x + 32, y + 32), 1.0)
+            publish_dev_boxes([mark], size, region="question", duration_s=20.0, force=True)
+
+    def _click_confirmed(self, target: click_target.Target, goal: str, log_lines: list[str]) -> str:
+        """Click the place that the user said yes to, if it still looks the same."""
+        x, y = target.spot or (0, 0)
+        before = self._picture_at(x, y)
+        result, img = self._run_tool_call(self._tool_call("see_screen", {"region": "full"}), log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        after = self._picture_at(x, y)
+        if self._stopped(not self.op.input.dry_run):
+            raise Cancelled
+        if not img or before is None or after is None or before.shape != after.shape or np.abs(before - after).mean() > 12:
+            return "The screen has changed since I asked, so nothing was clicked. Please ask again."
+        args: dict[str, Any] = {"x": x, "y": y, "label": target.words}
+        if target.button != "left":
+            args["button"] = target.button
+        if target.double:
+            args["double"] = True
+        return self._finish(goal, self._tool_call("click_xy", args), log_lines, "I clicked it.")
+
+    def _picture_at(self, x: int, y: int) -> np.ndarray | None:
+        image = self.op.last_image
+        if not isinstance(image, Image.Image):
+            return None
+        return np.asarray(image.crop((x - 30, y - 30, x + 30, y + 30)).convert("L"), dtype=np.float32)
+
+    def _browser_button(self, target: click_target.Target, log_lines: list[str]) -> str:
+        """The keys for "click the back button", once the keyboard goes to the browser on the watched screen."""
+        keys = {"back": "alt+left", "forward": "alt+right", "reload": "f5", "refresh": "f5"}.get(" ".join(click_target.content_words(target.words)), "")
+        front = self._front_window([w for w in list_windows() if not w.get("minimized")]) if keys else None
+        browser = re.search("chrome|chromium|firefox|browser|edge", str(front.get("cls", "")), re.I) if front else None
+        if not front or not browser:
+            return ""
+        if not front.get("active"):
+            result, _img = self._run_tool_call(self._tool_call("focus_window", {"query": browser[0].lower()}), log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if '"ok": true' not in result or '"verified": false' in result:
+                return ""
+        return keys
+
+    def _finish(self, goal: str, tc: dict[str, Any], log_lines: list[str], done: str, label: str = "") -> str:
+        """Carry out the one action of a click request and word the answer."""
+        tool, args = tc["function"]["name"], json.loads(tc["function"]["arguments"])
+        result, _img = self._run_tool_call(tc, log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        failures = action_check.Failures()
+        failures.add_result(tool, result)
+        if '"dry_run": true' in result:
+            final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label or args.get("label")})])
+        else:
+            final = failures.correct(done)
+        self.messages += [
+            {"role": "user", "content": goal},
+            {"role": "assistant", "content": "", "tool_calls": [tc]},
+            {"role": "tool", "tool_call_id": tc["id"], "content": result},
+            {"role": "assistant", "content": final},
+        ]
+        return final
+
+    @staticmethod
+    def _tool_call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"id": f"quick{time.monotonic_ns()}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+
+    @staticmethod
+    def _image_message(images: list[str]) -> dict[str, Any]:
+        parts: list[dict[str, Any]] = [
+            {"type": "text", "text": "Here is the annotated Set-of-Marks image with cyan NPU boxes, green OCR text boxes, red click dots, and both Top X & Left Y pixel rulers + grid. Execute the next action."}
+        ]
+        parts += [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}} for b64 in images]
+        return {"role": "user", "content": parts}
+
+    def _answer_directly(self, goal: str, log_lines: list[str]) -> str | None:
+        """Handle the few requests that must not depend on the model. Returns None for all others."""
+        before, was_question, own = self._before_question, self._was_question, self._own_question
+        history = list(self.messages)
+        if (final := self._quick_command(goal, log_lines) or self._click(goal, log_lines)) is not None:
+            self._was_action = True
+            self._was_question = self._own_question = final.endswith("?")
+            self._before_question = history if self._was_question else None
+            self._prune_history()
+            return final
+        final = ""
+        keys = self._closing.confirmed_keys() or front_window_keys(goal)
+        if keys:
+            tc = {"function": {"name": "hold_key", "arguments": {"key": keys}}}
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            failures = action_check.Failures()
+            failures.add_result("hold_key", result, self._closing.question)
+            if '"dry_run": true' in result:
+                final = action_check.dry_run_answer([action_check.would_do("hold_key", {"key": keys})])
+            else:
+                final = failures.correct(f"I pressed {keys} to close it.")
+        elif action_check.is_never_mind(goal) or (action_check.is_bare_no(goal) and (own or not was_question)):
+            final = action_check.LEFT_ALONE
+        elif action_check.is_bare_yes(goal) and not was_question:
+            final = action_check.NOT_ASKED
+        if not final:
+            return None
+
+        self._was_action = bool(keys)
+        self._was_question = self._own_question = final.endswith("?")
+        self._before_question = history if self._was_question else None
+        if self._was_question:
+            self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": final}]
+        elif was_question and before is not None:
+            self.messages = list(before)  # the question is settled, so it must not influence the next command
+        return final
+
     def run_goal(self, goal: str, execute: bool, max_turns: int | None = None, from_voice: bool = False) -> dict[str, Any]:
+        execute = execute and live_execution_allowed()
         # Interrupt any previous task and spoken TTS immediately
-        self._cancel_event.set()
-        self.tts.stop_speaking()
+        cancel = self._supersede()
         with self._run_lock:
-            self._cancel_event.clear()
+            self._active_cancel = cancel
             self._busy = True
             t_start = time.perf_counter()
             log_lines: list[str] = []
+            turns_used = 0
+            history_before: list[dict[str, Any]] | None = None
+            reminder: dict[str, Any] | None = None
+            self._deadline = time.monotonic() + self.cfg.llm.max_seconds
+
+            def _result(ok: bool, final: str) -> dict[str, Any]:
+                return {
+                    "ok": ok,
+                    "final": final,
+                    "turns": turns_used,
+                    "elapsed_ms": round((time.perf_counter() - t_start) * 1000.0, 1),
+                    "log": "\n".join(log_lines),
+                }
 
             try:
                 if is_emergency_stopped() and execute:
-                    msg = "Blocked: Emergency Stop is active (press ⌃⌥R to resume)."
+                    msg = "Blocked: Emergency Stop is active (press ⌃⌥U to resume)."
                     publish_toast(msg, level="danger", duration_s=4.0)
-                    return {"ok": False, "final": msg, "turns": 0, "elapsed_ms": 0.0}
+                    self._closing = CloseGuard()  # a later yes must not answer a question from before the stop
+                    self._levels = LevelGuard()
+                    self._screens = screen_guard.ScreenGuard()
+                    self._clicks = click_target.ClickGuard()
+                    self._was_question = self._own_question = False
+                    return _result(False, msg)
+                if cancel.is_set():
+                    raise Cancelled  # replaced while waiting for the previous request to end
 
                 self.op.input.dry_run = not execute
+                if self._last_execute is not None and self._last_execute != execute:
+                    # Results from a dry run would mislead the model about what is real now, and the reverse.
+                    self.messages = self.messages[:1]
+                    self._levels, self._closing, self._screens, self._clicks = LevelGuard(), CloseGuard(), screen_guard.ScreenGuard(), click_target.ClickGuard()  # an old question must not get a real yes
+                    self._was_action = self._was_question = self._own_question = False
+                    log_lines.append("  history cleared: dry run was switched")
+                self._last_execute = execute
+                self._levels.new_request(goal, from_voice)
+                self._closing.new_request(goal)
+                self._screens.new_request(goal)
+                self._clicks.new_request(goal, action_check.is_bare_yes)
+                self._look = []
+                self._level_reports = []
+                direct = None
+                if (earlier := self._screens.confirmed_request()) and action_check.is_bare_yes(goal):
+                    res = switch_monitor("other")
+                    log_lines.append(f"  -> switch_monitor(other), confirmed by {goal!r}\n  <- {json.dumps(res)[:220]}")
+                    if self._before_question is not None:
+                        self.messages = list(self._before_question)
+                    if res.get("ok"):
+                        # Now do what was asked for before the question, on the other screen.
+                        goal = earlier
+                        self._was_action = self._was_question = False
+                        self._levels.new_request(goal, from_voice)
+                        self._closing.new_request(goal)
+                        self._screens.new_request(goal)
+                        self._screens.record_switch()
+                        self._clicks.new_request(goal, action_check.is_bare_yes)
+                        direct = self._answer_directly(goal, log_lines)
+                    else:
+                        failures = action_check.Failures()
+                        failures.add_result("switch_monitor", json.dumps(res))
+                        self._was_question = self._own_question = False
+                        direct = failures.correct("")
+                else:
+                    direct = self._answer_directly(goal, log_lines)
+                if direct is not None:
+                    log_lines[:0] = [f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} (without the model)"]
+                    log_lines.append(f"FINAL: {direct}")
+                    self._tell(direct, from_voice, ok=True)
+                    return _result(True, direct)
+                tools_used = 0
+                wants_action = action_check.asks_for_action(goal, self._was_action, self._was_question)
+                note = action_check.note_for(goal, wants_action)
+                self._was_action, self._was_question = wants_action, False
+                failures = action_check.Failures()
+                really_done = informed = False
+                simulated: list[str] = []
+                acted = False
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
-                ctx_parts = [p for p in (get_window_context_line(), format_memory_context()) if p]
+                history_before = list(self.messages)
+                ctx_parts = [p for p in (
+                    get_window_context_line(),
+                    format_memory_context(),
+                    "" if execute else DRY_RUN_NOTE,
+                    VOICE_NOTE if from_voice else "",
+                    note,
+                ) if p]
                 user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
-                self.messages.append({"role": "user", "content": user_content})
+                user_msg = {"role": "user", "content": user_content}
+                self.messages += [user_msg, *self._look]
+                retried = False
                 log_lines.append(f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} history_msgs={len(self.messages)}")
                 for cp in ctx_parts:
                     log_lines.append(f"  {cp}")
 
                 final_txt = ""
-                turns_used = 0
                 for turn in range(1, turns_limit + 1):
-                    if self._cancel_event.is_set() or (execute and is_emergency_stopped()):
-                        final_txt = "Interrupted."
-                        publish_toast("Waypilot interrupted", level="info", duration_s=2.5)
-                        break
-
+                    if self._stopped(execute):
+                        raise Cancelled
+                    if time.monotonic() > self._deadline:
+                        raise OutOfTime
                     turns_used = turn
                     t0 = time.perf_counter()
-                    resp = self.http.post(
-                        self.cfg.llm.api_url,
-                        json={
-                            "model": self.cfg.llm.model,
-                            "messages": self.messages,
-                            "tools": DAEMON_TOOLS_SCHEMA,
-                            "temperature": self.cfg.llm.temperature,
-                            "max_tokens": 1536,
-                        },
-                    )
-                    resp.raise_for_status()
-                    msg = resp.json()["choices"][0]["message"]
+                    msg = self._ask_llm(execute, log_lines)
                     llm_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                     self.messages.append(msg)
+                    if llm_ms > LOOK_EXPIRES_SECONDS * 1000 and self._screen_moved_on():
+                        self._clicks.changed()
+                        log_lines.append("  the screen changed during the wait, so a click needs a new look")
 
                     tool_calls = msg.get("tool_calls") or []
                     if not tool_calls:
                         final_txt = (msg.get("content") or "").strip()
-                        if not final_txt and msg.get("reasoning_content"):
-                            final_txt = str(msg["reasoning_content"]).strip().splitlines()[-1][:220]
-                        log_lines.append(f"[Turn {turn} | {llm_ms} ms] FINAL: {final_txt}")
-                        if final_txt:
-                            publish_toast(f"Waypilot: {final_txt}", level="ok", duration_s=5.5)
-                            should_speak = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
-                            if should_speak and not self._cancel_event.is_set():
-                                self.tts.speak_async(final_txt)
+                        if not final_txt:
+                            log_lines.append(f"[Turn {turn} | {llm_ms} ms] empty reply")
+                            raise RuntimeError("the model gave no answer. Please try again.")
+                        if not acted and not wants_action and action_check.claims_action(goal, final_txt, tools_used > 0):
+                            self._was_action = wants_action = True
+                        if wants_action and not acted:
+                            if action_check.is_vague(goal) and not final_txt.endswith("?"):
+                                final_txt = action_check.WHICH_ONE
+                                self.messages[-1] = {"role": "assistant", "content": final_txt}
+                                break
+                            question = action_check.is_only_a_question(final_txt)
+                            not_there = bool(self._look) and action_check.says_it_is_not_there(final_txt)
+                            if not retried and turn < turns_limit and not question and not not_there:
+                                retried = True
+                                if tools_used == 0 and action_check.stands_alone(goal):
+                                    # Something in the conversation makes the model answer instead of act,
+                                    # and would do so for every later command. Start again without it.
+                                    log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting, starting afresh: {final_txt}")
+                                    history_before = self.messages[:1]
+                                    self.messages = [*history_before, user_msg, *self._look]
+                                else:
+                                    log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting: {final_txt}")
+                                    reminder = {"role": "user", "content": action_check.reminder(final_txt)}
+                                    self.messages[-1] = reminder  # in place of the answer, which must not be copied later
+                                final_txt = ""
+                                continue
+                            final_txt = action_check.honest(final_txt, looked=tools_used > 0)
+                            if question:
+                                self.messages[-1] = {"role": "assistant", "content": final_txt}
+                            else:
+                                # "I did not do that" in the history would be copied for the next command.
+                                self.messages = self.messages[:1]
+                        log_lines.append(f"[Turn {turn} | {llm_ms} ms] answer: {final_txt}")
                         break
 
                     log_lines.append(f"[Turn {turn} | {llm_ms} ms] {len(tool_calls)} tool call(s):")
-                    pending_images: list[tuple[str, str]] = []
+                    pending_images: list[str] = []
                     for tc in tool_calls:
-                        if self._cancel_event.is_set() or (execute and is_emergency_stopped()):
-                            break
-                        fn = tc["function"]["name"]
-                        raw_args = tc["function"].get("arguments") or "{}"
-                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                        log_lines.append(f"  -> {fn}({parsed_args})")
-                        publish_toast(f"Waypilot -> {fn}({json.dumps(parsed_args)[:70]})", level="info", duration_s=3.5)
-                        try:
-                            result, img_b64 = self._dispatch(fn, parsed_args)
-                        except Exception as ex:
-                            result, img_b64 = json.dumps({"error": str(ex)}), None
+                        if self._stopped(execute):
+                            raise Cancelled
+                        result, img_b64 = self._run_tool_call(tc, log_lines)
+                        tools_used += 1
+                        tool = tc["function"]["name"]
+                        asks = {"set_level": self._levels, "hold_key": self._closing, "run_reflex_procedure": self._closing}.get(tool)
+                        if '"not_asked": true' in result:
+                            if wants_action:
+                                failures.add_result(tool, result, screen_guard.QUESTION)
+                        else:
+                            failures.add_result(tool, result, asks.question if asks else "")
+                        if tool not in action_check.LOOKING:
+                            acted = True
+                            really_done = really_done or '"ok": true' in result and '"dry_run": true' not in result
+                        elif tool not in ("see_screen", "zoom_region", "get_screen_state", "list_windows", "browser_get_elements"):
+                            informed = True
                         log_lines.append(f"  <- {result[:220]}{'...' if len(result) > 220 else ''}")
-                        self.messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": result,
-                        })
+                        if '"dry_run": true' in result:
+                            raw = tc["function"].get("arguments") or {}
+                            args = json.loads(raw) if isinstance(raw, str) else raw
+                            simulated.append(action_check.would_do(tool, {**args, "label": json.loads(result).get("clicked")}))
+                        self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
                         if img_b64:
-                            pending_images.append((fn, img_b64))
+                            pending_images.append(img_b64)
 
+                    if self._clicks.question:
+                        final_txt = self._clicks.question
+                        if (spot := self._clicks.asked_spot) and isinstance(self.op.last_image, Image.Image):
+                            self._clicks.move_spot(icon_middle(self.op.last_image, spot))  # the model is often a little off
+                        self._show_spot(self._clicks.asked_spot)
+                        self.messages.append({"role": "assistant", "content": final_txt})
+                        log_lines.append(f"  asked first: {final_txt}")
+                        break
                     if pending_images:
-                        parts: list[dict[str, Any]] = [
-                            {"type": "text", "text": "Here is the annotated Set-of-Marks image with cyan NPU boxes, green OCR text boxes, red click dots, and both Top X & Left Y pixel rulers + grid. Execute the next action."}
-                        ]
-                        for _fn, b64 in pending_images:
-                            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-                        self.messages.append({"role": "user", "content": parts})
+                        self.messages.append(self._image_message(pending_images))
 
-                elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+                finished = bool(final_txt)
+                if not finished:
+                    final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
+                    self.messages.append({"role": "assistant", "content": final_txt})
+                    log_lines.append(f"[Turn limit] {final_txt}")
+                if finished and not self._clicks.question and (corrected := failures.correct(final_txt)) != final_txt:
+                    final_txt = corrected
+                    if self.messages[-1]["role"] == "assistant":
+                        self.messages[-1] = {"role": "assistant", "content": final_txt}
+                if self._level_reports:
+                    # Old and new values from KDE itself, so that a misheard number is noticed.
+                    report = " ".join(self._level_reports)
+                    final_txt = report if finished and tools_used == len(self._level_reports) else f"{report} {final_txt}"
+                if simulated:
+                    # The model's own words are only needed for what else it did or found out.
+                    keep = really_done or informed or not finished or final_txt.endswith("?")
+                    final_txt = action_check.dry_run_answer(simulated, final_txt if keep else "")
+                    if self.messages[-1]["role"] == "assistant":
+                        self.messages[-1] = {"role": "assistant", "content": final_txt}
+                if len(get_outputs()) > 1 and screen_guard.offers_other_screen(final_txt):
+                    # The model asked in its own words. A yes or no must work just the same.
+                    final_txt = screen_guard.QUESTION
+                    if self.messages[-1]["role"] == "assistant":
+                        self.messages[-1] = {"role": "assistant", "content": final_txt}
+                self._was_question = final_txt.endswith("?")
+                if final_txt.endswith(screen_guard.QUESTION):
+                    self._screens.asked()
+                own = tuple(q for q in (action_check.WHICH_ONE, screen_guard.QUESTION, self._clicks.question) if q)
+                self._own_question = final_txt.endswith(own) or final_txt.startswith("Nothing was c")
+                self._before_question = history_before if self._was_question else None
+                log_lines.append(f"FINAL: {final_txt}")
+                self._tell(final_txt, from_voice, ok=finished)
                 self._prune_history()
-                return {
-                    "ok": True,
-                    "final": final_txt,
-                    "turns": turns_used,
-                    "elapsed_ms": elapsed_ms,
-                    "log": "\n".join(log_lines),
-                }
+                return _result(finished, final_txt)
+            except Cancelled:
+                if history_before is not None:
+                    self.messages = self._close_open_turn(self.messages)
+                log_lines.append("Interrupted.")
+                if not is_emergency_stopped():  # keep the stop message on screen
+                    publish_toast("Waypilot interrupted", level="info", duration_s=2.5)
+                return _result(False, "Interrupted.")
+            except OutOfTime:
+                self.messages = self._close_open_turn(self.messages, "Stopped: out of time.")
+                final_txt = f"I stopped because this took longer than {self.cfg.llm.max_seconds:.0f} seconds. It may be only partly done."
+                log_lines.append(final_txt)
+                self._tell(final_txt, from_voice, ok=False)
+                return _result(False, final_txt)
             except Exception as ex:
+                # Forget this request. Whatever the model server refused would otherwise be
+                # sent again with every later command, which would then fail too.
+                if history_before is not None:
+                    self.messages = history_before
                 err = f"Waypilot error: {ex}"
                 log_lines.append(err)
-                publish_toast(err, level="danger", duration_s=5.0)
-                return {"ok": False, "final": err, "turns": 0, "elapsed_ms": round((time.perf_counter() - t_start) * 1000.0, 1), "log": "\n".join(log_lines)}
+                self._tell(err, from_voice, ok=False, spoken="Sorry, that didn't work. The reason is on your screen.")
+                return _result(False, err)
             finally:
+                if reminder is not None:
+                    self.messages = [m for m in self.messages if m is not reminder]
                 self._busy = False
-                try:
-                    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-                    LOG_FILE.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
-                except Exception:
-                    pass
+                self._write_logs(log_lines)
+
+    def _tell(self, text: str, from_voice: bool, ok: bool, spoken: str | None = None) -> None:
+        """Show the outcome, and say it aloud if the request was spoken. Failures stay on screen longer."""
+        publish_toast(f"Waypilot: {text}", level="ok" if ok else "danger", duration_s=5.5 if ok else 15.0)
+        wanted = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
+        if wanted and not self._active_cancel.is_set() and not is_emergency_stopped():
+            self.tts.speak_async(spoken or text)
+
+    @staticmethod
+    def _close_open_turn(messages: list[dict[str, Any]], note: str = "Interrupted by the user.") -> list[dict[str, Any]]:
+        """End an interrupted turn cleanly: a tool call without a result makes the history invalid."""
+        answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
+        out = list(messages)
+        for m in messages:
+            for tc in m.get("tool_calls") or []:
+                if tc["id"] not in answered:
+                    out.append({"role": "tool", "tool_call_id": tc["id"], "content": '{"error": "not run: the request was stopped"}'})
+        out.append({"role": "assistant", "content": note})
+        return out
+
+    @staticmethod
+    def _write_logs(log_lines: list[str]) -> None:
+        text = "\n".join(log_lines) + "\n"
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LOG_FILE.write_text(text, encoding="utf-8")
+            if HISTORY_LOG_FILE.is_file() and HISTORY_LOG_FILE.stat().st_size > HISTORY_LOG_MAX_BYTES:
+                HISTORY_LOG_FILE.replace(HISTORY_LOG_FILE.with_suffix(".log.1"))
+            with open(HISTORY_LOG_FILE, "a", encoding="utf-8") as fh:
+                fh.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}")
+        except OSError as ex:
+            print(f"[agentd] could not write the run log: {ex}", file=sys.stderr, flush=True)
 
 
 def send_daemon_request(payload: dict[str, Any], timeout_s: float = 120.0, wait_reply: bool = True) -> dict[str, Any] | None:
@@ -1072,6 +1881,10 @@ def serve_forever() -> None:
                 reply = {"ok": True}
             elif cmd == "cancel":
                 engine.cancel()
+                reply = {"ok": True}
+            elif cmd == "say":
+                if engine.cfg.voice.tts_on_voice:
+                    engine.tts.speak_async(str(req.get("text", "")))
                 reply = {"ok": True}
             elif cmd == "stop_tts":
                 engine.stop_tts()

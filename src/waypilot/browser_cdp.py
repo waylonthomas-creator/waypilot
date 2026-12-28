@@ -19,7 +19,7 @@ import httpx
 from websockets.sync.client import connect as ws_connect
 
 from waypilot.config import DATA_DIR, load_config
-from waypilot.desktop_ops import focus_window
+from waypilot.desktop_ops import focus_window, not_allowed
 
 DEFAULT_CDP_URL = "http://127.0.0.1:9222"
 CHROME_CANDIDATES = (
@@ -104,6 +104,8 @@ def launch_chrome_with_cdp(
     directory for security, so Waypilot uses a dedicated persistent profile under
     ``~/.local/share/waypilot/chrome-profile`` by default (keeping cookies & logins).
     """
+    if (blocked := not_allowed("would_launch", "Chrome")) is not None:
+        return blocked
     if is_cdp_available(f"http://127.0.0.1:{port}"):
         return {
             "ok": True,
@@ -197,6 +199,7 @@ def _cdp_eval(ws_url: str, expression: str, timeout_s: float = 4.0) -> Any:
             "expression": expression,
             "returnByValue": True,
             "awaitPromise": False,
+            "userGesture": True,  # some pages and lists only react to a person
         },
         timeout_s=timeout_s,
     )
@@ -224,6 +227,8 @@ def browser_list_tabs(cdp_url: str | None = None) -> dict[str, Any]:
 
 
 def browser_switch_tab(query: str | int, cdp_url: str | None = None, focus_chrome: bool = True) -> dict[str, Any]:
+    if (blocked := not_allowed("would_switch_tab", query)) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     pages = _fetch_raw_pages(base)
     if pages is None:
@@ -254,6 +259,8 @@ def browser_navigate(
     new_tab: bool = False,
     cdp_url: str | None = None,
 ) -> dict[str, Any]:
+    if (blocked := not_allowed("would_navigate", url)) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     u = url.strip()
     if not u:
@@ -288,6 +295,22 @@ def browser_navigate(
         return {"ok": False, "error": str(ex)}
 
 
+def tab_in_window(caption: str, cdp_url: str | None = None) -> str | None:
+    """The id of the page that a Chrome window with this caption shows, or None.
+
+    Chrome with debugging is a separate profile, so the window in front can belong to a Chrome that
+    cannot be controlled this way. A click must not go to a page the user is not looking at.
+    """
+    def plain(text: Any) -> str:
+        return " ".join(str(text).split())
+
+    shown = plain(caption)
+    pages = _fetch_raw_pages(_cdp_base(cdp_url)) or []
+    # Captions are cut to 90 characters, and other titles can begin with the same words.
+    fits = [p for p in pages if (t := plain(p.get("title", ""))) and (shown == t[:len(shown)] if len(shown) >= 88 else shown == t or shown.startswith(f"{t} - "))]
+    return str(fits[0]["id"]) if len(fits) == 1 and fits[0].get("id") else None
+
+
 def browser_get_elements(
     filter_text: str = "",
     limit: int = 60,
@@ -308,10 +331,11 @@ def browser_get_elements(
     js = f"""(() => {{
       const filt = {filt_js};
       const limit = {limit};
-      const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[contenteditable="true"]';
+      const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="combobox"],[role="option"],[role="checkbox"],[role="radio"],[role="switch"],summary,[contenteditable="true"]';
       const nodes = Array.from(document.querySelectorAll(sel));
       const out = [];
       let nextId = 1;
+      const texts = new Map();
       for (const el of nodes) {{
         el.removeAttribute('data-waypilot-id');
       }}
@@ -320,15 +344,27 @@ def browser_get_elements(
         if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
         const r = el.getBoundingClientRect();
         if (r.width < 4 || r.height < 4) continue;
-        if (r.bottom < 0 || r.top > window.innerHeight + 600) continue;
+        if (!filt && (r.bottom < 0 || r.top > window.innerHeight + 600)) continue;
         const tag = el.tagName.toLowerCase();
         const role = el.getAttribute('role') || '';
         const type = el.getAttribute('type') || '';
-        const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
+        let named = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+        const before = el.previousElementSibling;  // words beside a field that are not linked to it
+        const plain = tag === 'select' || (tag === 'input' && type !== 'checkbox' && type !== 'radio');
+        if (!named && !el.getAttribute('aria-label') && plain && before && !before.htmlFor && !before.matches(sel)) named = (before.innerText || '').slice(0, 40);
+        const pic = el.querySelector('img[alt]');
+        const alt = el.getAttribute('aria-label') || el.getAttribute('title') || (pic ? pic.getAttribute('alt') : '');
+        // A select holds the text of all its options, and an icon button often only a number or a symbol.
+        const own = tag === 'select' ? '' : (el.innerText || '');
+        const text = ((/\\p{{L}}/u.test(own) ? own : '') || named || alt || own || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
         const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 100) : '';
         const hay = (text + ' ' + role + ' ' + type + ' ' + href).toLowerCase();
         if (filt && !hay.includes(filt)) continue;
         if (!text && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
+        let inside = false;  // a button within a link of the same text is one thing to click
+        for (let p = el.parentElement; p && !inside; p = p.parentElement) inside = !!text && texts.get(p) === text;
+        if (inside) continue;
+        texts.set(el, text);
         const id = nextId++;
         el.setAttribute('data-waypilot-id', String(id));
         const item = {{
@@ -340,6 +376,8 @@ def browser_get_elements(
         if (type && tag === 'input') item.type = type;
         if (el.getAttribute('placeholder')) item.placeholder = el.getAttribute('placeholder').slice(0, 50);
         if (href) item.href = href;
+        if (type === 'checkbox' || type === 'radio') item.checked = el.checked;
+        if (r.top >= window.innerHeight) item.below = true;  // only visible after scrolling
         out.push(item);
         if (out.length >= limit) break;
       }}
@@ -354,6 +392,8 @@ def browser_get_elements(
 
 def browser_click(wp_id: int, tab_query: str | int | None = None, cdp_url: str | None = None) -> dict[str, Any]:
     """Click a DOM element previously tagged by ``browser_get_elements``."""
+    if (blocked := not_allowed("would_browser_click", int(wp_id))) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     pages = _fetch_raw_pages(base)
     if pages is None:
@@ -367,7 +407,7 @@ def browser_click(wp_id: int, tab_query: str | int | None = None, cdp_url: str |
       if (!el) return {{ ok: false, error: 'Element id {int(wp_id)} not found. Call browser_get_elements() first.' }};
       el.scrollIntoView({{ block: 'center', inline: 'center' }});
       try {{ el.focus(); }} catch (e) {{}}
-      el.click();
+      if (el.tagName === 'SELECT' && el.showPicker) el.showPicker(); else el.click();  // click() does not open a list
       return {{
         ok: true,
         clicked_id: {int(wp_id)},
@@ -392,6 +432,8 @@ def browser_fill(
     cdp_url: str | None = None,
 ) -> dict[str, Any]:
     """Fill an input/textarea/contenteditable element cleanly (React/Vue compatible)."""
+    if (blocked := not_allowed("would_browser_fill", int(wp_id))) is not None:
+        return blocked
     base = _cdp_base(cdp_url)
     pages = _fetch_raw_pages(base)
     if pages is None:
