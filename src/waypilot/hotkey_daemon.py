@@ -187,7 +187,7 @@ class SkydiveHotkeyDaemon:
         def _check() -> None:
             if clear_typing_request():
                 print("[hotkeys] the overlay did not open the type box", flush=True)
-                notify("Waypilot's bar is not running", "Run \"waypilot start\" to bring it back.")
+                notify("Waypilot's bar is not running", "Run \"waypilot start\" to bring it back.", "critical")  # also shown in Do Not Disturb
 
         threading.Timer(1.5, _check).start()
 
