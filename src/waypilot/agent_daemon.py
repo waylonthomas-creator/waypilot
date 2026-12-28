@@ -62,6 +62,7 @@ from waypilot.desktop_ops import (
     wrong_window,
 )
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.frame_finder import is_framed
 from waypilot.hands import Hands
 from waypilot.level_guard import LevelGuard
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
@@ -89,6 +90,8 @@ SETTLED_S = 0.35  # a page has loaded when nothing has changed for this long
 SETTLE_LIMIT_S = 4.0
 
 LLM_ATTEMPTS = 3
+LLM_SLOW_SECONDS = 6.0  # after this, say that the model is still busy
+LOOK_EXPIRES_SECONDS = 10.0  # after a longer wait, check that the screen is still the one that was looked at
 LLM_RESTART_SECONDS = 15.0  # how long to wait for a model server that crashed or restarts
 RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a malformed tool call
 SERVER_CRASHED = re.compile(r"data_loss|page fault|gpu|terminated|connection|disconnected|not (ready|loaded|running)|loading", re.I)
@@ -141,7 +144,7 @@ Choose the fastest tool for each job:
    - Prefer `click_element(id)` whenever a cyan or green box's red dot sits on your target; otherwise read exact X from the top ruler and Y from the left ruler and call `click_xy(x, y)`.
    - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
-   - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected a reaction, call `see_screen` once and retry accurately.
+   - Actions return `screen_changed` (`frame_delta`). If an action had `screen_changed: false` or "unclear" when you expected a reaction, call `see_screen` once. Click again only if the picture shows that the click did not work.
 7. DO ONLY WHAT WAS ASKED: decide quickly, and do not try unrelated tools. If no tool can do the request, say so at once.
 8. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
 
@@ -934,7 +937,7 @@ class WarmAgentEngine:
                 double=_to_bool(args.get("double"), False),
                 words=next((self._clicks.words_for(e) for e in self.op.last_elements if e.id == int(args["element_id"])), ""),
             )
-            res.update(self.op.verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img, (int(res["x"]), int(res["y"]))))
             return json.dumps(res), None
 
         if name == "click_xy":
@@ -948,7 +951,7 @@ class WarmAgentEngine:
                 label=str(args.get("label", "")) or f"({args['x']},{args['y']})",
             )
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self.op.verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img, (int(args["x"]), int(args["y"]))))
             return json.dumps(res), None
 
         if name == "scroll":
@@ -1214,8 +1217,12 @@ class WarmAgentEngine:
 
         worker = threading.Thread(target=_worker, daemon=True)
         worker.start()
+        slow_at: float | None = time.monotonic() + LLM_SLOW_SECONDS
         while worker.is_alive():
             worker.join(0.05)
+            if slow_at is not None and worker.is_alive() and time.monotonic() > slow_at:
+                slow_at = None
+                publish_toast("The AI model is taking longer than usual.", level="info", duration_s=30.0, dry_run=not execute)
             late = time.monotonic() > self._deadline
             if worker.is_alive() and (late or self._stopped(execute)):
                 for sock in socks:
@@ -1247,7 +1254,7 @@ class WarmAgentEngine:
             if resp is not None and (not problem or time.monotonic() + wait > give_up):
                 return resp
             log_lines.append(f"  model server is not answering, trying again in {wait:.0f} s: {problem}")
-            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 2.0)
+            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 30.0, dry_run=not execute)
             until = min(time.monotonic() + wait, self._deadline)
             while time.monotonic() < until:
                 if self._stopped(execute):
@@ -1570,7 +1577,9 @@ class WarmAgentEngine:
                 items = click_target.screen_items(self.op.last_elements, said, icons=target.closing)
                 if target.closing:
                     items += self._crosses(target, items)
-                found, tool = click_target.find(target, items), "click_element"
+                image = self.op.last_image
+                framed = (lambda box: is_framed(image, box)) if isinstance(image, Image.Image) else None
+                found, tool = click_target.find(target, items, framed), "click_element"
                 look = [
                     {"role": "assistant", "content": "", "tool_calls": [tc]},
                     {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
@@ -1615,7 +1624,9 @@ class WarmAgentEngine:
         tc = self._tool_call(tool, args)
         # Aim at the words that were found. The label counts too: it was matched in code, by another name of the same symbol perhaps.
         self._clicks.target = click_target.Target((click_target.Try(found.name), click_target.Try(item.label)), words=found.name)
-        label = (item.label if item.aim(found.name) is None else found.name)[:60]
+        same = click_target.key(found.name) == click_target.key(item.label)  # the text that was read often lacks spaces
+        label = (found.name if same or item.aim(found.name) is not None else item.label)[:60]
+        label = label[:1].upper() + label[1:] if same and item.label[:1].isupper() else label
         return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
 
     def _click_other(self, goal: str, log_lines: list[str]) -> str | None:
@@ -1646,6 +1657,14 @@ class WarmAgentEngine:
         for x1, y1, x2, y2 in click_target.notice_boxes(target, items)[:4]:
             boxes.update(find_crosses(image, (x1, y1 - 80, image.width, y2 + 80)))
         return [click_target.Item("×", 0, ((b[1] + b[3]) // 48, (b[0] + b[2]) // 2), b) for b in sorted(boxes)]
+
+    def _screen_moved_on(self) -> bool:
+        """Whether the screen now differs from the last look. If that cannot be told, it counts as changed."""
+        try:
+            now, _ms = self.op.capturer.capture()
+            return compute_frame_delta(self.op.last_image, now) > 0.01
+        except Exception:
+            return True
 
     def _middle_of_screen(self) -> dict[str, int]:
         size = getattr(self.op.last_image, "size", None)
@@ -1712,7 +1731,7 @@ class WarmAgentEngine:
         if '"dry_run": true' in result:
             final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label or args.get("label")})])
         else:
-            final = failures.correct(done[:-1] + ", but the screen did not change." if '"screen_changed": false' in result else done)
+            final = failures.correct(done)
         self.messages += [
             {"role": "user", "content": goal},
             {"role": "assistant", "content": "", "tool_calls": [tc]},
@@ -1901,6 +1920,9 @@ class WarmAgentEngine:
                     msg = self._ask_llm(execute, log_lines)
                     llm_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                     self.messages.append(msg)
+                    if llm_ms > LOOK_EXPIRES_SECONDS * 1000 and self._screen_moved_on():
+                        self._clicks.changed()
+                        log_lines.append("  the screen changed during the wait, so a click needs a new look")
 
                     tool_calls = msg.get("tool_calls") or []
                     if not tool_calls:
