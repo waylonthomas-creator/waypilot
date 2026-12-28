@@ -242,7 +242,8 @@ class SkydiveHotkeyDaemon:
                 heard = self.asr.transcribe_wav(path)
                 print(f"[hotkeys] PTT heard {heard.text!r} ({heard.describe()}) {heard.problem}", flush=True)
                 if heard.problem:
-                    publish_toast(heard.problem, level="danger", duration_s=5.0)
+                    publish_toast(heard.problem, level="danger", duration_s=10.0)
+                    send_daemon_request({"cmd": "say", "text": heard.spoken_problem}, timeout_s=0.5, wait_reply=False)
                     return
                 if heard.too_loud and self._debounced("mic_too_loud", 600.0):
                     notify("Waypilot: microphone too loud", "Your voice is being distorted. Lower the microphone's input volume in System Settings > Sound.")

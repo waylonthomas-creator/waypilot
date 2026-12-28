@@ -38,11 +38,20 @@ from waypilot.control_bus import (
     publish_toast,
     set_dev_overlay,
 )
-from waypilot.desktop_ops import focus_window, get_window_context_line, launch_app, list_windows, open_url, show_desktop
+from waypilot.desktop_ops import (
+    focus_window,
+    get_window_context_line,
+    launch_app,
+    list_windows,
+    open_url,
+    set_level,
+    wrong_window,
+)
 from waypilot.flm_vision_client import FlmVisionClient
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
+from waypilot.monitors import switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
-from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
 from waypilot.voice_tts import LocalVoiceTTS
 from waypilot.workflows import delete_workflow, list_workflows, run_workflow, save_workflow
 
@@ -64,6 +73,10 @@ VOICE_NOTE = (
 )
 
 
+class OutOfTime(Exception):
+    """The request used up the time allowed for one command."""
+
+
 class Cancelled(Exception):
     """The user stopped this request or replaced it with a newer one."""
 
@@ -74,7 +87,10 @@ Choose the fastest tool for each job:
    - Open an app -> `launch_app(query="chrome" | "files" | "terminal" | "settings" | ...)`
    - Switch to an open app -> check the auto-injected `[Desktop Context]` (or call `list_windows()`) and call `focus_window(query=...)`
    - Open a website -> `open_url(url="https://...")`
-   - Enter text / URLs / symbols -> `paste_text(text="...")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
+   - Enter text / URLs / symbols -> `paste_text(text="...", window="chrome")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
+   - Typing always needs `window=` naming the app that should receive it. If it is refused, call `focus_window` first. Never type a shell command unless a terminal is the named window.
+   - Screen brightness or sound volume -> `set_level(setting="brightness" | "volume", percent=50)` or `change=-10`. Never use a terminal for these.
+   - See or use the other monitor -> `switch_monitor(monitor="other" | "built-in" | "HDMI-A-1")`. If it says that KDE is asking the user, tell them and stop.
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
    - Drag/drop -> `drag(x1, y1, x2, y2)`
    - Shortcuts -> `hold_key(key="enter" | "esc" | "ctrl+l" | "ctrl+t" | "super" | ...)`
@@ -93,9 +109,38 @@ Choose the fastest tool for each job:
    - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
    - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected a reaction, call `see_screen` once and retry accurately.
-7. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
+7. DO ONLY WHAT WAS ASKED: decide quickly, and do not try unrelated tools. If no tool can do the request, say so at once.
+8. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
 
 DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "switch_monitor",
+            "description": "Choose which monitor see_screen and clicks cover.",
+            "parameters": {
+                "type": "object",
+                "properties": {"monitor": {"type": "string", "description": "'other', 'built-in', or a name such as 'HDMI-A-1'"}},
+                "required": ["monitor"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_level",
+            "description": "Set screen brightness or sound volume. Give percent for a level, or change for a step up or down.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "setting": {"type": "string", "enum": ["brightness", "volume"]},
+                    "percent": {"type": "integer"},
+                    "change": {"type": "integer", "description": "e.g. -10 for a bit lower"},
+                },
+                "required": ["setting"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -262,9 +307,10 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "text": {"type": "string"},
+                    "window": {"type": "string", "description": "App or title of the window that must be active, e.g. 'konsole'"},
                     "press_enter": {"type": "boolean", "default": False},
                 },
-                "required": ["text"],
+                "required": ["text", "window"],
             },
         },
     },
@@ -275,8 +321,11 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
             "description": "Type ASCII text character-by-character into the focused field (use paste_text for faster input).",
             "parameters": {
                 "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
+                "properties": {
+                    "text": {"type": "string"},
+                    "window": {"type": "string", "description": "App or title of the window that must be active, e.g. 'konsole'"},
+                },
+                "required": ["text", "window"],
             },
         },
     },
@@ -314,11 +363,18 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_reflex_procedure",
-            "description": "Execute a compiled-once sequence of steps at native NPU+CPU speed without per-step LLM calls.",
+            "description": "Run several steps without a model call for each. Fields per op: wait_ms(ms), hold_key(key, hold_ms), click_label(contains), click_xy(x, y), move_rel(dx, dy), type(text, window). It cannot open or focus apps.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "steps": {"type": "array", "items": {"type": "object"}},
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"op": {"type": "string", "enum": list(REFLEX_STEP_FIELDS)}},
+                            "required": ["op"],
+                        },
+                    },
                     "max_iterations": {"type": "integer", "default": 1},
                 },
                 "required": ["steps"],
@@ -556,6 +612,8 @@ class WarmAgentEngine:
         self._cancel_event = threading.Event()  # belongs to the newest request
         self._cancel_lock = threading.Lock()
         self._active_cancel = self._cancel_event  # belongs to the request that is running
+        self._deadline = float("inf")
+        self._send_thinking_switch = not self.cfg.llm.thinking
         self._busy = False
         self._warm_npu()
         if self.cfg.control.dev_overlay:
@@ -622,6 +680,23 @@ class WarmAgentEngine:
         # Reconnect NPU sidecar automatically if it was started after daemon boot
         if name in ("see_screen", "zoom_region", "get_screen_state"):
             self.op.ensure_npu_connected()
+
+        if name in ("paste_text", "type_text") and not self.op.input.dry_run:
+            if (why := wrong_window(str(args.get("window", "")))) is not None:
+                return json.dumps({"error": why}), None
+
+        if name == "switch_monitor":
+            return json.dumps(switch_monitor(str(args.get("monitor", "other")))), None
+
+        if name == "set_level":
+            if self.op.input.dry_run:
+                return json.dumps({"ok": True, "dry_run": True, "would_set": args}), None
+            pct, chg = args.get("percent"), args.get("change")
+            return json.dumps(set_level(
+                str(args.get("setting", "")),
+                percent=None if pct is None else int(pct),
+                change=None if chg is None else int(chg),
+            )), None
 
         if name == "list_windows":
             return json.dumps(list_windows()), None
@@ -740,6 +815,11 @@ class WarmAgentEngine:
             return json.dumps(self.flm.analyze_image(img, str(args["prompt"]))), None
 
         if name == "run_reflex_procedure":
+            problem = check_reflex_steps(list(args["steps"]))
+            if problem is None and any(st["op"] == "type" and not st.get("window") for st in args["steps"]):
+                problem = "Every 'type' step needs a window field naming the app that should receive the text. Nothing was run."
+            if problem is not None:
+                return json.dumps({"error": problem}), None
             return json.dumps(self.op.run_reflex_procedure(list(args["steps"]), max_iterations=int(args.get("max_iterations", 1)))), None
 
         if name == "save_repro_bundle":
@@ -911,17 +991,21 @@ class WarmAgentEngine:
             if event == "connection.connect_tcp.complete":
                 socks.append(info["return_value"].get_extra_info("socket"))
 
+        body = {
+            "model": self.cfg.llm.model,
+            "messages": self.messages,
+            "tools": DAEMON_TOOLS_SCHEMA,
+            "temperature": temperature,
+            "max_tokens": self.cfg.llm.max_tokens,
+        }
+        if self._send_thinking_switch:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+
         def _worker() -> None:
             try:
                 box["resp"] = self.http.post(
                     self.cfg.llm.api_url,
-                    json={
-                        "model": self.cfg.llm.model,
-                        "messages": self.messages,
-                        "tools": DAEMON_TOOLS_SCHEMA,
-                        "temperature": temperature,
-                        "max_tokens": 1536,
-                    },
+                    json=body,
                     # One connection per request, so that dropping it stops only this reply.
                     headers={"Connection": "close"},
                     extensions={"trace": _trace},
@@ -933,14 +1017,15 @@ class WarmAgentEngine:
         worker.start()
         while worker.is_alive():
             worker.join(0.05)
-            if worker.is_alive() and self._stopped(execute):
+            late = time.monotonic() > self._deadline
+            if worker.is_alive() and (late or self._stopped(execute)):
                 for sock in socks:
                     try:
                         sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
                 worker.join(1.0)
-                raise Cancelled
+                raise OutOfTime if late else Cancelled
         if "error" in box:
             raise box["error"]
         return box["resp"]
@@ -953,8 +1038,19 @@ class WarmAgentEngine:
             if attempt < LLM_ATTEMPTS and resp.status_code in RETRY_STATUS:
                 log_lines.append(f"  model server returned {resp.status_code}, retrying: {resp.text[:200]}")
                 continue
+            if resp.status_code in (400, 422) and self._send_thinking_switch:
+                # Perhaps this server does not know the setting that turns long reasoning off.
+                self._send_thinking_switch = False
+                log_lines.append(f"  model server refused the request ({resp.status_code}), retrying without the thinking setting")
+                resp = self._post_llm(self.cfg.llm.temperature, execute)
             resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]
+            choice = resp.json()["choices"][0]
+            msg = choice["message"]
+            if choice.get("finish_reason") == "length":
+                log_lines.append(f"  reply cut off at {self.cfg.llm.max_tokens} tokens")
+                if not msg.get("tool_calls") and not (msg.get("content") or "").strip():
+                    raise RuntimeError("the model thought for too long without answering. Try asking for one thing at a time.")
+            return msg
         raise AssertionError("unreachable")
 
     def _run_tool_call(self, tc: dict[str, Any], log_lines: list[str]) -> tuple[str, str | None]:
@@ -987,6 +1083,7 @@ class WarmAgentEngine:
             log_lines: list[str] = []
             turns_used = 0
             history_before: list[dict[str, Any]] | None = None
+            self._deadline = time.monotonic() + self.cfg.llm.max_seconds
 
             def _result(ok: bool, final: str) -> dict[str, Any]:
                 return {
@@ -1026,6 +1123,8 @@ class WarmAgentEngine:
                 for turn in range(1, turns_limit + 1):
                     if self._stopped(execute):
                         raise Cancelled
+                    if time.monotonic() > self._deadline:
+                        raise OutOfTime
                     turns_used = turn
                     t0 = time.perf_counter()
                     msg = self._ask_llm(execute, log_lines)
@@ -1069,10 +1168,7 @@ class WarmAgentEngine:
                 if pretended:
                     # Stated by Waypilot itself, because the model may still claim that it acted.
                     final_txt = f"Dry run, nothing was done. {final_txt}"
-                publish_toast(f"Waypilot: {final_txt}", level="ok" if finished else "danger", duration_s=5.5)
-                should_speak = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
-                if should_speak and not self._stopped(execute):
-                    self.tts.speak_async(final_txt)
+                self._tell(final_txt, from_voice, ok=finished)
                 self._prune_history()
                 return _result(finished, final_txt)
             except Cancelled:
@@ -1082,6 +1178,12 @@ class WarmAgentEngine:
                 if not is_emergency_stopped():  # keep the stop message on screen
                     publish_toast("Waypilot interrupted", level="info", duration_s=2.5)
                 return _result(False, "Interrupted.")
+            except OutOfTime:
+                self.messages = self._close_open_turn(self.messages, "Stopped: out of time.")
+                final_txt = f"I stopped because this took longer than {self.cfg.llm.max_seconds:.0f} seconds. It may be only partly done."
+                log_lines.append(final_txt)
+                self._tell(final_txt, from_voice, ok=False)
+                return _result(False, final_txt)
             except Exception as ex:
                 # Forget this request. Whatever the model server refused would otherwise be
                 # sent again with every later command, which would then fail too.
@@ -1089,22 +1191,29 @@ class WarmAgentEngine:
                     self.messages = history_before
                 err = f"Waypilot error: {ex}"
                 log_lines.append(err)
-                publish_toast(err, level="danger", duration_s=5.0)
+                self._tell(err, from_voice, ok=False, spoken="Sorry, that didn't work. The reason is on your screen.")
                 return _result(False, err)
             finally:
                 self._busy = False
                 self._write_logs(log_lines)
 
+    def _tell(self, text: str, from_voice: bool, ok: bool, spoken: str | None = None) -> None:
+        """Show the outcome, and say it aloud if the request was spoken. Failures stay on screen longer."""
+        publish_toast(f"Waypilot: {text}", level="ok" if ok else "danger", duration_s=5.5 if ok else 15.0)
+        wanted = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
+        if wanted and not self._active_cancel.is_set() and not is_emergency_stopped():
+            self.tts.speak_async(spoken or text)
+
     @staticmethod
-    def _close_open_turn(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _close_open_turn(messages: list[dict[str, Any]], note: str = "Interrupted by the user.") -> list[dict[str, Any]]:
         """End an interrupted turn cleanly: a tool call without a result makes the history invalid."""
         answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
         out = list(messages)
         for m in messages:
             for tc in m.get("tool_calls") or []:
                 if tc["id"] not in answered:
-                    out.append({"role": "tool", "tool_call_id": tc["id"], "content": '{"error": "not run: interrupted by the user"}'})
-        out.append({"role": "assistant", "content": "Interrupted by the user."})
+                    out.append({"role": "tool", "tool_call_id": tc["id"], "content": '{"error": "not run: the request was stopped"}'})
+        out.append({"role": "assistant", "content": note})
         return out
 
     @staticmethod
@@ -1189,6 +1298,10 @@ def serve_forever() -> None:
                 reply = {"ok": True}
             elif cmd == "cancel":
                 engine.cancel()
+                reply = {"ok": True}
+            elif cmd == "say":
+                if engine.cfg.voice.tts_on_voice:
+                    engine.tts.speak_async(str(req.get("text", "")))
                 reply = {"ok": True}
             elif cmd == "stop_tts":
                 engine.stop_tts()

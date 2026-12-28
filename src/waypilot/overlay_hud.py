@@ -49,6 +49,7 @@ class SkydiveOverlayApp(Gtk.Application):
         self.area: Gtk.DrawingArea | None = None
         self._state: dict = {}
         self._connector: str | None = None
+        self._drawn: str | None = None  # what is on screen now
 
     def do_activate(self) -> None:
         if self.win is not None:
@@ -91,7 +92,7 @@ class SkydiveOverlayApp(Gtk.Application):
         # Re-apply empty input region once surface is mapped, and poll /dev/shm at 20 Hz
         GLib.timeout_add(150, lambda: (self._make_click_through(win), False)[1])
         GLib.timeout_add(50, self._tick)
-        GLib.timeout_add(3000, self._follow_watched_monitor)
+        GLib.timeout_add(1000, self._follow_watched_monitor)
 
     @staticmethod
     def _make_click_through(widget) -> None:
@@ -107,6 +108,7 @@ class SkydiveOverlayApp(Gtk.Application):
             LayerShell.set_monitor(self.win, mon)
             # The surface is recreated on the new monitor; it must stay click-through there.
             GLib.timeout_add(150, lambda: (self._make_click_through(self.win), False)[1])
+            self._drawn = None
             print(f"[overlay] drawing on {self._connector}", flush=True)
         return True
 
@@ -130,9 +132,27 @@ class SkydiveOverlayApp(Gtk.Application):
             "dev_boxes": ov.get("dev_boxes"),
             "dev_boxes_hidden_until": float(ov.get("dev_boxes_hidden_until", 0.0) or 0.0),
         }
-        if self.area is not None:
+        if self.area is not None and self._needs_redraw():
             self.area.queue_draw()
         return True
+
+    def _needs_redraw(self) -> bool:
+        """Redraw only when the picture changes. Constant redraws cost power and make KDE resend the whole screen."""
+        st = self._state
+        now = st["now"]
+
+        def left(item) -> float:
+            return float((item or {}).get("expires_at", 0.0)) - now
+
+        boxes_hidden = now < st["dev_boxes_hidden_until"]
+        looks = json.dumps([
+            {k: v for k, v in st.items() if k not in ("now", "dev_boxes_hidden_until")},
+            boxes_hidden, left(st["toast"]) > 0, left(st["reticle"]) > 0, left(st["dev_boxes"]) > 0,
+        ])
+        changed = looks != self._drawn
+        self._drawn = looks
+        fading = left(st["reticle"]) > 0 or (0 < left(st["dev_boxes"]) < 1.6 and not boxes_hidden)
+        return changed or fading
 
     def _rounded_rect(self, cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
         cr.new_sub_path()
@@ -284,8 +304,7 @@ class SkydiveOverlayApp(Gtk.Application):
         # Status dot
         cr.arc(px + 15, py + pill_h / 2, 4.8, 0, 2 * math.pi)
         if estop:
-            pulse = 0.55 + 0.45 * math.sin(now * 8.0)
-            cr.set_source_rgba(1.0, 0.25, 0.25, pulse)
+            cr.set_source_rgba(1.0, 0.25, 0.25, 1.0)
         else:
             cr.set_source_rgba(0.20, 0.92, 0.55, 0.95)
         cr.fill()

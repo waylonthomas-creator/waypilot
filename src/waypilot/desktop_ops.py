@@ -399,6 +399,78 @@ def is_terminal_active() -> bool:
     return any(t in cls for t in ("konsole", "terminal", "kitty", "alacritty", "wezterm", "ghostty"))
 
 
+def wrong_window(expected: str) -> str | None:
+    """Why typing must not go ahead, or None if the window that would receive it is the expected one."""
+    want = expected.strip().lower()
+    if not want:
+        return "Name the window that should receive the text, e.g. window='konsole'."
+    active = get_active_window()
+    have = f"{active.get('cls', '')} {active.get('caption', '')}".strip().lower()
+    if not have:
+        return "Could not tell which window is active, so nothing was typed."
+    if any(name in have for name in (want, *(c.lower() for c in APP_ALIASES.get(want, [])))):
+        return None
+    return f"Nothing was typed: the active window is {active.get('cls')!r} ({active.get('caption')!r}), not {expected!r}. Call focus_window first."
+
+
+def _qdbus(*args: str) -> str | None:
+    try:
+        proc = subprocess.run(["qdbus6", *args], capture_output=True, text=True, timeout=2.0)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _set_brightness(percent: int | None, change: int) -> dict[str, Any]:
+    service, base, iface = "org.kde.ScreenBrightness", "/org/kde/ScreenBrightness", "org.kde.ScreenBrightness.Display"
+    result: dict[str, int] = {}
+    for display in (_qdbus(service, base, f"{service}.DisplaysDBusNames") or "").split():
+        path = f"{base}/{display}"
+        try:
+            top = int(_qdbus(service, path, f"{iface}.MaxBrightness") or 0)
+            now = int(_qdbus(service, path, f"{iface}.Brightness") or 0)
+            if top <= 0:
+                continue
+            goal = percent if percent is not None else round(now * 100 / top) + change
+            goal = max(5, min(100, goal))  # never fully dark
+            _qdbus(service, path, f"{iface}.SetBrightness", str(round(top * goal / 100)), "0")
+            now = int(_qdbus(service, path, f"{iface}.Brightness") or 0)
+        except ValueError:
+            continue
+        result[_qdbus(service, path, f"{iface}.Label") or display] = round(now * 100 / top)
+    if not result:
+        return {"ok": False, "error": "KDE offers no brightness control for these screens"}
+    return {"ok": True, "brightness_percent": result}
+
+
+def _set_volume(percent: int | None, change: int) -> dict[str, Any]:
+    sink = "@DEFAULT_AUDIO_SINK@"
+    if percent is not None:
+        amount = f"{max(0, min(100, percent))}%"
+    else:
+        amount = f"{abs(change)}%{'+' if change >= 0 else '-'}"
+    try:
+        proc = subprocess.run(["wpctl", "set-volume", "-l", "1.0", sink, amount], capture_output=True, text=True, timeout=2.0)
+        now = subprocess.run(["wpctl", "get-volume", sink], capture_output=True, text=True, timeout=2.0)
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        return {"ok": False, "error": f"Volume control is not available: {ex}"}
+    if proc.returncode != 0:
+        return {"ok": False, "error": proc.stderr.strip() or "wpctl failed"}
+    level = re.search(r"([\d.]+)", now.stdout)
+    return {"ok": True, "volume_percent": round(float(level.group(1)) * 100) if level else None, "muted": "MUTED" in now.stdout}
+
+
+def set_level(setting: str, percent: int | None = None, change: int | None = None) -> dict[str, Any]:
+    """Set screen brightness or sound volume to a percentage, or change it by some points."""
+    if setting not in ("brightness", "volume"):
+        return {"ok": False, "error": "setting must be 'brightness' or 'volume'"}
+    if (percent is None) == (change is None):
+        return {"ok": False, "error": "Give either percent (e.g. 50) or change (e.g. -10)"}
+    if (blocked := not_allowed("would_set", f"{setting} {percent}%" if percent is not None else f"{setting} by {change}%")) is not None:
+        return blocked
+    return (_set_brightness if setting == "brightness" else _set_volume)(percent, change or 0)
+
+
 def get_window_context_line() -> str:
     """Compact one-line context summary for auto-injection into every agent turn."""
     wins = list_windows()
@@ -419,7 +491,7 @@ def get_window_context_line() -> str:
         if w.get("minimized"):
             desc += " [minimized]"
         elif watched and w.get("monitor") and w["monitor"] != watched.name:
-            desc += f" [on monitor {w['monitor']}, not visible to see_screen]"
+            desc += f" [on monitor {w['monitor']}, not visible to see_screen until switch_monitor]"
         if w.get("active"):
             active_str = desc
         items.append(desc)

@@ -17,11 +17,35 @@ from PIL import Image
 
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import load_config
+from waypilot.desktop_ops import wrong_window
 from waypilot.input_ctrl import InputController
 from waypilot.ring_buffer import DebugRingBuffer
 from waypilot.xdna_vision_client import FastScreenParser, ScreenElement
 
 ATSPI_HELPER = Path(__file__).resolve().parent / "atspi_helper.py"
+
+
+REFLEX_STEP_FIELDS = {
+    "wait_ms": ("ms",),
+    "hold_key": ("key",),
+    "click_label": ("contains",),
+    "click_xy": ("x", "y"),
+    "move_rel": ("dx", "dy"),
+    "type": ("text",),
+}
+
+
+def check_reflex_steps(steps: list[Any]) -> str | None:
+    """Describe the first invalid step, or return None. Checked before anything runs."""
+    for i, step in enumerate(steps, start=1):
+        op = step.get("op") if isinstance(step, dict) else None
+        if op not in REFLEX_STEP_FIELDS:
+            valid = "; ".join(f"{k}({', '.join(v)})" for k, v in REFLEX_STEP_FIELDS.items())
+            return f"Step {i} has unknown op {op!r}. Nothing was run. Valid ops and required fields: {valid}"
+        missing = [f for f in REFLEX_STEP_FIELDS[op] if f not in step]
+        if missing:
+            return f"Step {i} ({op}) lacks {', '.join(missing)}. Nothing was run."
+    return None
 
 
 def query_atspi_elements() -> tuple[list[dict[str, Any]], float]:
@@ -252,8 +276,10 @@ class ThreeSpeedOperator:
           - {"op": "click_label", "contains": "PLAY", "include_ocr": true}
           - {"op": "click_xy", "x": 500, "y": 400}
           - {"op": "move_rel", "dx": 120, "dy": 0, "steps": 6}
-          - {"op": "type", "text": "hello"}
+          - {"op": "type", "text": "hello", "window": "kate"}
         """
+        if (problem := check_reflex_steps(steps)) is not None:
+            raise ValueError(problem)
         log: list[dict[str, Any]] = []
         t_start = time.perf_counter()
         for it in range(max(1, max_iterations)):
@@ -293,6 +319,8 @@ class ThreeSpeedOperator:
                     rec = self.input.move_rel(int(step["dx"]), int(step["dy"]), steps=int(step.get("steps", 4)))
                     log.append({"iter": it, "step": idx, "op": op, "ok": True, "dry_run": rec.dry_run})
                 elif op == "type":
+                    if step.get("window") and not self.input.dry_run and (why := wrong_window(str(step["window"]))):
+                        raise ValueError(why)
                     rec = self.input.type_text(str(step["text"]))
                     log.append({"iter": it, "step": idx, "op": op, "ok": True, "dry_run": rec.dry_run})
                 else:

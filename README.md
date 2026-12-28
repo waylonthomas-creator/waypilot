@@ -30,7 +30,7 @@ waypilot dev on                 # Live Developer Overlay: draw clickable NPU + O
 waypilot dev watch              # Continuously refresh live clicking boxes on screen (Ctrl+C to stop)
 waypilot mode option-a          # Switch NPU to Option A (FastFlowLM VLM)
 waypilot mode option-b          # Switch NPU back to Option B (option_b_model in config.toml, default OmniParser v2 640)
-waypilot mcp                    # Start MCP 2.x stdio server (36 tools)
+waypilot mcp                    # Start MCP 2.x stdio server (38 tools)
 waypilot doctor                 # Run full NPU / XRT / Loom hardware diagnostics
 waypilot stop                   # Stop all Waypilot services and NPU runtimes
 ```
@@ -50,7 +50,13 @@ pytest
 
 ## Two monitors
 
-Waypilot watches one monitor at a time: the one picked in the KDE screen-sharing prompt. Clicks, detection boxes, messages and the command bar all go to that monitor, whatever else is plugged in and however each screen is scaled. If Waypilot cannot tell which monitor it is watching, it refuses to click. To watch another one, delete `~/.cache/waypilot/portal_restore_token` and run `waypilot start` again.
+Waypilot watches one monitor at a time. Clicks, detection boxes, messages and the command bar all go to that monitor, however each screen is scaled. If Waypilot cannot tell which monitor it is watching, it refuses to click.
+
+Say or type "switch to the other screen" to change it. The first time, KDE asks what to share: select **every** monitor there, and later switches need no prompt. If you cancel the prompt, Waypilot keeps the monitor it had.
+
+## Limits per command
+
+Under `[llm]` in `config.toml`: `max_seconds` (60) ends a command that takes too long, `max_tokens` (1024) limits each AI reply, and `thinking = true` lets the model reason at length before each step, which is much slower.
 
 ## Voice
 

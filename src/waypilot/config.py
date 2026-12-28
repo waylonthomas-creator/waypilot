@@ -29,6 +29,9 @@ class LlmConfig:
     model: str = "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom"
     max_turns: int = 8
     temperature: float = 0.1
+    max_tokens: int = 1024  # per reply
+    max_seconds: float = 60.0  # per command
+    thinking: bool = False  # long reasoning before each step; slow
 
 
 @dataclass
@@ -90,7 +93,10 @@ class WaypilotConfig:
             f'api_url = "{self.llm.api_url}"\n'
             f'model = "{self.llm.model}"\n'
             f"max_turns = {self.llm.max_turns}\n"
-            f"temperature = {self.llm.temperature}\n\n"
+            f"temperature = {self.llm.temperature}\n"
+            f"max_tokens = {self.llm.max_tokens}\n"
+            f"max_seconds = {self.llm.max_seconds}\n"
+            f"thinking = {'true' if self.llm.thinking else 'false'}\n\n"
             "[npu]\n"
             f'default_mode = "{self.npu.default_mode}"\n'
             f'option_b_model = "{self.npu.option_b_model}"\n'
@@ -150,6 +156,10 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.llm.model = str(l.get("model", cfg.llm.model))
         cfg.llm.max_turns = int(l.get("max_turns", cfg.llm.max_turns))
         cfg.llm.temperature = float(l.get("temperature", cfg.llm.temperature))
+
+        cfg.llm.max_tokens = int(l.get("max_tokens", cfg.llm.max_tokens))
+        cfg.llm.max_seconds = float(l.get("max_seconds", cfg.llm.max_seconds))
+        cfg.llm.thinking = bool(l.get("thinking", cfg.llm.thinking))
 
         n = raw.get("npu", {})
         cfg.npu.default_mode = str(n.get("default_mode", cfg.npu.default_mode))
