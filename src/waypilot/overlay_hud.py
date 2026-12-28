@@ -31,6 +31,7 @@ from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 CONTROL_PATH = Path("/dev/shm/waypilot-control.json")
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
 SHM_FRAME_META = Path("/dev/shm/waypilot-frame.json")
+STOP_NOTICE_BOTTOM = 72  # px kept free below the Emergency Stop notice, for the KDE panel
 
 
 def _read_json(path: Path) -> dict:
@@ -117,13 +118,10 @@ class SkydiveOverlayApp(Gtk.Application):
         ov = _read_json(OVERLAY_PATH)
         pw_meta = _read_json(SHM_FRAME_META)
         now = time.time()
-        pw_live = bool(pw_meta and (now - float(pw_meta.get("ts", 0.0)) < 2.5))
 
         self._state = {
             "now": now,
             "estop": bool(ctrl.get("emergency_stop", False)),
-            "npu_badge": ov.get("npu_badge", "XDNA2"),
-            "pw_live": pw_live,
             "pw_w": int(pw_meta.get("width", 2560)) if pw_meta else 2560,
             "pw_h": int(pw_meta.get("height", 1600)) if pw_meta else 1600,
             "reticle": ov.get("reticle"),
@@ -162,6 +160,24 @@ class SkydiveOverlayApp(Gtk.Application):
         cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
         cr.close_path()
 
+    def _draw_stop_notice(self, cr: cairo.Context, width: int, height: int) -> None:
+        text = "Waypilot is stopped. Press Left Ctrl + Left Win + U to resume"
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(13.5)
+        w, h = cr.text_extents(text).width + 48, 36
+        x, y = (width - w) / 2, height - h - STOP_NOTICE_BOTTOM
+        self._rounded_rect(cr, x, y, w, h, h / 2)
+        cr.set_source_rgba(0.65, 0.08, 0.10, 0.94)
+        cr.fill_preserve()
+        cr.set_source_rgba(1.0, 0.45, 0.45, 0.95)
+        cr.set_line_width(1.2)
+        cr.stroke()
+        cr.rectangle(x + 16, y + h / 2 - 5, 10, 10)
+        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0)
+        cr.fill()
+        cr.move_to(x + 34, y + 23)
+        cr.show_text(text)
+
     def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
         # Clear fully transparent
         cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -172,14 +188,11 @@ class SkydiveOverlayApp(Gtk.Application):
         st = self._state
         now = st.get("now", time.time())
         estop = st.get("estop", False)
-        npu_badge = st.get("npu_badge", "XDNA2")
-        pw_txt = "PW LIVE" if st.get("pw_live") else "PW OFF"
-        status_txt = "E-STOP" if estop else "ARMED"
         dev_mode = bool(st.get("dev_mode", False))
         dev_boxes = st.get("dev_boxes")
         hidden_until = float(st.get("dev_boxes_hidden_until", 0.0) or 0.0)
 
-        # 0. Developer / Test Mode Live Virtual Clicking Boxes (drawn underneath pill/toast, 100% click-through)
+        # 0. Developer / Test Mode Live Virtual Clicking Boxes (drawn underneath notices, 100% click-through)
         if now >= hidden_until:
             if dev_mode:
                 # Subtle physical-pixel coordinate edge ticks along top and left edges
@@ -277,41 +290,9 @@ class SkydiveOverlayApp(Gtk.Application):
                     cr.move_to(bx + 3.5, by + 10.2)
                     cr.show_text(tag)
 
-        # 1. Top-right translucent HUD pill
-        dev_tag = "  |  DEV BOXES" if dev_mode else ""
-        pill_text = f"{status_txt}  |  {npu_badge}  |  {pw_txt}{dev_tag}  |  ^⌥Space Type · ^⌥V Voice · ^⌥D Dev · ^⌥Esc Stop"
-        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        cr.set_font_size(12.5)
-        ext = cr.text_extents(pill_text)
-        pill_w = ext.width + 42
-        pill_h = 30
-        px = width - pill_w - 16
-        py = 14
-
-        self._rounded_rect(cr, px, py, pill_w, pill_h, 15)
+        # 1. Emergency Stop notice (bottom-center). Nothing is drawn while Waypilot is idle.
         if estop:
-            cr.set_source_rgba(0.65, 0.08, 0.10, 0.88)
-        else:
-            cr.set_source_rgba(0.08, 0.10, 0.14, 0.78)
-        cr.fill_preserve()
-        if estop:
-            cr.set_source_rgba(1.0, 0.35, 0.35, 0.95)
-        else:
-            cr.set_source_rgba(0.25, 0.85, 0.95, 0.65)
-        cr.set_line_width(1.2)
-        cr.stroke()
-
-        # Status dot
-        cr.arc(px + 15, py + pill_h / 2, 4.8, 0, 2 * math.pi)
-        if estop:
-            cr.set_source_rgba(1.0, 0.25, 0.25, 1.0)
-        else:
-            cr.set_source_rgba(0.20, 0.92, 0.55, 0.95)
-        cr.fill()
-
-        cr.set_source_rgba(0.95, 0.97, 1.0, 0.96)
-        cr.move_to(px + 27, py + 19.5)
-        cr.show_text(pill_text)
+            self._draw_stop_notice(cr, width, height)
 
         # 2. Multi-line HUD Response / Status Card (top-center, word-wrapped up to 4 lines)
         toast = st.get("toast")

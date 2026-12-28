@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 
-def test_redraws_only_on_change(monkeypatch):
+def make_app(monkeypatch):
     gtk = MagicMock()
     gtk.Application = type("Application", (), {"__init__": lambda self, **_k: None})
     repo = SimpleNamespace(Gdk=MagicMock(), GLib=MagicMock(), Gtk=gtk, Gtk4LayerShell=MagicMock())
@@ -16,6 +16,11 @@ def test_redraws_only_on_change(monkeypatch):
     monkeypatch.delitem(sys.modules, "waypilot.overlay_hud", raising=False)
     app = importlib.import_module("waypilot.overlay_hud").SkydiveOverlayApp()
     sys.modules.pop("waypilot.overlay_hud", None)
+    return app
+
+
+def test_redraws_only_on_change(monkeypatch):
+    app = make_app(monkeypatch)
 
     def tick(now, **state):
         app._state = {"now": now, "estop": False, "toast": None, "reticle": None, "dev_boxes": None,
@@ -33,3 +38,21 @@ def test_redraws_only_on_change(monkeypatch):
     boxes = {"expires_at": 130.0, "items": []}
     assert tick(120, dev_boxes=boxes) and not tick(121, dev_boxes=boxes)
     assert tick(129, dev_boxes=boxes) and tick(129.1, dev_boxes=boxes)  # fading out
+
+
+def test_only_the_stop_notice_stays_on_screen(monkeypatch):
+    app = make_app(monkeypatch)
+
+    def texts(**state):
+        app._state = {"now": 100.0, "estop": False, "toast": None, "reticle": None, "dev_boxes": None, **state}
+        cr = MagicMock()
+        cr.text_extents.return_value = SimpleNamespace(width=400.0)
+        app._on_draw(None, cr, 1920, 1080)
+        moves = [c.args for c in cr.move_to.call_args_list]
+        return list(zip([c.args[0] for c in cr.show_text.call_args_list], moves[-1:], strict=False))
+
+    assert texts() == []
+    assert texts(toast={"message": "old", "expires_at": 99.0}) == []
+    [(text, (x, y))] = texts(estop=True)
+    assert "stopped" in text and "Left Ctrl + Left Win + U" in text
+    assert 480 < x < 1440 and y > 900  # bottom center, away from window controls
