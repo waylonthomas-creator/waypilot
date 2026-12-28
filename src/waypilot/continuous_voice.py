@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import queue
-import re
 import select
 import subprocess
 import threading
@@ -14,10 +13,9 @@ from collections.abc import Callable
 
 import numpy as np
 
-from waypilot import quick_commands
-from waypilot.control_bus import is_emergency_stopped, microphone_status, publish_toast, read_overlay
-from waypilot.desktop_ops import APP_ALIASES
+from waypilot.control_bus import is_emergency_stopped, microphone_status, publish_toast, read_overlay, speech_active
 from waypilot.voice_asr import RATE, LocalVoiceASR
+from waypilot.voice_preview import Preview, accepted_words
 
 FRAME = RATE // 50  # 20 ms, mono signed 16-bit PCM
 QUIET_FRAMES = 20
@@ -66,31 +64,6 @@ class Segmenter:
         return None
 
 
-class Preview:
-    """Emit only recognized intents, never an arbitrary transcript. No real setting is read or changed."""
-
-    def __init__(self) -> None:
-        self.setting = ""
-        self.until = 0.0
-
-    def describe(self, text: str, now: float) -> str:
-        words = re.sub(r"[.!?]+$", "", text.strip().lower())
-        level = quick_commands.parse_level(text)
-        if self.setting and now < self.until and words in ("a little lower", "a little higher", "a bit lower", "a bit higher"):
-            level = {"setting": self.setting, "change": -5 if words.endswith("lower") else 5}
-        self.setting = ""
-        if level:
-            self.setting = level["setting"]
-            self.until = now + 8
-            value = f"{level['percent']}%" if "percent" in level else f"{level['change']:+d} points"
-            return f"{self.setting.title()} {value}"
-        app = quick_commands.parse_app(text)
-        if app and app[0] in APP_ALIASES:
-            name = "Konsole" if app[0] == "console" else app[0].title()
-            return ("Open " if app[1] else "Switch to ") + name
-        return ""
-
-
 def _record(target: str) -> subprocess.Popen:
     cmd = ["pw-record", "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16",
            "--latency", "20ms", "--properties", "{ node.dont-reconnect = true }"]
@@ -107,33 +80,43 @@ class Listener:
         self.session = uuid.uuid4().hex
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
-        self.pending: queue.Queue[bytes] = queue.Queue(maxsize=1)
-        self.result: queue.SimpleQueue[str] = queue.SimpleQueue()
+        self.pending: queue.Queue[tuple[int, float, bytes]] = queue.Queue(maxsize=1)
+        self.result: queue.SimpleQueue[tuple[int, float, str]] = queue.SimpleQueue()
+        self.sequence = 0  # incremented on speech onset, well before the next decode finishes
+        self.playing = False
 
     def _recognize(self) -> None:
-        preview = Preview()
+        results = self.result
         while not self.stop.is_set():
             try:
-                pcm = self.pending.get(timeout=0.1)
+                seq, ended, pcm = self.pending.get(timeout=0.1)
             except queue.Empty:
                 continue
             try:
+                if seq != self.sequence:
+                    continue
                 heard = self.asr.transcribe_pcm(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768)
                 if self.stop.is_set():
                     return
-                if not heard.problem and re.fullmatch(r"stop listening[.!?]*", heard.text.strip(), re.I):
+                words = accepted_words(heard)
+                if words == "stop listening":
                     self.stop.set()
                     return
-                self.result.put("" if heard.problem else preview.describe(heard.text, time.monotonic()))
+                # Resolve follow-ups on the capture thread only after checking freshness.
+                if seq == self.sequence:
+                    results.put((seq, ended, words))
+                del words
                 del heard
             except Exception:
-                self.result.put("error")
+                results.put((-1, 0.0, ""))
                 return
             finally:
                 del pcm
 
     def _permitted(self) -> bool:
-        mic = read_overlay().get("mic") or {}
+        overlay = read_overlay()
+        self.playing = speech_active(overlay)
+        mic = overlay.get("mic") or {}
         if self.stop.is_set() or is_emergency_stopped() or mic.get("mute"):
             return False
         if mic.get("session") != self.session:
@@ -160,6 +143,9 @@ class Listener:
             error = "Voice preview stopped. Check the microphone and speech model."
         finally:
             self.stop.set()
+            # The daemon may retain this Listener. Detach any unconsumed text
+            # even if the decoder is still finishing a clip on its own thread.
+            self.result = queue.SimpleQueue()
             if proc is not None:
                 if proc.poll() is None:
                     proc.terminate()
@@ -179,6 +165,9 @@ class Listener:
 
     def _capture(self, fd: int) -> None:
         gate = Segmenter()
+        preview = Preview()
+        unresolved = False
+        muted = False
         buf = bytearray()
         last_audio = time.monotonic()
         suspend_offset = time.clock_gettime(time.CLOCK_BOOTTIME) - last_audio
@@ -190,7 +179,17 @@ class Listener:
             if now >= check:
                 if time.clock_gettime(time.CLOCK_BOOTTIME) - now - suspend_offset > 0.25 or not self._permitted():
                     return
+                if muted != self.playing:
+                    muted = self.playing
+                    self.sequence += 1
+                    gate = Segmenter()
+                    buf.clear()
+                    preview.clear()
+                    unresolved = False
+                    message, renew = "", 0
                 check = now + 0.1
+            if preview.last and now >= preview.until:
+                preview.clear()
             if now - last_audio > 2:
                 raise TimeoutError
             if select.select([fd], [], [], 0.05)[0]:
@@ -198,29 +197,55 @@ class Listener:
                 if not chunk:
                     raise EOFError
                 last_audio = now
-                buf.extend(chunk)
                 ready = True
+                if not muted:
+                    buf.extend(chunk)
                 while len(buf) >= FRAME * 2:
+                    was_speaking = bool(gate.frames)
                     segment = gate.feed(bytes(buf[:FRAME * 2]))
+                    if not was_speaking and gate.frames:
+                        if unresolved:
+                            # The interrupted clip may have switched subjects.
+                            preview.clear()
+                            unresolved = False
+                        self.sequence += 1
+                        message, renew = "", 0
+                    if was_speaking and not gate.frames:
+                        renew = 0
                     del buf[:FRAME * 2]
                     if segment:
+                        unresolved = True
                         try:
-                            self.pending.put_nowait(segment)
+                            self.pending.put_nowait((self.sequence, now, segment))
                         except queue.Full:
                             # The latest phrase (especially "stop listening") takes priority.
                             try:
                                 self.pending.get_nowait()
                             except queue.Empty:
                                 pass  # the recognizer took it
-                            self.pending.put_nowait(segment)
+                            self.pending.put_nowait((self.sequence, now, segment))
                         del segment
             while not self.result.empty():
-                result = self.result.get_nowait()
-                if result == "error":
+                seq, ended, words = self.result.get_nowait()
+                if seq < 0:
                     raise RuntimeError
-                message, expires, renew = result, now + 3.0, 0
+                if seq == self.sequence and not muted:
+                    unresolved = False
+                    if now - ended < 3.0:
+                        message = preview.describe(words, ended)
+                        expires, renew = now + 3.0, 0
+                    else:
+                        preview.clear()
+                del words
             if not self.stop.is_set() and ready and (now >= renew or (message and now >= expires)):
                 if now >= expires:
                     message = ""
-                microphone_status(self.session, "Preview · " + (message or "Listening"))
+                status = "Listening"
+                if muted:
+                    status = "Paused for playback"
+                elif gate.frames:
+                    status = "Hearing speech"
+                elif unresolved:
+                    status = "Recognizing…"
+                microphone_status(self.session, "Preview · " + (message or status))
                 renew = now + 0.6
