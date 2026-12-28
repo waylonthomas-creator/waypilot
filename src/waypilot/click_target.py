@@ -272,6 +272,19 @@ def _joined(name: str, items: list[Item]) -> list[Item]:
     return out
 
 
+def _box_beside(label: Item, items: list[Item]) -> Item:
+    """For "the sort by dropdown": the box with the current choice, if the words are only a label next to it."""
+    if label.bbox is None:
+        return label
+    x1, y1, x2, y2 = label.bbox
+    height = y2 - y1
+    right = [i for i in items if i.bbox and i.id != label.id and 0 <= i.bbox[0] - x2 <= 4 * height and y1 <= (i.bbox[1] + i.bbox[3]) // 2 <= y2]
+    below = [i for i in items if i.bbox and i.id != label.id and 0 <= i.bbox[1] - y2 <= 1.5 * height and abs(i.bbox[0] - x1) <= 1.5 * height]
+    if right:
+        return min(right, key=lambda i: i.bbox[0] if i.bbox else 0)
+    return min(below, key=lambda i: i.bbox[1] if i.bbox else 0) if below else label
+
+
 def notice_boxes(target: Target, items: list[Item]) -> list[tuple[int, int, int, int]]:
     """Where the notice that must be closed says what it is about."""
     return [i.bbox for i in items if i.bbox and any(_contains(w, i.label) for w in content_words(target.words))]
@@ -310,6 +323,8 @@ def find(target: Target, items: list[Item]) -> Found:
             return Found("some", exact, t.name)  # "comments for the first story" is not just any "comments"
         if exact:
             exact = _choose(t, exact, items)
+            if len(exact) == 1 and re.search(r"\b(drop-?down|field|box|list)$", target.words, re.I) and not re.search(r"check ?box$", target.words, re.I):
+                exact = [_box_beside(exact[0], items)]
             return Found("one" if len(exact) == 1 else "many", exact, t.name)
     for t in target.tries:
         same = alike(t.name)
