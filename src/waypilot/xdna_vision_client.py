@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,9 +76,14 @@ class XdnaZmqDetector:
         self._ctx = zmq.Context.instance()
         self._sock: zmq.Socket | None = None
         self._ready = False
+        self._lock = threading.RLock()  # a request socket belongs to one thread at a time
 
     def connect(self) -> bool:
         """Attempt handshake with the XDNA 2 ZMQ sidecar. Returns True if ready."""
+        with self._lock:
+            return self._connect()
+
+    def _connect(self) -> bool:
         self.close()
         sock = self._ctx.socket(zmq.REQ)
         sock.setsockopt(zmq.LINGER, 0)
@@ -129,16 +135,17 @@ class XdnaZmqDetector:
 
         A request socket that timed out refuses all further requests, so it must be replaced.
         """
-        try:
-            return self._detect_once(image, score_threshold, labels)
-        except zmq.ZMQError:
-            if self.connect():
-                try:
-                    return self._detect_once(image, score_threshold, labels)
-                except zmq.ZMQError:
-                    pass
-            self.close()  # callers carry on with OCR only
-            return [], 0.0
+        with self._lock:
+            try:
+                return self._detect_once(image, score_threshold, labels)
+            except zmq.ZMQError:
+                if self.connect():
+                    try:
+                        return self._detect_once(image, score_threshold, labels)
+                    except zmq.ZMQError:
+                        pass
+                self.close()  # callers carry on with OCR only
+                return [], 0.0
 
     def _detect_once(
         self,
