@@ -52,7 +52,7 @@ The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. PR 7 was tested ther
 - **Added** — Waiting for words on the screen (`waiting.py`, tool `wait_for_text`): "wait until Uploading is gone and click Publish", "when Save appears, click it". No model for an exact sentence. The time limit of a command stands still during a wait. Keys and typing after a wait need the same window in front.
 - **Fixed** — `screen_map.py` read a changing line of text again and again without room around it, so it lost letters ("Uploading" became "ploading"). This is in PR 7 too.
 - **Checks** — Whole test suite, and a wait on rendered pages with real OCR. **Not tested:** anything on the machine.
-- **Open** — `scripts/measure_first_step.py` measures what acting on Qwen's first tool call could save, before anything of that is built. It only talks to the model server; do not run it during a voice try.
+- **Not built, on purpose** — Acting on Qwen's first tool call before its reply is complete. Measured on the machine on 2026-12-28 (`scripts/measure_first_step.py`, 16 requests): it saves 0.00 s, because the calls arrived only when the reply ended, and 9 of 11 replies had one call anyway. Measure again if the model server changes.
 - **Why a branch of its own** — PR 7 is waiting for the owner's voice try (at `e2da2dc`), so new work stays out of it. Merge PR 7 first, then this one, then delete the branch with the owner's OK.
 
 ## How it fits together
