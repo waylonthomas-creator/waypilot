@@ -37,6 +37,8 @@ from waypilot.desktop_ops import focus_window as _focus_window
 from waypilot.desktop_ops import launch_app as _launch_app
 from waypilot.desktop_ops import list_windows as _list_windows
 from waypilot.desktop_ops import open_url as _open_url
+from waypilot.desktop_ops import set_level as _set_level
+from waypilot.desktop_ops import wrong_window as _wrong_window
 from waypilot.flm_vision_client import FlmVisionClient
 from waypilot.memory_store import (
     find_recent_files as _find_recent_files,
@@ -44,6 +46,7 @@ from waypilot.memory_store import (
     read_clipboard as _read_clipboard,
     remember_fact as _remember_fact,
 )
+from waypilot.monitors import switch_monitor as _switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image
 from waypilot.reflex_engine import ThreeSpeedOperator
 from waypilot.workflows import (
@@ -230,16 +233,38 @@ def drag(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 260) -> str:
     return json.dumps(get_op().drag(x1, y1, x2, y2, duration_ms=duration_ms))
 
 
+def _check_window(window: str) -> None:
+    if window and not get_op().input.dry_run and (why := _wrong_window(window)) is not None:
+        raise ValueError(why)
+
+
 @tool
-def paste_text(text: str) -> str:
-    """Terminal-aware instant clipboard paste (Ctrl+Shift+V in terminals, Ctrl+V in GUI apps)."""
+def switch_monitor(monitor: str = "other") -> str:
+    """Choose which monitor Waypilot sees and clicks on: a name such as 'HDMI-A-1', or 'built-in' or 'other'."""
+    return json.dumps(_switch_monitor(monitor))
+
+
+@tool
+def set_level(setting: Literal["brightness", "volume"], percent: int | None = None, change: int | None = None) -> str:
+    """Set screen brightness or sound volume to percent, or change it by a number of points (e.g. -10)."""
+    return json.dumps(_set_level(setting, percent, change))
+
+
+@tool
+def paste_text(text: str, window: str = "") -> str:
+    """Terminal-aware instant clipboard paste (Ctrl+Shift+V in terminals, Ctrl+V in GUI apps).
+
+    Pass window (app or title) to paste only if that window is active.
+    """
+    _check_window(window)
     rec = get_op().input.paste_text(text)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
 
 @tool
-def type_text(text: str) -> str:
-    """Type ASCII text into the focused desktop or game field."""
+def type_text(text: str, window: str = "") -> str:
+    """Type ASCII text into the focused field. Pass window (app or title) to type only if that window is active."""
+    _check_window(window)
     rec = get_op().input.type_text(text)
     return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run})
 
@@ -252,7 +277,11 @@ def inspect_crop(element_id: int, pad: int = 16) -> str:
 
 @tool
 def run_reflex_procedure(steps_json: str, max_iterations: int = 1) -> str:
-    """Run a compiled-once JSON list of reflex steps at native NPU+CPU speed without per-step LLM calls."""
+    """Run a JSON list of steps without per-step LLM calls.
+
+    Steps: {"op":"wait_ms","ms"}, {"op":"hold_key","key","hold_ms"}, {"op":"click_label","contains"},
+    {"op":"click_xy","x","y"}, {"op":"move_rel","dx","dy"}, {"op":"type","text","window"}.
+    """
     steps: list[dict[str, Any]] = json.loads(steps_json)
     return json.dumps(get_op().run_reflex_procedure(steps, max_iterations=max_iterations), indent=2)
 

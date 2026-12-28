@@ -39,11 +39,14 @@ REFLEX_STEPS = [
     {"op": "hold_key", "key": "a"},
     {"op": "click_xy", "x": 1, "y": 1},
     {"op": "move_rel", "dx": 1, "dy": 1},
-    {"op": "type", "text": "a"},
+    {"op": "type", "text": "a", "window": "steam"},
 ]
 # Tools that act, with arguments. Every other tool must be listed as harmless below.
 AGENT_ACTS = {
     **STEPS,
+    "paste_text": {"text": "hi", "press_enter": True, "window": "steam"},
+    "type_text": {"text": "hi", "window": "steam"},
+    "set_level": {"setting": "volume", "percent": 50},
     "click_element": {"element_id": 1},
     "run_reflex_procedure": {"steps": REFLEX_STEPS},
     "browser_click": {"wp_id": 1},
@@ -61,7 +64,7 @@ HARMLESS = {
     "see_screen", "zoom_region", "get_screen_state", "analyze_screen_flm", "inspect_crop", "npu_status",
     "list_windows", "browser_list_tabs", "browser_get_elements", "browser_read_page", "read_clipboard",
     "find_recent_files", "get_debug_history", "save_repro_bundle", "remember_fact", "forget_fact",
-    "save_workflow", "list_workflows", "delete_workflow",
+    "save_workflow", "list_workflows", "delete_workflow", "switch_monitor",
 }
 
 

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from waypilot.browser_cdp import browser_navigate, browser_switch_tab
 from waypilot.config import CONFIG_DIR, live_execution_allowed
 from waypilot.control_bus import is_emergency_stopped, publish_toast
-from waypilot.desktop_ops import focus_window, launch_app, open_url
+from waypilot.desktop_ops import focus_window, launch_app, open_url, wrong_window
 
 if TYPE_CHECKING:
     from waypilot.reflex_engine import ThreeSpeedOperator
@@ -155,6 +155,9 @@ def _run_step(
 ) -> dict[str, Any]:
     """Execute one workflow step and return its result (``ok`` is False when it failed)."""
     kind = step["op"]
+    if step.get("window") and kind in ("paste_text", "type_text", "hold_key") and not dry_run:
+        if (why := wrong_window(str(step["window"]))) is not None:
+            return {"ok": False, "error": why}
     if kind == "wait_ms":
         ms = max(0, min(15000, int(step.get("ms", 250))))
         if not dry_run:
