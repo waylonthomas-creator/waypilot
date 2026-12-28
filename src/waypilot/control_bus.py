@@ -115,14 +115,18 @@ def start_countdown(text: str, seconds: float, dry_run: bool = False) -> str:
     return token
 
 
-def answer_countdown(token: str, what: str, by: str = "", until: float = 0.0) -> None:
+def answer_countdown(token: str, what: str, by: str = "", until: float = 0.0, talked_over: bool = False) -> None:
     """what: "hearing" (the microphone works, so the time starts), "deaf" (it does not), "speaking",
-    "quiet" (that was no cancel), "talking" (no cancel until this time, and it goes on) or "cancel", which is final."""
+    "quiet" (that was no cancel), "talking" (no cancel until this time, and it goes on) or "cancel", which is final.
+    talked_over: somebody spoke for so long that a cancel may have been lost in it.
+    """
     with _edit_overlay() as cur:
         count = cur.get("countdown") or {}
         if count.get("id") != token:
             return
         now = time.time()
+        if talked_over:
+            count["talked_over"] = True
         if what == "hearing":
             count.update(hearing=True, ts=now, ends_at=now + count["seconds"])
         elif what == "deaf":

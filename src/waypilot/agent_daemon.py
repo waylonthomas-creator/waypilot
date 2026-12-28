@@ -897,14 +897,18 @@ class WarmAgentEngine:
         window = self._front()
         started = checked = time.monotonic()
         token = start_countdown(f"I heard: {self._said}", sending.read_seconds(self._said), self.op.input.dry_run)
-        unclear = deaf = moved = False
+        unclear = moved = False
+        why_ask = ""
         try:
             while not self._stopped(True):
                 count = read_overlay().get("countdown") or {}
                 if count.get("id") != token or count.get("cancelled_by"):
                     break
                 if count.get("deaf") or not count.get("hearing") and time.monotonic() - started > sending.MIC_S:
-                    deaf = True
+                    why_ask = sending.DEAF
+                    break
+                if count.get("talked_over"):
+                    why_ask = sending.TALKED_OVER
                     break
                 late = time.time() - float(count["ends_at"]) if count.get("hearing") else -1.0
                 if late >= sending.GRACE_S:
@@ -929,9 +933,9 @@ class WarmAgentEngine:
             raise NotSent("" if cancelled_by == "talk" else "I could not tell whether you said cancel, so I typed nothing." if unclear else "Cancelled. Nothing was typed.")
         if moved or self._front().get("id") != window.get("id"):
             raise NotSent("Another window came to the front, so I typed nothing. Please say it again.")
-        if deaf:
+        if why_ask:
             self._to_send = (self._left or self._said, self._said, window)
-            raise NotSent(f"{sending.DEAF} Shall I send it?")
+            raise NotSent(f"{why_ask} Shall I send it?")
 
     def _enter_in_terminal(self, name: str, args: dict[str, Any]) -> str | None:
         """Why this must not be done yet: in a terminal, Enter runs what was typed before the user has seen it."""

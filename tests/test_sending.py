@@ -167,16 +167,42 @@ def test_without_a_microphone_it_asks(quick, monkeypatch, fails):
     assert "nothing was done" in quick.run_goal("yes", False)["final"] and quick.done == []
 
 
-def test_a_television_does_not_block_it(quick):
+@pytest.mark.parametrize("words,done", [(False, ["paste_text", "hold_key"]), (True, [])])
+def test_steady_noise_does_not_block_it_but_a_television_leads_to_a_question(quick, words, done):
     def _talk(count):
         control_bus.answer_countdown(count["id"], "speaking")
         time.sleep(0.35)
-        control_bus.answer_countdown(count["id"], "talking", until=time.time())
+        control_bus.answer_countdown(count["id"], "talking", until=time.time(), talked_over=words)
 
     watcher = during(_talk)
-    quick.run_goal(SAID, False, from_voice=True)
+    final = quick.run_goal(SAID, False, from_voice=True)["final"]
     watcher.join()
-    assert quick.done == ["paste_text", "hold_key"]
+    assert quick.done == done and final.endswith("Shall I send it?") == words
+
+
+@pytest.mark.parametrize("words,seconds,left,asks", [
+    ("and now the weather in Phoenix", 3.0, 9.0, True), ("", 3.0, 9.0, False),  # cut at 2.5 s
+    ("and now the weather in Phoenix", 0.5, 0.0, True), ("", 0.5, 0.0, False), ("yes", 0.5, 0.0, False),  # still speaking when the time is up
+    ("and now the weather in Phoenix", 0.5, 9.0, False),
+])
+def test_when_a_cancel_may_have_been_talked_over(words, seconds, left, asks):
+    out, into = os.pipe()
+    mic = SimpleNamespace(stdout=os.fdopen(out, "rb"), kill=lambda: None, wait=lambda: None)
+    judged = threading.Event()
+    asr = SimpleNamespace(transcribe_pcm=lambda _pcm: judged.set() or SimpleNamespace(text=words, problem=""))
+    token = control_bus.start_countdown("x", left)
+    listener = threading.Thread(target=sending.listen_for_cancel, args=(asr, lambda: mic, Segmenter, lambda: True))
+    listener.start()
+    loud = (np.sin(np.arange(int(16000 * seconds)) / 5) * 8000).astype("<i2").tobytes()
+    writer = threading.Thread(target=lambda: os.write(into, loud + bytes(20000)))
+    writer.start()
+    assert judged.wait(3)
+    writer.join()
+    time.sleep(0.1)
+    assert bool(control_bus.read_overlay()["countdown"].get("talked_over")) == asks
+    control_bus.end_countdown(token)
+    listener.join(timeout=2)
+    os.close(into)
 
 
 @pytest.mark.parametrize("from_voice", [True, False])
