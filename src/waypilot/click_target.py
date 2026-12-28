@@ -489,6 +489,10 @@ class ClickGuard:
     def asked_spot(self) -> tuple[int, int] | None:
         return self._open.spot if self._open else None
 
+    def move_spot(self, spot: tuple[int, int]) -> None:
+        if self._open and self._open.spot:
+            self._open.spot = spot
+
     def saw_screen(self) -> None:
         self._screen = True
 

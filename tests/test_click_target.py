@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 from waypilot import action_check, agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
 from waypilot.click_target import find, page_items, parse, screen_items
 from waypilot.cross_finder import find_crosses
-from waypilot.frame_finder import is_framed
+from waypilot.frame_finder import icon_middle, is_framed
 from waypilot.reflex_engine import changed_around
 from waypilot.xdna_vision_client import ScreenElement
 
@@ -606,6 +606,17 @@ def test_slow_answer_needs_the_same_screen(engine, monkeypatch, color, clicked):
     engine.script(("see_screen", {}), ("click_element", {"element_id": 3}), "Done.")
     engine.run_goal("start the login for me", False)
     assert engine.op.click_element.called is clicked
+
+
+def test_spot_moves_to_the_middle_of_the_icon():
+    pytest.importorskip("cv2")
+    image = Image.new("RGB", (600, 300), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([150, 100, 330, 160], outline="gray")  # the button
+    draw.regular_polygon((240, 130, 12), 5, outline="black")
+    x, y = icon_middle(image, (216, 130))
+    assert abs(x - 240) <= 2 and abs(y - 130) <= 3
+    assert icon_middle(image, (500, 250)) == (500, 250)
 
 
 def test_small_changes_after_a_click():
