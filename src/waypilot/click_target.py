@@ -272,17 +272,28 @@ def _joined(name: str, items: list[Item]) -> list[Item]:
     return out
 
 
-def _box_beside(label: Item, items: list[Item]) -> Item:
-    """For "the sort by dropdown": the box with the current choice, if the words are only a label next to it."""
-    if label.bbox is None:
+_ACTS = re.compile(r"^\W*(go|ok|apply|search|find|next|save|join|sign|log|register|continue|cancel|reset|clear|update|add|close)\b", re.I)
+Framed = Callable[[tuple[int, int, int, int]], bool]
+
+
+def _box_beside(label: Item, items: list[Item], framed: Framed | None) -> Item:
+    """For "the sort by dropdown": the box with the current choice, if the words are only a label next to it.
+
+    Words that stand in a box are that box themselves, and what is beside it may be a button such as Delete.
+    """
+    if label.bbox is None or framed is None or framed(label.bbox):
         return label
+    serious = (_RISKY, _AGREES, _ACTS)
+    items = [i for i in items if i.bbox and not any(r.search(i.label) for r in serious)]
     x1, y1, x2, y2 = label.bbox
     height = y2 - y1
-    right = [i for i in items if i.bbox and i.id != label.id and 0 <= i.bbox[0] - x2 <= 4 * height and y1 <= (i.bbox[1] + i.bbox[3]) // 2 <= y2]
+    right = [  # the boxes of neighbouring texts can overlap a little
+        i for i in items if i.bbox and i.id != label.id and -0.7 * height <= i.bbox[0] - x2 <= 4 * height and i.bbox[0] > x1
+        and y1 <= (i.bbox[1] + i.bbox[3]) // 2 <= y2
+    ]
     below = [i for i in items if i.bbox and i.id != label.id and 0 <= i.bbox[1] - y2 <= 1.5 * height and abs(i.bbox[0] - x1) <= 1.5 * height]
-    if right:
-        return min(right, key=lambda i: i.bbox[0] if i.bbox else 0)
-    return min(below, key=lambda i: i.bbox[1] if i.bbox else 0) if below else label
+    nearest = sorted(right, key=lambda i: i.bbox[0] if i.bbox else 0)[:1] + sorted(below, key=lambda i: i.bbox[1] if i.bbox else 0)[:1]
+    return next((i for i in nearest if i.bbox and framed(i.bbox)), label)
 
 
 def notice_boxes(target: Target, items: list[Item]) -> list[tuple[int, int, int, int]]:
@@ -290,8 +301,8 @@ def notice_boxes(target: Target, items: list[Item]) -> list[tuple[int, int, int,
     return [i.bbox for i in items if i.bbox and any(_contains(w, i.label) for w in content_words(target.words))]
 
 
-def find(target: Target, items: list[Item]) -> Found:
-    """The best match for the target among these items."""
+def find(target: Target, items: list[Item], framed: Framed | None = None) -> Found:
+    """The best match for the target among these items. framed: tells whether a drawn box surrounds these words."""
     if target.closing:
         shut = _distinct(i for i in items if key(i.label) in _CLOSES)
         if shut:
@@ -324,7 +335,7 @@ def find(target: Target, items: list[Item]) -> Found:
         if exact:
             exact = _choose(t, exact, items)
             if len(exact) == 1 and re.search(r"\b(drop-?down|field|box|list)$", target.words, re.I) and not re.search(r"check ?box$", target.words, re.I):
-                exact = [_box_beside(exact[0], items)]
+                exact = [_box_beside(exact[0], items, framed)]
             return Found("one" if len(exact) == 1 else "many", exact, t.name)
     for t in target.tries:
         same = alike(t.name)
