@@ -334,7 +334,7 @@ TERMINAL_CLASSES = {
 }
 
 
-def list_windows() -> list[dict[str, Any]]:
+def list_windows(with_id: bool = False) -> list[dict[str, Any]]:
     """Return open KDE Plasma 6 desktop windows [{caption, cls, active, minimized, monitor}]."""
     if not shutil.which("qdbus6"):
         return []
@@ -353,7 +353,7 @@ for (let i = 0; i < wins.length; i++) {{
         cls: cls,
         active: (workspace.activeWindow === w),
         minimized: !!w.minimized,
-        monitor: w.output ? w.output.name : ""
+        monitor: w.output ? w.output.name : ""{", id: String(w.internalId)" if with_id else ""}
     }});
 }}
 console.info({json.dumps(tag)} + JSON.stringify(out));
@@ -366,11 +366,11 @@ console.info({json.dumps(tag)} + JSON.stringify(out));
 
 
 def get_active_window() -> dict[str, str]:
-    """Return active window {caption, cls} via KWin window list (with Toshy DBus fast fallback)."""
-    wins = list_windows()
+    """Return active window {caption, cls, id} (id may be missing) via KWin window list (with Toshy DBus fast fallback)."""
+    wins = list_windows(with_id=True)
     for w in wins:
         if w.get("active"):
-            return {"caption": str(w.get("caption", "")), "cls": str(w.get("cls", ""))}
+            return {k: str(w.get(k, "")) for k in ("caption", "cls", "id")}
     if shutil.which("qdbus6"):
         try:
             proc = subprocess.run(
