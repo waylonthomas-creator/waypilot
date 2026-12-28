@@ -62,7 +62,7 @@ from waypilot.desktop_ops import (
     wrong_window,
 )
 from waypilot.flm_vision_client import FlmVisionClient
-from waypilot.frame_finder import is_framed
+from waypilot.frame_finder import icon_middle, is_framed
 from waypilot.hands import Hands
 from waypilot.level_guard import LevelGuard
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
@@ -1992,6 +1992,8 @@ class WarmAgentEngine:
 
                     if self._clicks.question:
                         final_txt = self._clicks.question
+                        if (spot := self._clicks.asked_spot) and isinstance(self.op.last_image, Image.Image):
+                            self._clicks.move_spot(icon_middle(self.op.last_image, spot))  # the model is often a little off
                         self._show_spot(self._clicks.asked_spot)
                         self.messages.append({"role": "assistant", "content": final_txt})
                         log_lines.append(f"  asked first: {final_txt}")
