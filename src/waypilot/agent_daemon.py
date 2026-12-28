@@ -91,7 +91,7 @@ Choose the fastest tool for each job:
    - Enter text / URLs / symbols -> `paste_text(text="...", window="chrome")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
    - Typing always needs `window=` naming the app that should receive it. If it is refused, call `focus_window` first. Never type a shell command unless a terminal is the named window.
    - Screen brightness or sound volume -> `set_level(setting="brightness" | "volume", percent=50)` or `change=-10`. Never use a terminal for these.
-   - Processes, CPU, memory, disk space or battery -> `system_info()`. Never look for these on the screen.
+   - Processes, CPU, memory, disk space, battery or power profile -> `system_info()` (it cannot change them). Never look for these on the screen.
    - See or use the other monitor -> `switch_monitor(monitor="other" | "built-in" | "HDMI-A-1")`. If it says that KDE is asking the user, tell them and stop.
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
    - Drag/drop -> `drag(x1, y1, x2, y2)`
@@ -148,7 +148,7 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "system_info",
-            "description": "Read process count, CPU, memory, disk space and battery, with the busiest and largest programs.",
+            "description": "Read process count, CPU, memory, disk space, battery and power profile, with the busiest and largest programs.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
