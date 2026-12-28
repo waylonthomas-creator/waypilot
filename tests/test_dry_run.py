@@ -6,7 +6,6 @@ proves that the tripwires work and that dry-run is not passing for another reaso
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import sys
 from types import SimpleNamespace
@@ -14,8 +13,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from waypilot import agent_daemon, browser_cdp, cli, config, desktop_game_mcp, desktop_ops
-from waypilot import hotkey_daemon, qwen4_agent, qwen4_operator_demo, workflows, xdna_vision_client
+from waypilot import agent_daemon, browser_cdp, cli, config, control_bus, desktop_game_mcp, desktop_ops
+from waypilot import hotkey_daemon, qwen4_agent, qwen4_operator_demo, typed_command, workflows, xdna_vision_client
 from waypilot.reflex_engine import ThreeSpeedOperator
 from waypilot.screen_layout import Frame
 from waypilot.xdna_vision_client import ScreenElement
@@ -287,61 +286,54 @@ def test_saved_dry_run_preference_still_works(set_live, monkeypatch, tmp_path):
     assert hotkey_daemon._want_live_execute() is False
 
 
-# --- typed command bar (GTK replaced by a stand-in) ------------------------------
-
-
-@pytest.fixture
-def bar(monkeypatch, tmp_path):
-    gtk = MagicMock()
-    gtk.Application = type("Application", (), {"__init__": lambda self, **_k: None})
-    repo = SimpleNamespace(Gdk=MagicMock(), GLib=MagicMock(), Gtk=gtk, Gtk4LayerShell=MagicMock())
-    monkeypatch.setitem(sys.modules, "gi", MagicMock(repository=repo))
-    monkeypatch.setitem(sys.modules, "gi.repository", repo)
-    monkeypatch.delitem(sys.modules, "waypilot.command_bar", raising=False)
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    mod = importlib.import_module("waypilot.command_bar")
-    monkeypatch.setattr(mod, "EXEC_PREF_FILE", tmp_path / "exec_mode")
-    monkeypatch.setattr(mod, "OVERLAY_PATH", tmp_path / "overlay.json")
-    mod.EXEC_PREF_FILE.write_text("execute")
-
-    def open_bar(text):
-        app = mod.CommandBarApp()
-        app.do_activate()
-        gtk.Entry.return_value.get_text.return_value = text
-        submit = gtk.Entry.return_value.connect.call_args.args[1]
-        toggle = gtk.Button.return_value.connect.call_args.args[1]
-        return app, submit, toggle
-
-    yield mod, open_bar
-    sys.modules.pop("waypilot.command_bar", None)
+# --- the type box in the overlay ---------------------------------------------------
 
 
 @BOTH
 @pytest.mark.parametrize("text", ["open steam", "/run everything"])
 @pytest.mark.parametrize("daemon_up", [True, False])
-def test_typed_command(bar, set_live, monkeypatch, live, text, daemon_up):
-    mod, open_bar = bar
-    set_live("true")
-    _app, submit, _toggle = open_bar(text)
-    set_live(toml(live))  # also covers an edit made while the bar is open
+def test_typed_command(set_live, monkeypatch, tmp_path, live, text, daemon_up):
+    monkeypatch.setattr(typed_command, "EXEC_PREF_FILE", tmp_path / "exec_mode")
+    monkeypatch.setattr(typed_command, "RUN_LOG", tmp_path / "run.log")
+    typed_command.EXEC_PREF_FILE.write_text("execute")
+    set_live(toml(live))
     send = MagicMock(return_value=daemon_up)
     popen = MagicMock()
-    monkeypatch.setattr(mod, "_send_agentd", send)
-    monkeypatch.setattr(mod.subprocess, "Popen", popen)
-    submit(None)
+    monkeypatch.setattr(typed_command, "send_agentd", send)
+    monkeypatch.setattr(typed_command.subprocess, "Popen", popen)
+    typed_command.submit(text)
     assert send.call_args.args[0]["execute"] is live
+    assert control_bus.read_overlay()["toast"]["dry_run"] is not live
     if not daemon_up:
         assert ("--execute" in popen.call_args.args[0]) is live
 
 
-def test_command_bar_button_cannot_unlock(bar, set_live):
-    mod, open_bar = bar
+def test_question_mark_and_mode_button_choose_dry_run(set_live, monkeypatch, tmp_path):
+    monkeypatch.setattr(typed_command, "EXEC_PREF_FILE", tmp_path / "exec_mode")
+    send = MagicMock(return_value=True)
+    monkeypatch.setattr(typed_command, "send_agentd", send)
+    set_live("true")
+    typed_command.submit("? open steam")
+    assert send.call_args.args[0] == {"cmd": "ask", "goal": "open steam", "execute": False}
+    assert typed_command.toggle_live() is False and typed_command.wants_live() is False
+    assert typed_command.toggle_live() is True and typed_command.wants_live() is True
+
+
+def test_mode_button_cannot_unlock(set_live, monkeypatch, tmp_path):
+    monkeypatch.setattr(typed_command, "EXEC_PREF_FILE", tmp_path / "exec_mode")
+    typed_command.EXEC_PREF_FILE.write_text("execute")
     set_live("false")
-    app, _submit, toggle = open_bar("")
-    assert app.live_exec is False
-    toggle(None)
-    assert app.live_exec is False
-    assert mod.EXEC_PREF_FILE.read_text() == "execute"  # saved choice is kept for later
+    assert typed_command.toggle_live() is False and typed_command.wants_live() is False
+    assert typed_command.EXEC_PREF_FILE.read_text() == "execute"  # saved choice is kept for later
+
+
+@BOTH
+def test_yes_button_obeys_the_config(set_live, monkeypatch, live):
+    set_live(toml(live))
+    send = MagicMock(return_value=True)
+    monkeypatch.setattr(typed_command, "send_agentd", send)
+    typed_command.ask("yes", live=True)
+    assert send.call_args.args[0] == {"cmd": "ask", "goal": "yes", "execute": live}
 
 
 # --- CLI ----------------------------------------------------------------------------

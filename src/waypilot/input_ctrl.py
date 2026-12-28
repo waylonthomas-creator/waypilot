@@ -204,7 +204,7 @@ class InputController:
         self._guard()
         rec = InputActionRecord(time.time(), "click_abs", {"x": x, "y": y, "button": button, "double": double}, self.dry_run)
         if self.dry_run:
-            publish_click_target(int(x), int(y), label=label or f"{button} click")
+            publish_click_target(int(x), int(y), label=label or f"{button} click", dry_run=True)
             return rec
         point = self._abs_point(x, y)
         publish_click_target(int(x), int(y), label=label or f"{button} click")
@@ -212,7 +212,7 @@ class InputController:
         assert self._abs_ui is not None
         btn = {"left": e.BTN_LEFT, "right": e.BTN_RIGHT, "middle": e.BTN_MIDDLE}.get(button, e.BTN_LEFT)
         self._move_abs(point)
-        self._sleep(0.05)  # brief reticle preview before click
+        self._sleep(0.05)  # let the pointer arrive before the click
         for _ in range(2 if double else 1):
             self._guard()
             self._abs_ui.write(e.EV_KEY, btn, 1)
@@ -278,7 +278,7 @@ class InputController:
             self.dry_run,
         )
         if self.dry_run:
-            publish_click_target(int(x1), int(y1), label=f"drag -> ({x2},{y2})")
+            publish_click_target(int(x1), int(y1), label=f"drag -> ({x2},{y2})", dry_run=True)
             return rec
         start, end = self._abs_point(x1, y1), self._abs_point(x2, y2)
         publish_click_target(int(x1), int(y1), label=f"drag -> ({x2},{y2})")

@@ -202,6 +202,19 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
     return f"use {tool}"
 
 
+def step_text(tool: str, args: dict[str, Any]) -> str:
+    """What the overlay bar says while this tool runs."""
+    if tool in ("see_screen", "zoom_region", "get_screen_state", "analyze_screen_flm", "inspect_crop"):
+        return "Looking at the screen"
+    if tool in LOOKING:
+        return "Looking that up"
+    try:
+        step = would_do(tool, args)
+    except (TypeError, ValueError):  # the model sent odd values, which the tool itself will refuse
+        return "Working"
+    return "Working" if step == f"use {tool}" else step[:1].upper() + step[1:]
+
+
 def dry_run_answer(steps: list[str], reply: str = "") -> str:
     """Written by Waypilot itself, because the model tends to claim that a simulated action happened."""
     return f"Dry run: I would {', then '.join(dict.fromkeys(steps))}. {without_done(reply)}".rstrip()

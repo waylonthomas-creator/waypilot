@@ -145,3 +145,36 @@ def test_failed_conversion_keeps_the_previous_frame(daemon):
     daemon.last_write_ts = 0.0
     daemon._on_sample(sink(2), daemon.streams[0])
     assert shown(daemon) == 1
+
+
+def test_a_moving_bar_does_not_make_new_frames(daemon):
+    """KDE sends the same picture again when only the overlay moved, which is hidden from capture."""
+    control_bus.publish_toast("Open Downloads", duration_s=30.0)
+    watched = daemon.streams[0]
+
+    def frame(byte):
+        daemon.last_write_ts = 0.0
+        daemon._on_sample(sink(byte), watched)
+        return daemon.meta()["seq"]
+
+    first = frame(1)
+    published = watched.latest
+    assert frame(1) == first and len(daemon.converted) == 1
+    assert watched.latest is published  # KWin gets its buffer back
+    assert frame(2) == first + 1 and shown(daemon) == 2
+    assert frame(1) == first + 2 and shown(daemon) == 1
+
+
+def test_the_other_monitor_is_shown_even_if_it_looks_the_same(daemon):
+    control_bus.publish_toast("Look at the other screen", duration_s=30.0)
+    one, two = daemon.streams
+    for st in (one, two, one):
+        daemon.watched, daemon.last_write_ts = st, 0.0
+        daemon._on_sample(sink(1), st)
+    assert daemon.meta()["seq"] == 3
+
+
+def test_frames_are_compared_only_while_the_bar_may_move(daemon):
+    daemon._raw_picture = MagicMock(return_value=b"")
+    daemon._on_sample(sink(1), daemon.streams[0])
+    daemon._raw_picture.assert_not_called()

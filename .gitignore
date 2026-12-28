@@ -29,3 +29,5 @@ repro_bundles/
 *.jpg
 *.jpeg
 .env
+
+!assets/*.png

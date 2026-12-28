@@ -485,7 +485,7 @@ def test_copilot_tap_opens_the_command_bar(hotkeys, tmp_path, capsys, stopped):
     hotkeys._launch_command_bar.assert_called_once()
     first.start.assert_called_once()
     wait_until(lambda: not wav.exists())
-    time.sleep(0.4)  # past the moment when a hold would show LISTENING
+    time.sleep(0.4)  # past the moment when a hold would show Listening
     hotkeys.asr.transcribe_wav.assert_not_called()
     assert "the Copilot key held for 0.05 s: tap" in capsys.readouterr().out
     if not stopped:
@@ -506,17 +506,33 @@ def test_copilot_hold_talks(hotkeys, tmp_path, monkeypatch, stopped):
     first.start.assert_called_once()
     hotkeys._launch_command_bar.assert_not_called()
     if stopped:
-        wait_until(lambda: "E-STOP" in ((control_bus.read_overlay().get("toast") or {}).get("message") or ""))
+        wait_until(lambda: "is stopped" in ((control_bus.read_overlay().get("toast") or {}).get("message") or ""))
     else:
         wait_until(lambda: any(r["cmd"] == "ask" for r in sent))
     asked = [r["goal"] for r in sent if r["cmd"] == "ask"]
     assert asked == ([] if stopped else ["Open Dolphin."])
 
 
+@pytest.mark.parametrize("overlay_runs", [True, False])
+def test_missing_overlay_is_reported_when_typing(monkeypatch, overlay_runs):
+    d = hotkey_daemon.SkydiveHotkeyDaemon()
+    told = []
+    monkeypatch.setattr(hotkey_daemon, "notify", lambda *a: told.append(a))
+    timer = MagicMock()
+    monkeypatch.setattr(hotkey_daemon.threading, "Timer", timer)
+    d._launch_command_bar()
+    assert control_bus.read_overlay()["typing_at"]
+    if overlay_runs:
+        assert control_bus.clear_typing_request()
+    timer.call_args.args[1]()
+    assert bool(told) is not overlay_runs
+    assert "typing_at" not in control_bus.read_overlay()  # it must not open later by surprise
+
+
 def test_listening_is_shown_once_it_is_a_hold(hotkeys):
     hotkeys._start_ptt(e.KEY_F23, None, 0.0)
     assert not control_bus.read_overlay().get("toast")
-    wait_until(lambda: "release the Copilot key" in ((control_bus.read_overlay().get("toast") or {}).get("message") or ""))
+    wait_until(lambda: "Let go of the Copilot key" in ((control_bus.read_overlay().get("toast") or {}).get("message") or ""))
 
 
 def test_microphone_stops_when_the_keyboard_disappears(hotkeys):
