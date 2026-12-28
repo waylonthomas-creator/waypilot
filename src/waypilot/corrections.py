@@ -12,7 +12,7 @@ _MARKED = re.compile(rf"\b{_MEANT}", re.I)
 _NOT_BUT = re.compile(r"^\W*not (?P<wrong>.+?)[\s,]+(?:but )?(?P<what>.+?)\W*$", re.I)
 _COMMAND = re.compile(
     r"^(?:please )?(?:open|launch|start|switch to|go|focus|click|double|right[- ]click|tap|press|hit|type|scroll|search|google|set|turn|raise|lower|"
-    r"increase|decrease|close|undo|copy|paste|reload|refresh|new tab|don'?t|do|stop|leave|never)\b", re.I
+    r"increase|decrease|close|undo|copy|paste|reload|refresh|new tab|don'?t|do|stop|leave)\b", re.I
 )
 _OBJECT = re.compile(
     r"^(?P<verb>(?:please )?(?:open|launch|start|switch to|go to|focus|(?:(?:double|right)[- ])?click(?: on)?(?: the)?|tap|search (?:\w+ )?for|google|type))\s+(?P<object>.+?)\W*$", re.I
@@ -37,9 +37,11 @@ def rewrite(request: str, last: str) -> str:
         if m is None or m["wrong"].lower() not in last.lower():
             return ""
     what = re.sub(r"^the\s+(?=\w+$)", "", m["what"].strip(), flags=re.I)
+    if _NOT_A_NAME.match(what):
+        return ""
     if _COMMAND.match(what):
         return what
-    if _NOT_A_NAME.match(what) or len(what.split()) > (12 if _MARKED.search(text) else 4):
+    if len(what.split()) > (12 if _MARKED.search(text) else 4):
         return ""  # "no, that is not what the page says ..." is a sentence, not a name
     if setting := _LEVEL.search(last):
         n = _NUMBER.match(what)
