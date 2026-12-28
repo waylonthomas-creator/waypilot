@@ -245,9 +245,14 @@ def switch_monitor(monitor: str = "other") -> str:
 
 
 @tool
-def set_level(setting: Literal["brightness", "volume"], percent: int | None = None, change: int | None = None) -> str:
-    """Set screen brightness or sound volume to percent, or change it by a number of points (e.g. -10)."""
-    return json.dumps(_set_level(setting, percent, change))
+def set_level(
+    setting: Literal["brightness", "volume"], percent: int | None = None, change: int | None = None, monitor: str = ""
+) -> str:
+    """Set screen brightness or sound volume to percent, or change it by a number of points (e.g. -10).
+
+    Brightness applies to monitor ('built-in', 'HDMI', 'all'), or to the watched one if it is empty.
+    """
+    return json.dumps(_set_level(setting, percent, change, monitor))
 
 
 @tool

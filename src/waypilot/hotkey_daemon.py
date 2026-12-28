@@ -120,13 +120,18 @@ class SkydiveHotkeyDaemon:
     def _background_ring_worker(self) -> None:
         cap = ScreenCapturer(max_shm_age_s=2.0)
         prev_img = None
+        last_stamp: float | None = None
         last_badge_check = 0.0
         interval = 1.0 / max(0.5, self.ring_fps)
 
         while not self.stop_event.is_set():
             t0 = time.monotonic()
-            pw = cap._try_pipewire_shm()
+            stamp = cap.frame_stamp()
+            # A still screen adds nothing to the history, so do not load and compress it again.
+            unchanged = stamp is not None and stamp == last_stamp and not self.recent_keys
+            pw = None if unchanged else cap._try_pipewire_shm()
             if pw is not None:
+                last_stamp = stamp
                 img, _ms = pw
                 delta = compute_frame_delta(prev_img, img)
                 prev_img = img
