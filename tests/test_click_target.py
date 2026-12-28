@@ -383,6 +383,12 @@ def test_title_is_clicked_and_the_text_below_it_is_not(engine):
         assert bool(guard.refusal("click_element", {"element_id": element}, [title, below, icon(3, 5, 5)], (900, 600))) is refused
 
 
+@pytest.mark.parametrize("words,want", [("sort by dropdown", 2), ("sort by", 1), ("email field", 4), ("country dropdown", 5)])
+def test_label_beside_a_box(words, want):
+    form = [text(1, "Sort by", 100, 10), text(2, "Newest", 190, 10), text(3, "Email", 100, 100), text(4, "you@example.com", 100, 130), text(5, "Country: Spain", 400, 100)]
+    assert [i.id for i in find(parse(f"click the {words}"), screen_items(form)).items] == [want]
+
+
 def test_choices_and_names_without_a_kind():
     sizes = [text(1, "Small", 10, 10), text(2, "Medium", 100, 10), text(3, "Large", 200, 10), text(4, "Index of Dolphin species", 10, 90)]
     assert [i.id for i in find(parse("choose large"), screen_items(sizes)).items] == [3]
