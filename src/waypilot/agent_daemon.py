@@ -1118,7 +1118,7 @@ class WarmAgentEngine:
             worker.join(0.05)
             if slow_at is not None and worker.is_alive() and time.monotonic() > slow_at:
                 slow_at = None
-                publish_toast("The AI model is taking longer than usual.", level="info", duration_s=30.0)
+                publish_toast("The AI model is taking longer than usual.", level="info", duration_s=30.0, dry_run=not execute)
             late = time.monotonic() > self._deadline
             if worker.is_alive() and (late or self._stopped(execute)):
                 for sock in socks:
@@ -1150,7 +1150,7 @@ class WarmAgentEngine:
             if resp is not None and (not problem or time.monotonic() + wait > give_up):
                 return resp
             log_lines.append(f"  model server is not answering, trying again in {wait:.0f} s: {problem}")
-            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 30.0)
+            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 30.0, dry_run=not execute)
             until = min(time.monotonic() + wait, self._deadline)
             while time.monotonic() < until:
                 if self._stopped(execute):
