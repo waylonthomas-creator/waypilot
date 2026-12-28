@@ -374,3 +374,17 @@ def test_keyboards_can_come_and_go(monkeypatch):
     assert daemon.pressed == set()
     daemon._rescan_keyboards(sel)
     assert opened[-1] == "/dev/input/event1"
+
+
+@pytest.mark.parametrize("answers,sleeps", [
+    (["event3", "event3\nevent7", "event3\nevent7\nevent8"], 3),
+    ([None], 1),
+])
+def test_first_action_waits_until_kwin_has_the_devices(monkeypatch, answers, sleeps):
+    ctrl = input_ctrl.InputController()
+    slept = []
+    ctrl._sleep = slept.append
+    replies = iter(answers)
+    monkeypatch.setattr(input_ctrl, "qdbus", lambda *_a: next(replies))
+    ctrl._wait_for_kwin([SimpleNamespace(device=SimpleNamespace(path=f"/dev/input/event{n}")) for n in (7, 8)])
+    assert len(slept) == sleeps

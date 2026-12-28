@@ -170,7 +170,7 @@ def lamps(real_actions, set_live, monkeypatch):
             "Label": "Built-in Screen" if name == "display0" else "LG TV",
         }[prop]
 
-    monkeypatch.setattr(desktop_ops, "_qdbus", qdbus)
+    monkeypatch.setattr(desktop_ops, "qdbus", qdbus)
     monkeypatch.setattr(screen_layout, "_cache", (float("inf"), [HDMI, BUILTIN]))
     screen_layout.FRAME_META.write_text(json.dumps({"width": 3840, "height": 2160, "monitor": "HDMI-A-1"}))
     return level

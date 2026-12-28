@@ -10,8 +10,10 @@ Supports:
 from __future__ import annotations
 
 import os
+import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import evdev
@@ -19,6 +21,7 @@ from evdev import AbsInfo, UInput, ecodes as e
 
 from waypilot.config import live_execution_allowed
 from waypilot.control_bus import is_emergency_stopped, publish_click_target
+from waypilot.desktop_ops import qdbus
 from waypilot.screen_layout import Frame, frame_to_workspace, get_outputs, read_stream_frame
 
 # Range of the absolute pointer. KWin stretches it over the whole workspace, whatever its size.
@@ -141,7 +144,27 @@ class InputController:
         )
         all_keys = list(set(list(KEY_MAP.values()) + list(PUNCT_MAP.values())))
         self._kbd_ui = UInput({e.EV_KEY: all_keys}, name="waypilot-keyboard")
-        time.sleep(0.05)
+        self._wait_for_kwin([self._abs_ui, self._rel_ui, self._kbd_ui])
+
+    def _wait_for_kwin(self, devices: list[UInput], timeout_s: float = 2.0) -> None:
+        """KWin ignores events from a new device until it has opened it, which would lose the first action."""
+        if any(ui.device is None for ui in devices):
+            self._sleep(0.5)  # evdev did not find its own device node
+            return
+        names = {Path(ui.device.path).name for ui in devices}
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            listed = qdbus(
+                "org.kde.KWin", "/org/kde/KWin/InputDevice", "org.kde.KWin.InputDeviceManager.devicesSysNames"
+            )
+            if listed is None:
+                self._sleep(0.5)  # KWin cannot tell us, so allow a generous fixed time
+                return
+            if names <= set(listed.split()):
+                self._sleep(0.05)
+                return
+            self._sleep(0.05)
+        print("[input] KWin has not listed Waypilot's input devices; the first action may be lost", file=sys.stderr)
 
     def _guard(self) -> None:
         if not self.dry_run and (self.emergency_stopped or is_emergency_stopped()):
