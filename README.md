@@ -68,6 +68,8 @@ Hold the voice hotkey, wait for `LISTENING: speak now`, speak, then let go. Sett
 
 If Waypilot says the microphone is too loud, lower its input volume in System Settings first: no speech model can repair distorted sound.
 
+Brightness and volume change only if the request names them, and a spoken request to raise the volume by more than 25 points needs a yes. The reply gives the old and new value.
+
 Speech that is silent, unclear or impossibly long for the clip is not acted on. `journalctl --user -u waypilot-hotkeys` shows the level, clipping and confidence of each recording. Past runs are in `~/.cache/waypilot/agent_history.log`.
 
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)

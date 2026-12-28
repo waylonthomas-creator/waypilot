@@ -40,6 +40,7 @@ from waypilot.control_bus import (
 )
 from waypilot.desktop_ops import (
     focus_window,
+    get_volume,
     get_window_context_line,
     launch_app,
     list_windows,
@@ -48,6 +49,7 @@ from waypilot.desktop_ops import (
     wrong_window,
 )
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.level_guard import LevelGuard
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
 from waypilot.monitors import switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
@@ -90,7 +92,7 @@ Choose the fastest tool for each job:
    - Open a website -> `open_url(url="https://...")`
    - Enter text / URLs / symbols -> `paste_text(text="...", window="chrome")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
    - Typing always needs `window=` naming the app that should receive it. If it is refused, call `focus_window` first. Never type a shell command unless a terminal is the named window.
-   - Screen brightness or sound volume -> `set_level(setting="brightness" | "volume", percent=50)` or `change=-10`. Never use a terminal for these.
+   - Screen brightness or sound volume -> `set_level(setting="brightness" | "volume", percent=50)` or `change=-10` ("down by 10" is change=-10, "down to 10" is percent=10). Never use a terminal for these. If it is refused, ask the user as it says.
    - Processes, CPU, memory, disk space, battery or power profile -> `system_info()` (it cannot change them). Never look for these on the screen.
    - See or use the other monitor -> `switch_monitor(monitor="other" | "built-in" | "HDMI-A-1")`. If it says that KDE is asking the user, tell them and stop.
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
@@ -626,6 +628,8 @@ class WarmAgentEngine:
         self._deadline = float("inf")
         self._send_thinking_switch = not self.cfg.llm.thinking
         self._busy = False
+        self._levels = LevelGuard()
+        self._level_reports: list[str] = []
         self._warm_npu()
         if self.cfg.control.dev_overlay:
             set_dev_overlay(True, clear_boxes=False)
@@ -687,6 +691,25 @@ class WarmAgentEngine:
                 rest.pop(0)
         self.messages = [sys_msg, *rest]
 
+    def _set_level(self, args: dict[str, Any]) -> dict[str, Any]:
+        setting = str(args.get("setting", ""))
+        percent = None if args.get("percent") is None else int(args["percent"])
+        change = None if args.get("change") is None else int(args["change"])
+        if (why := self._levels.refusal(setting, percent, change, lambda: get_volume()[0])) is not None:
+            return {"ok": False, "error": why}
+        if self.op.input.dry_run:
+            self._levels.record(setting, None)
+            return {"ok": True, "dry_run": True, "would_set": args}
+        res = set_level(setting, percent=percent, change=change, monitor=str(args.get("monitor") or ""))
+        if res.get("ok"):
+            was = res.get("was_percent")
+            if isinstance(was, dict):
+                was = next(iter(was.values())) if len(was) == 1 else None
+            self._levels.record(setting, was)
+            if "report" in res:
+                self._level_reports.append(res["report"])
+        return res
+
     def _dispatch(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
         # Reconnect NPU sidecar automatically if it was started after daemon boot
         if name in ("see_screen", "zoom_region", "get_screen_state"):
@@ -700,15 +723,7 @@ class WarmAgentEngine:
             return json.dumps(switch_monitor(str(args.get("monitor", "other")))), None
 
         if name == "set_level":
-            if self.op.input.dry_run:
-                return json.dumps({"ok": True, "dry_run": True, "would_set": args}), None
-            pct, chg = args.get("percent"), args.get("change")
-            return json.dumps(set_level(
-                str(args.get("setting", "")),
-                percent=None if pct is None else int(pct),
-                change=None if chg is None else int(chg),
-                monitor=str(args.get("monitor") or ""),
-            )), None
+            return json.dumps(self._set_level(args)), None
 
         if name == "system_info":
             return json.dumps(system_info()), None
@@ -1118,6 +1133,9 @@ class WarmAgentEngine:
                     raise Cancelled  # replaced while waiting for the previous request to end
 
                 self.op.input.dry_run = not execute
+                self._levels.new_request(goal, from_voice)
+                self._level_reports = []
+                tools_used = 0
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
                 history_before = list(self.messages)
@@ -1161,6 +1179,7 @@ class WarmAgentEngine:
                         if self._stopped(execute):
                             raise Cancelled
                         result, img_b64 = self._run_tool_call(tc, log_lines)
+                        tools_used += 1
                         log_lines.append(f"  <- {result[:220]}{'...' if len(result) > 220 else ''}")
                         pretended = pretended or '"dry_run": true' in result
                         self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
@@ -1180,6 +1199,10 @@ class WarmAgentEngine:
                     final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
                     self.messages.append({"role": "assistant", "content": final_txt})
                     log_lines.append(f"[Turn limit] {final_txt}")
+                if self._level_reports:
+                    # Old and new values from KDE itself, so that a misheard number is noticed.
+                    report = " ".join(self._level_reports)
+                    final_txt = report if finished and tools_used == len(self._level_reports) else f"{report} {final_txt}"
                 if pretended:
                     # Stated by Waypilot itself, because the model may still claim that it acted.
                     final_txt = f"Dry run, nothing was done. {final_txt}"

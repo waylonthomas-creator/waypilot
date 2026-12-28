@@ -474,39 +474,61 @@ def _set_brightness(percent: int | None, change: int, monitor: str) -> dict[str,
         }
     iface = f"{_BRIGHTNESS}.Display"
     result: dict[str, int] = {}
+    was: dict[str, int] = {}
     for d in chosen:
         try:
             top = int(qdbus(_BRIGHTNESS, d["path"], f"{iface}.MaxBrightness") or 0)
             now = int(qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
             if top <= 0:
                 continue
-            goal = percent if percent is not None else round(now * 100 / top) + change
+            before = round(now * 100 / top)
+            goal = percent if percent is not None else before + change
             goal = max(5, min(100, goal))  # never fully dark
             qdbus(_BRIGHTNESS, d["path"], f"{iface}.SetBrightness", str(round(top * goal / 100)), "0")
             now = int(qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
         except ValueError:
             continue
-        result[d["label"]] = round(now * 100 / top)
+        was[d["label"]], result[d["label"]] = before, round(now * 100 / top)
     if not result:
         return {"ok": False, "error": "KDE did not accept the brightness change"}
-    return {"ok": True, "brightness_percent": result}
+    return {
+        "ok": True,
+        "brightness_percent": result,
+        "was_percent": was,
+        "report": " ".join(f"Brightness {was[name]} to {now} percent on {name}." for name, now in result.items()),
+    }
+
+
+_SINK = "@DEFAULT_AUDIO_SINK@"
+
+
+def get_volume() -> tuple[int | None, bool]:
+    """(volume in percent or None if unknown, muted)"""
+    try:
+        now = subprocess.run(["wpctl", "get-volume", _SINK], capture_output=True, text=True, timeout=2.0).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None, False
+    level = re.search(r"([\d.]+)", now)
+    return round(float(level.group(1)) * 100) if level else None, "MUTED" in now
 
 
 def _set_volume(percent: int | None, change: int) -> dict[str, Any]:
-    sink = "@DEFAULT_AUDIO_SINK@"
     if percent is not None:
         amount = f"{max(0, min(100, percent))}%"
     else:
         amount = f"{abs(change)}%{'+' if change >= 0 else '-'}"
+    before, _muted = get_volume()
     try:
-        proc = subprocess.run(["wpctl", "set-volume", "-l", "1.0", sink, amount], capture_output=True, text=True, timeout=2.0)
-        now = subprocess.run(["wpctl", "get-volume", sink], capture_output=True, text=True, timeout=2.0)
+        proc = subprocess.run(["wpctl", "set-volume", "-l", "1.0", _SINK, amount], capture_output=True, text=True, timeout=2.0)
     except (OSError, subprocess.TimeoutExpired) as ex:
         return {"ok": False, "error": f"Volume control is not available: {ex}"}
     if proc.returncode != 0:
         return {"ok": False, "error": proc.stderr.strip() or "wpctl failed"}
-    level = re.search(r"([\d.]+)", now.stdout)
-    return {"ok": True, "volume_percent": round(float(level.group(1)) * 100) if level else None, "muted": "MUTED" in now.stdout}
+    now, muted = get_volume()
+    res = {"ok": True, "volume_percent": now, "was_percent": before, "muted": muted}
+    if None not in (before, now):
+        res["report"] = f"Volume {before} to {now} percent." + (" The sound is still muted." if muted else "")
+    return res
 
 
 def set_level(setting: str, percent: int | None = None, change: int | None = None, monitor: str = "") -> dict[str, Any]:

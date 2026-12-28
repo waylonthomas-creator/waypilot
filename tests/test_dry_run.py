@@ -189,7 +189,7 @@ def test_daemon_goal(engine, real_actions, set_live, live, tool):
         {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}}]},
         {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
     ]
-    res = engine.run_goal("do it", execute=True)
+    res = engine.run_goal("do it with the volume", execute=True)
     assert res["ok"] and res["final"] == ("done" if live else "Dry run, nothing was done. done"), res
     assert '"error"' not in res["log"], res["log"]
     check(real_actions, live)
