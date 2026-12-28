@@ -37,7 +37,7 @@ waypilot stop                   # Stop all Waypilot services and NPU runtimes
 
 ## Dry run
 
-Set `live_execute = false` under `[control]` in `~/.config/waypilot/config.toml` to stop Waypilot acting for real. It applies to typed and voice commands, `--execute`, workflows, the MCP server, and `waypilot chrome`, and takes effect on the next action without a restart. (After turning it back to `true`, restart the MCP server.) The command bar's `LIVE EXEC` / `DRY-RUN` button and `--execute` only choose a mode while `live_execute = true`. If the config file cannot be read, Waypilot stays in dry run.
+Set `live_execute = false` under `[control]` in `~/.config/waypilot/config.toml` to stop Waypilot acting for real. It applies to typed and voice commands, `--execute`, workflows, the MCP server, and `waypilot chrome`, and takes effect on the next action without a restart. (After turning it back to `true`, restart the MCP server.) The type box's `Live` / `Dry run` button and `--execute` only choose a mode while `live_execute = true`. If the config file cannot be read, Waypilot stays in dry run.
 
 Dry run still looks at the screen, clipboard, and browser tabs, and still saves Waypilot's own memory and workflows.
 
@@ -50,9 +50,15 @@ pytest
 
 ## Two monitors
 
-Waypilot watches one monitor at a time. Clicks, detection boxes, messages and the command bar all go to that monitor, however each screen is scaled. If Waypilot cannot tell which monitor it is watching, it refuses to click.
+Waypilot watches one monitor at a time. Clicks, detection boxes and the overlay bar all go to that monitor, however each screen is scaled. If Waypilot cannot tell which monitor it is watching, it refuses to click.
 
 Say or type "switch to the other screen" to change it. The first time, KDE asks what to share: tick each monitor once (a double-click shares only that one), leave "Share full Workspace" unticked, and keep "Allow the application to do this without asking next time" ticked. Later switches then need no prompt. If you cancel the prompt, Waypilot keeps the monitor it had.
+
+## The bar
+
+One small bar shows what Waypilot is doing, its answers and questions, and the type box. It sits above the KDE panel, and nothing is on screen while Waypilot is idle. Drag it by its round icon to move it; the place is remembered. Clicks pass through the rest of the bar, except while you type or answer a yes or no question. Problems and questions stay until you dismiss them, answer them or give a new command. While Emergency Stop is on, the bar is red.
+
+On Plasma 6.6 or newer, the overlay asks KWin to leave it out of screen recordings, so Waypilot does not read its own bar.
 
 ## Limits per command
 
@@ -60,7 +66,7 @@ Under `[llm]` in `config.toml`: `max_seconds` (60) ends a command that takes too
 
 ## Voice
 
-Hold the voice hotkey, wait for `LISTENING: speak now`, speak, then let go. Settings under `[voice]` in `config.toml` (restart Waypilot after a change):
+Hold the voice hotkey, wait for `Listening`, speak, then let go. Settings under `[voice]` in `config.toml` (restart Waypilot after a change):
 
 - `whisper_model`: `base.en` by default. `small.en` is slower and usually more accurate, and is downloaded on first use. If a model cannot be loaded, Waypilot uses `base.en`.
 - `vocabulary`: extra names to listen for, separated by commas, such as `"Blender, Obsidian"`.
@@ -76,8 +82,8 @@ Speech that is silent, unclear or impossibly long for the clip is not acted on. 
 
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
 
-- **Copilot key** — The main shortcut: hold it to talk and release it to send, or tap it to open the command bar
-- **`⌃⌥Space`** — Type-to-Control floating command bar (`LIVE EXEC` / `DRY-RUN`, `/dev`, `/scan`, `/run <macro>`, `/workflows`, `/reset`)
+- **Copilot key** — The main shortcut: hold it to talk and release it to send, or tap it to open the type box
+- **`⌃⌥Space`** — Open or close the type box (`Live` / `Dry run`, `/dev`, `/scan`, `/run <macro>`, `/workflows`, `/reset`)
 - **Hold `⌃⌥V`** — Push-to-Talk Voice Control (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
 - **`⌃⌥D`** — Toggle **Developer Overlay Mode** (draws live cyan NPU icon boxes + green OCR text boxes + red click dots + X/Y rulers directly on screen, 100% click-through)
 - **`⌃⌥Esc`** — Instant Emergency Stop: interrupts drags, typing and held keys, and blocks app, link and Chrome actions. Stays on across a restart until you resume
