@@ -29,7 +29,8 @@ from gi.repository import Gio, GLib, Gst  # noqa: E402
 
 # Runs under the system python, where the waypilot package is not installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from waypilot.monitors import CHOICE_PATH, TOKEN_FILE  # noqa: E402
+from waypilot.control_bus import publish_toast  # noqa: E402
+from waypilot.monitors import CHOICE_PATH, SHARE_HINT, TOKEN_FILE  # noqa: E402
 from waypilot.screen_layout import Frame, find_output, get_outputs  # noqa: E402
 
 SHM_DIR = Path("/dev/shm")
@@ -67,6 +68,7 @@ class PortalScreenCastDaemon:
         self.streams: list[Stream] = []
         self.watched: Stream | None = None
         self._choice_mtime = -1
+        self._asked = TOKEN_BACKUP.is_file()  # the user is choosing screens because of a switch
         self.seq = 0
         self.last_write_ts = 0.0
         self._buf_toggle = 0
@@ -276,6 +278,7 @@ class PortalScreenCastDaemon:
         with self._meta_lock:
             if self._meta:
                 self._meta["ts"] = time.time()
+                self._meta["monitors"] = [st.name for st in self.streams if st.name]
                 self._publish_meta()
         return True
 
@@ -297,24 +300,53 @@ class PortalScreenCastDaemon:
 
     @staticmethod
     def _identify(stream: Stream, sample) -> None:
-        """Work out which monitor a stream shows, again whenever its size changes."""
+        """Work out which monitor a stream shows, again whenever its size changes.
+
+        The name stays None for "Share full Workspace", which is not a single monitor.
+        """
         caps = sample.get_caps().get_structure(0)
         size = (int(caps.get_value("width")), int(caps.get_value("height")))
-        if size == stream.size and stream.name:
+        if size == stream.size:
             return
+        outputs = get_outputs()
+        if not outputs:
+            return  # KDE did not answer; try again with a later frame
         stream.size = size
         pos = stream.info.get("position")
         kind = "window" if stream.info["source_type"] == 2 else "stream"
-        out = find_output(Frame(*size, kind, tuple(pos) if pos else None), get_outputs())
+        out = find_output(Frame(*size, kind, tuple(pos) if pos else None), outputs)
         stream.name = out.name if out else None
         print(f"[pipewire] {size[0]}x{size[1]} stream is monitor {stream.name}", flush=True)
 
     def _tick(self) -> bool:
+        for stream in self._drop_unusable():
+            # Outside the lock: stopping waits for the stream's thread, which may want the lock.
+            stream.pipeline.set_state(Gst.State.NULL)
         with self._meta_lock:
             self._apply_choice()
             if self._pending is not None and time.monotonic() - self.last_write_ts >= self.min_interval:
                 self._publish_sample(self._pending)
         return True
+
+    def _drop_unusable(self) -> list[Stream]:
+        """Forget streams that show no single monitor when real monitors are shared too."""
+        with self._meta_lock:
+            if not self.streams or any(not st.size[0] for st in self.streams):
+                return []
+            named = [st for st in self.streams if st.name]
+            unusable = [st for st in self.streams if not st.name] if named else []
+            if unusable:
+                print(f"[pipewire] ignoring {len(unusable)} stream(s) that show no single monitor", flush=True)
+                self.streams = named
+                if self.watched not in named:
+                    self.watched = named[0]
+                    self._publish_sample(self.watched.latest)
+            if self._asked:
+                self._asked = False
+                if len(named) < 2:
+                    got = f"only {named[0].name}" if named else "the full workspace"
+                    publish_toast(f"You shared {got}. To switch screens: {SHARE_HINT}", level="danger", duration_s=20.0)
+            return unusable
 
     def _apply_choice(self) -> None:
         """Watch the monitor that switch_monitor() asked for, once a frame from it exists."""

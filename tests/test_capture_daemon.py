@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from waypilot import control_bus
 from waypilot.screen_layout import Output
 
 
@@ -28,14 +29,17 @@ def daemon(monkeypatch, tmp_path):
     d.streams = [mod.Stream({"source_type": 1, "position": [2560, 165]}), mod.Stream({"source_type": 1, "position": [0, 0]})]
     d.watched = d.streams[0]
     d.choice = mod.CHOICE_PATH
+    d.mod = mod
+    for st in d.streams:
+        st.pipeline = MagicMock()
     d.meta = lambda: json.loads(mod.META_PATH.read_text())
     yield d
     sys.modules.pop("waypilot.pipewire_capture_daemon", None)
 
 
-def sink(byte):
+def sink(byte, width=4, height=2):
     sample = MagicMock()
-    sample.get_caps().get_structure().get_value.side_effect = {"width": 4, "height": 2}.get
+    sample.get_caps().get_structure().get_value.side_effect = {"width": width, "height": height}.get
     sample.get_buffer().map.return_value = (True, SimpleNamespace(data=bytes([byte]) * 24))
     return SimpleNamespace(emit=lambda _name: sample)
 
@@ -80,3 +84,42 @@ def test_switches_monitor_even_if_the_other_screen_is_still(daemon):
     daemon._tick()
     assert (daemon.meta()["monitor"], shown(daemon)) == ("HDMI-A-1", 7)
     assert daemon.meta()["monitors"] == ["eDP-1", "HDMI-A-1"]
+
+
+def test_full_workspace_is_ignored_when_monitors_are_shared_too(daemon):
+    workspace = daemon.mod.Stream({"source_type": 1}, pipeline=MagicMock())
+    daemon.streams.insert(0, workspace)
+    daemon.watched = workspace
+    daemon._on_sample(sink(9, 40, 20), workspace)
+    daemon._on_sample(sink(1), daemon.streams[1])
+    daemon._tick()
+    assert workspace in daemon.streams  # one stream has not started yet
+    daemon._on_sample(sink(7, 2, 1), daemon.streams[2])
+    daemon._tick()
+    assert workspace not in daemon.streams
+    workspace.pipeline.set_state.assert_called_once()
+    assert (daemon.meta()["monitor"], shown(daemon)) == ("eDP-1", 1)
+    daemon._heartbeat()
+    assert daemon.meta()["monitors"] == ["eDP-1", "HDMI-A-1"]
+
+
+@pytest.mark.parametrize("size,pos,said", [
+    ((40, 20), None, "the full workspace"), ((4, 2), (2560, 165), "only eDP-1"),
+])
+def test_incomplete_sharing_is_explained_once(daemon, size, pos, said):
+    stream = daemon.mod.Stream({"source_type": 1, "position": pos}, pipeline=MagicMock())
+    daemon.streams, daemon.watched, daemon._asked = [stream], stream, True
+    daemon._on_sample(sink(1, *size), stream)
+    daemon._tick()
+    assert said in control_bus.read_overlay()["toast"]["message"]
+    control_bus.publish_toast("later")
+    daemon._tick()
+    assert control_bus.read_overlay()["toast"]["message"] == "later"
+
+
+def test_unknown_stream_is_looked_up_once(daemon, monkeypatch):
+    lookups = []
+    monkeypatch.setattr(daemon.mod, "find_output", lambda *a: lookups.append(a))
+    for _ in range(5):
+        daemon._on_sample(sink(1, 40, 20), daemon.streams[0])
+    assert len(lookups) == 1
