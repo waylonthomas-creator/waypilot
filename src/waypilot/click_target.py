@@ -17,7 +17,7 @@ _CLICK = re.compile(r"(?:(?P<how>double|right|middle|left)[- ]?)?(?:click|tap)\b
 _PRESS = re.compile(rf"(?:press|hit|push|select|choose)(?: on)?(?: the)? (?P<name>.+ {_KIND}\b.*)", re.I)
 _OPEN = re.compile(r"(?:open|go to|take me to|follow)(?: up)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b).+ (?:link|tab|folder|file|page|section|menu|drop-?down)\b.*)", re.I)
 # Without a word such as "link", the name must be exactly that of something on the page.
-_CHOOSE = re.compile(r"(?P<verb>choose|select|pick|open|go to|take me to|follow|hit|press|push)(?: up| on)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b|all\b|every\w*\b).+)", re.I)
+_CHOOSE = re.compile(r"(?P<verb>choose|select|pick|open|go to|take me to|follow|hit|press|push|tick|untick|check|uncheck)(?: up| on)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b|all\b|every\w*\b).+)", re.I)
 _KEYS = re.compile(
     r"^(press|hit|push)( the)? (.*\b(enter|return|esc|escape|space|space ?bar|tab|backspace|delete|insert|home|end|page (up|down)|arrow|up|down|left|right|"
     r"ctrl|control|alt|shift|super|meta|win|windows|caps lock|print screen|key|f\d{1,2})\b.*|\S)$", re.I
@@ -100,6 +100,7 @@ class Item:
     letters: tuple[int, ...] = ()
     href: str = ""
     in_view: bool = True
+    checked: bool | None = None  # for a checkbox or radio button of a web page
 
     def aim(self, name: str) -> tuple[int, int] | None:
         """Where to click for these words, if they are only a part of a longer text."""
@@ -131,6 +132,7 @@ class Target:
     exact: bool = False  # only an item with exactly this name will do
     closing: bool = False  # "close the cookie notice"
     spot: tuple[int, int] | None = None  # the user confirmed this place
+    ticked: bool | None = None  # the state wanted by "tick" or "untick"
     scroll: bool = False  # the user agreed to look further down the page
 
     @property
@@ -177,6 +179,7 @@ def parse(request: str) -> Target | None:
     text = _START.sub("", re.sub(r"\s+", " ", request.strip()))
     text = re.sub(r"[\s,]*(please)?[\s.!]*$", "", text, flags=re.I)
     opening = exact = False
+    ticked = None
     if m := _CLOSE.fullmatch(text):
         return Target((), closing=True, on_page=True, words=m["name"])
     if (m := _CLICK.fullmatch(text)) is None and (m := _PRESS.fullmatch(text)) is None:
@@ -184,6 +187,7 @@ def parse(request: str) -> Target | None:
             if (m := _CHOOSE.fullmatch(text)) is None or _KEYS.match(text) or _HOME_NAME.match(m["name"]):
                 return None
             exact = True
+            ticked = {"tick": True, "check": True, "untick": False, "uncheck": False}.get(m["verb"].lower())
         if _HOME.match(m["name"]):
             return None
         opening = True
@@ -192,7 +196,7 @@ def parse(request: str) -> Target | None:
     if c := _CONTEXT.search(name):
         name = name[:c.start()]
     tries = () if _NO_NAME.match(name) else _tries(name)
-    return Target(tries, how if how in ("right", "middle") else "left", how == "double", opening, on_page, name, exact)
+    return Target(tries, how if how in ("right", "middle") else "left", how == "double", opening, on_page, name, exact, ticked=ticked)
 
 
 def _same_place(a: Item, b: Item) -> bool:
@@ -399,7 +403,7 @@ def screen_items(elements: Iterable[Any], request: str = "", icons: bool = False
 
 def page_items(elements: Iterable[dict[str, Any]]) -> list[Item]:
     return [
-        Item(str(e.get("text") or e.get("placeholder") or ""), int(e["id"]), (n, 0), href=str(e.get("href", "")), in_view=not e.get("below"))
+        Item(str(e.get("text") or e.get("placeholder") or ""), int(e["id"]), (n, 0), href=str(e.get("href", "")), in_view=not e.get("below"), checked=e.get("checked"))
         for n, e in enumerate(elements)
     ]
 
