@@ -391,27 +391,161 @@ def test_first_action_waits_until_kwin_has_the_devices(monkeypatch, answers, sle
     assert len(slept) == sleeps
 
 
-@pytest.mark.parametrize("key,resumed", [(e.KEY_U, True), (e.KEY_R, False)])  # Spectacle records the screen with R
-def test_resume_key(monkeypatch, key, resumed):
-    control_bus.set_emergency_stop(True, "test")
-    daemon = hotkey_daemon.SkydiveHotkeyDaemon()
-    readable, writable = os.pipe()
-    os.write(writable, b"x")
+class FakeKeyboard:
+    """Delivers batches of (code, value, time) one read at a time, then ends the daemon's loop."""
 
-    def read():
-        os.read(readable, 1)
-        daemon.stop_event.set()  # ends the loop after this batch
-        return [SimpleNamespace(type=e.EV_KEY, code=code, value=1) for code in (e.KEY_LEFTMETA, e.KEY_LEFTALT, key)]
+    name, path = "Toshy keyboard", "/dev/input/event1"
 
-    keyboard = SimpleNamespace(name="kbd", path="/dev/input/event1", fileno=lambda: readable, read=read,
-                               close=lambda: os.close(readable))
+    def __init__(self, daemon, batches, held=()):
+        self.daemon, self.batches, self.held = daemon, list(batches), list(held)
+        self.readable, self.writable = os.pipe()
+        os.write(self.writable, b"x" * len(self.batches))
+
+    def fileno(self):
+        return self.readable
+
+    def read(self):
+        os.read(self.readable, 1)
+        batch = self.batches.pop(0)
+        if batch is OSError:
+            raise OSError("no such device")
+        if not self.batches:
+            self.daemon.stop_event.set()
+        return [SimpleNamespace(type=e.EV_KEY, code=c, value=v, timestamp=lambda t=t: t) for c, v, t in batch]
+
+    def active_keys(self):
+        return self.held
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def hotkeys(monkeypatch):
+    d = hotkey_daemon.SkydiveHotkeyDaemon()
+    d.recorders = []
+
+    def new_recorder(*_a):
+        d.recorders.append(MagicMock(stop=MagicMock(return_value=(None, 0.0))))
+        return d.recorders[-1]
+
+    monkeypatch.setattr(hotkey_daemon, "PushToTalkRecorder", new_recorder)
+    d.recorder = new_recorder()
     monkeypatch.setattr(hotkey_daemon.signal, "signal", lambda *_: None)
-    monkeypatch.setattr(hotkey_daemon.evdev, "list_devices", lambda: [keyboard.path])
+    monkeypatch.setattr(hotkey_daemon.evdev, "list_devices", lambda: [FakeKeyboard.path])
     monkeypatch.setattr(hotkey_daemon, "notify", lambda *_a: None)
-    monkeypatch.setattr(daemon, "_open_keyboards", lambda new: [keyboard] if new else [])
-    monkeypatch.setattr(daemon, "_detect_npu_badge", lambda: "x")
-    monkeypatch.setattr(daemon, "_background_ring_worker", lambda: None)
-    monkeypatch.setattr(daemon.asr, "load", lambda: None)
-    daemon.run()
-    os.close(writable)
+    monkeypatch.setattr(hotkey_daemon, "send_daemon_request", lambda *_a, **_k: None)
+    monkeypatch.setattr(d, "_detect_npu_badge", lambda: "x")
+    monkeypatch.setattr(d, "_background_ring_worker", lambda: None)
+    monkeypatch.setattr(d.asr, "load", lambda: None)
+    d._launch_command_bar = MagicMock()
+
+    def play(*batches, held=()):
+        keyboard = FakeKeyboard(d, batches, held)
+        d._open_keyboards = lambda new: [keyboard] if new else []
+        d.run()
+        return keyboard
+
+    d.play = play
+    return d
+
+
+def wait_until(check, timeout_s=3.0):
+    deadline = time.monotonic() + timeout_s
+    while not check() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert check()
+
+
+@pytest.mark.parametrize("key,resumed", [(e.KEY_U, True), (e.KEY_R, False)])  # Spectacle records the screen with R
+def test_resume_key(hotkeys, key, resumed):
+    control_bus.set_emergency_stop(True, "test")
+    hotkeys.play([(e.KEY_LEFTMETA, 1, 0.0), (e.KEY_LEFTALT, 1, 0.0), (key, 1, 0.0)])
     assert control_bus.is_emergency_stopped() is not resumed
+
+
+# What Toshy's keyboard sent on the real machine.
+COPILOT_DOWN = [(e.KEY_LEFTALT, 1, 0.0), (e.KEY_LEFTSHIFT, 1, 0.0), (e.KEY_F23, 1, 0.0)]
+
+
+def copilot_up(t):
+    return [(e.KEY_F23, 0, t), (e.KEY_LEFTSHIFT, 0, t), (e.KEY_LEFTALT, 0, t)]
+
+
+@pytest.mark.parametrize("stopped", [False, True])  # like Ctrl+Win+Space, typing opens during Emergency Stop
+def test_copilot_tap_opens_the_command_bar(hotkeys, tmp_path, stopped):
+    control_bus.set_emergency_stop(stopped, "test")
+    first = hotkeys.recorder
+    wav = make_wav(tmp_path / "tap.wav", 0.3)
+    first.stop.return_value = (wav, 0.05)
+    hotkeys.asr.transcribe_wav = MagicMock()
+    control_bus.publish_toast("before")
+    hotkeys.play(COPILOT_DOWN, copilot_up(0.05))
+    hotkeys._launch_command_bar.assert_called_once()
+    first.start.assert_called_once()
+    wait_until(lambda: not wav.exists())
+    time.sleep(0.4)  # past the moment when a hold would show LISTENING
+    hotkeys.asr.transcribe_wav.assert_not_called()
+    if not stopped:
+        assert control_bus.read_overlay()["toast"]["message"] == "before"
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_copilot_hold_talks(hotkeys, tmp_path, monkeypatch, stopped):
+    control_bus.set_emergency_stop(stopped, "test")
+    first = hotkeys.recorder
+    first.stop.return_value = (make_wav(tmp_path / "hold.wav", 0.3), 2.2)
+    hotkeys.asr = asr_that_hears("Open Dolphin.", -0.1)
+    hotkeys.asr.load = lambda: None
+    sent = []
+    monkeypatch.setattr(hotkey_daemon, "send_daemon_request", lambda req, **_k: sent.append(req) or {})
+    repeats = [[(e.KEY_F23, 2, 0.5 + n / 30)] for n in range(58)]
+    hotkeys.play(COPILOT_DOWN, *repeats, copilot_up(2.2))
+    first.start.assert_called_once()
+    hotkeys._launch_command_bar.assert_not_called()
+    if stopped:
+        wait_until(lambda: "E-STOP" in ((control_bus.read_overlay().get("toast") or {}).get("message") or ""))
+    else:
+        wait_until(lambda: any(r["cmd"] == "ask" for r in sent))
+    asked = [r["goal"] for r in sent if r["cmd"] == "ask"]
+    assert asked == ([] if stopped else ["Open Dolphin."])
+
+
+def test_listening_is_shown_once_it_is_a_hold(hotkeys):
+    hotkeys._start_ptt(e.KEY_F23, None, 0.0)
+    assert not control_bus.read_overlay().get("toast")
+    wait_until(lambda: "release the Copilot key" in ((control_bus.read_overlay().get("toast") or {}).get("message") or ""))
+
+
+def test_microphone_stops_when_the_keyboard_disappears(hotkeys):
+    first = hotkeys.recorder
+    keyboard = FakeKeyboard(hotkeys, [COPILOT_DOWN, OSError])
+    opened = iter([[keyboard]])
+
+    def open_keyboards(_new):
+        found = next(opened, None)
+        if found is None:
+            hotkeys.stop_event.set()
+        return found or []
+
+    hotkeys._open_keyboards = open_keyboards
+    hotkeys._stop_ptt_and_transcribe = MagicMock()
+    hotkeys.run()
+    wait_until(lambda: first.stop.called)
+    hotkeys._stop_ptt_and_transcribe.assert_not_called()
+    hotkeys._launch_command_bar.assert_not_called()
+    assert not hotkeys._ptt_active
+
+
+@pytest.mark.parametrize("held,age,idle,stops", [
+    ([e.KEY_F23], 5, True, False), ([], 5, True, True), ([], 5, False, False), ([e.KEY_F23], 61, False, True),
+])
+def test_lost_release_turns_the_microphone_off(hotkeys, held, age, idle, stops):
+    first = hotkeys.recorder
+    hotkeys._start_ptt(e.KEY_F23, FakeKeyboard(hotkeys, [], held), 0.0)
+    hotkeys._ptt_started -= age
+    hotkeys._check_talk_key(idle)
+    assert hotkeys._ptt_active is not stops
+    if stops:
+        wait_until(lambda: first.stop.called)
+        assert "Nothing was sent" in control_bus.read_overlay()["toast"]["message"]
