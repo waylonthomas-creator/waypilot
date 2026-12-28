@@ -29,6 +29,12 @@ CLIPPED_SHARE = 0.02  # above this the microphone gain is distorting speech
 # Measured with base.en on the owner's machine: correct commands scored -0.34 or better,
 # text invented from noise and hum -0.52 or worse. A small sample, so expect to tune it.
 MIN_CONFIDENCE = -0.5
+# Short commands such as "Switch screens" can score a little lower than that. Invented text
+# rarely starts with one of these words.
+MIN_COMMAND_CONFIDENCE = -0.7
+COMMAND_WORDS = {
+    "open", "launch", "switch", "focus", "close", "minimize", "scroll", "click", "press", "set", "turn", "show",
+}
 
 # Names that Whisper otherwise turns into everyday words ("Konsole" -> "console").
 VOCABULARY = (
@@ -71,6 +77,12 @@ def is_repetitive(text: str) -> bool:
     """True for loops such as "Go. Go. Go. Go." that Whisper makes from hum and noise."""
     words = re.findall(r"\w+", text.lower())
     return len(words) >= 4 and len(set(words)) <= len(words) / 3
+
+
+def min_confidence(text: str) -> float:
+    words = re.findall(r"\w+", text.lower())
+    is_command = bool(words) and words[0] in COMMAND_WORDS and 2 <= len(words) <= 8
+    return MIN_COMMAND_CONFIDENCE if is_command else MIN_CONFIDENCE
 
 
 def read_pcm(wav_path: Path) -> np.ndarray:
@@ -220,7 +232,7 @@ class LocalVoiceASR:
         out.confidence = min(float(seg.avg_logprob) for seg in segs)
         # Given a clipped or unclear sound, Whisper can invent whole sentences. Nobody
         # speaks faster than about 5 words a second, so longer text was not said.
-        if len(out.text.split()) > 5 * out.seconds + 3 or out.confidence < MIN_CONFIDENCE or is_repetitive(out.text):
+        if len(out.text.split()) > 5 * out.seconds + 3 or out.confidence < min_confidence(out.text) or is_repetitive(out.text):
             out.problem = f"Didn't catch that (heard \"{out.text[:60]}\"). "
             out.problem += "Your microphone is too loud and distorts: lower its input volume." if out.too_loud else "Please say it again."
         return out

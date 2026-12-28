@@ -14,11 +14,17 @@ from typing import Any
 
 from waypilot import screen_layout
 from waypilot.config import DEFAULT_PROJECT_ROOT
+from waypilot.control_bus import publish_toast
 from waypilot.screen_layout import Output, find_output, get_outputs, read_stream_frame
 
 CHOICE_PATH = Path("/dev/shm/waypilot-monitor.json")
 TOKEN_FILE = Path.home() / ".cache" / "waypilot" / "portal_restore_token"
 START_CAPTURE = DEFAULT_PROJECT_ROOT / "scripts" / "start_pipewire_capture.sh"
+
+SHARE_HINT = (
+    "tick each monitor once (a double-click shares only that one), leave 'Share full Workspace' unticked, "
+    "and keep 'Allow the application to do this without asking next time' ticked."
+)
 
 BUILT_IN_PREFIXES = ("eDP", "LVDS", "DSI")
 BUILT_IN_WORDS = ("built-in", "builtin", "built in", "internal", "laptop", "tablet", "main device")
@@ -90,13 +96,14 @@ def switch_monitor(query: str = "other", timeout_s: float = 2.0) -> dict[str, An
     shared = _capture_meta().get("monitors") or []
     _choose(target.name)
     if target.name not in shared:
+        publish_toast(f"In the KDE window: {SHARE_HINT}", level="info", duration_s=30.0)
         _ask_to_share()
         return {
             "ok": False,
             "needs_user": True,
             "error": (
-                f"{target.name} is not shared with Waypilot yet. KDE is asking now: the user must select every "
-                "monitor in that window and confirm. Tell them this and stop."
+                f"{target.name} is not shared with Waypilot yet. KDE is asking now. Tell the user this, then stop: "
+                f"{SHARE_HINT}"
             ),
         }
     deadline = time.monotonic() + timeout_s
