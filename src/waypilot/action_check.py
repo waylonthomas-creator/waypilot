@@ -13,7 +13,7 @@ from typing import Any
 LOOKING = {
     "see_screen", "zoom_region", "get_screen_state", "analyze_screen_flm", "inspect_crop", "npu_status",
     "list_windows", "system_info", "browser_list_tabs", "browser_get_elements", "browser_read_page",
-    "read_clipboard", "find_recent_files", "get_debug_history", "list_workflows",
+    "read_clipboard", "find_recent_files", "get_debug_history", "list_workflows", "wait_for_text",
 }
 
 TYPING = {"paste_text", "type_text"}
@@ -177,6 +177,8 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
         return f'type "{shown}" in {a("window")}' + (" and press Enter" if a("press_enter") else "")
     if tool == "scroll":
         return f"scroll {'up' if int(a('clicks') or 0) > 0 else 'down'}"
+    if tool == "wait_for_text":
+        return f'wait until "{a("text")}" {"is gone" if a("gone") else "appears"}'
     if tool == "drag":
         return f"drag from {a('x1')}, {a('y1')} to {a('x2')}, {a('y2')}"
     if tool == "run_reflex_procedure":
@@ -206,6 +208,8 @@ def step_text(tool: str, args: dict[str, Any]) -> str:
     """What the overlay bar says while this tool runs."""
     if tool in ("see_screen", "zoom_region", "get_screen_state", "analyze_screen_flm", "inspect_crop"):
         return "Looking at the screen"
+    if tool == "wait_for_text":
+        return f'Waiting until "{args.get("text")}" {"is gone" if args.get("gone") is True else "appears"}'
     if tool in LOOKING:
         return "Looking that up"
     try:
