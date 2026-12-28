@@ -34,7 +34,7 @@ The machine last ran PR 6 at `ce2fe91` in dry run. An update to `be5d2b9` was pl
 
 ## How it fits together
 
-Three user services plus a capture daemon, started by `waypilot start`:
+Four background services, started by `waypilot start`:
 
 - `waypilot-hotkeys` (`hotkey_daemon.py`): Copilot key (hold to talk, tap to type), Emergency Stop, speech to text (`voice_asr.py`, `listen_ahead.py`).
 - `waypilot-agentd` (`agent_daemon.py`): receives requests over a Unix socket, decides and acts.
@@ -54,6 +54,39 @@ A request goes through `run_goal()` in this order:
 Guards: `level_guard` (volume, brightness), `close_guard` (closing windows), `screen_guard` (changing monitor), `ClickGuard` in `click_target.py`, `action_check` (claims without action), `hands.py` (the user has the mouse). The first four judge the words of the request, so call `_new_request(step)` for each step of a sentence.
 
 Coordinates: KWin stretches an absolute pointer over the whole workspace, so a position in a captured frame must be converted with `screen_layout.py`.
+
+## Where things are
+
+```text
+waypilot/                  the repository; on the machine: ~/Projects/Linux General/waypilot
+├── AGENTS.md              this guide
+├── README.md              for the user: commands, hotkeys, settings
+├── SETUP_SUMMARY.md       hardware and installation notes
+├── pyproject.toml         package and dependencies
+├── src/waypilot/          the app itself, one flat folder of Python files (map above)
+├── tests/                 one file per area; conftest.py keeps the real desktop out
+├── scripts/               start_*.sh and stop_*.sh for each service, npu_mode.sh, setup, measurements
+├── assets/                logo and icons
+├── docs/                  how clicking by sight works
+├── models/                icon detector (.onnx); not in git, made by scripts/export_models.py
+├── repro_bundles/         saved debug captures; private, not in git
+├── data/, build/, opt/    NPU cache and driver builds; not in git
+└── .venv/                 the Python environment, with the `waypilot` command in bin/
+```
+
+Outside the repository:
+
+| What | Where |
+|---|---|
+| Settings, including dry run | `~/.config/waypilot/config.toml` |
+| Remembered facts, saved workflows | `~/.config/waypilot/memory.json`, `workflows.json` |
+| Logs and times | `~/.cache/waypilot/`: `agent_history.log`, `last_agent_run.log`, `timeline.jsonl`, `race.jsonl` |
+| Bar position, screen permission, spoken voice | `~/.cache/waypilot/`: `bar_position.json`, `portal_restore_token`, `tts/` |
+| Shared state while running (screen frame, bar, Emergency Stop) | `/dev/shm/waypilot-*` |
+| Socket for requests | `$XDG_RUNTIME_DIR/waypilot-agentd.sock` |
+| Services | temporary systemd user units made by `scripts/start_*.sh`; there are no unit files, and nothing here installs an autostart |
+| Qwen | managed by Lemonade, `~/.cache/lemonade/` and `~/.config/lemonade/`; the model files are on the Windows drive, which must be mounted first |
+| Speech model | faster-whisper's own cache, normally `~/.cache/huggingface/` |
 
 ## Set up and test
 
