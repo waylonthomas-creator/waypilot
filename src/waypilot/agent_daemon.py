@@ -61,6 +61,7 @@ from waypilot.desktop_ops import (
     wrong_window,
 )
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.frame_finder import is_framed
 from waypilot.level_guard import LevelGuard
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
 from waypilot.monitors import switch_monitor
@@ -1330,7 +1331,9 @@ class WarmAgentEngine:
                 items = click_target.screen_items(self.op.last_elements, said, icons=target.closing)
                 if target.closing:
                     items += self._crosses(target, items)
-                found, tool = click_target.find(target, items), "click_element"
+                image = self.op.last_image
+                framed = (lambda box: is_framed(image, box)) if isinstance(image, Image.Image) else None
+                found, tool = click_target.find(target, items, framed), "click_element"
                 look = [
                     {"role": "assistant", "content": "", "tool_calls": [tc]},
                     {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
