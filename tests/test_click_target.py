@@ -570,3 +570,13 @@ def test_texts_in_one_box_stay_separate():
     group = ScreenElement(0, "object", "ui_icon", 250, 20, (90, 0, 480, 40), 0.9)
     merged = qwen4_agent._merge_npu_and_ocr([group, icon(0, 500, 100)], [*SCREEN[:3], text(0, "OK", 505, 105)])
     assert sorted(e.label for e in merged) == ["Create account", "Donate", "Log in", "ui_icon", "ui_icon:OK"]
+
+
+@pytest.mark.parametrize("color,clicked", [("white", False), ("black", True)])
+def test_slow_answer_needs_the_same_screen(engine, monkeypatch, color, clicked):
+    monkeypatch.setattr(agent_daemon, "LOOK_EXPIRES_SECONDS", -1.0)
+    engine.op.last_image = Image.new("RGB", (900, 600))
+    engine.op.capturer.capture.return_value = (Image.new("RGB", (900, 600), color), 1.0)
+    engine.script(("see_screen", {}), ("click_element", {"element_id": 3}), "Done.")
+    engine.run_goal("start the login for me", False)
+    assert engine.op.click_element.called is clicked
