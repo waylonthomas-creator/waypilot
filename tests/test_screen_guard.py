@@ -107,6 +107,29 @@ def test_the_named_screen_wins_over_the_models_choice(engine):
     agent_daemon.switch_monitor.assert_called_once_with("external")
 
 
+def test_the_models_own_offer_becomes_the_built_in_question(engine):
+    engine.script("I don't see a gift card button here. Would you like me to check the other screen?")
+    assert engine.run_goal("start the gift card thing for me please", False)["final"] == QUESTION
+    engine.script(SCROLL, "ok")
+    assert engine.run_goal("yes", False)["final"].startswith("Dry run: I would open steam.")
+    agent_daemon.switch_monitor.assert_called_once_with("other")
+
+
+def test_question_after_a_simulated_step_still_counts(engine):
+    engine.script(SCROLL, SWITCH, "I can't find it.")
+    res = engine.run_goal("Click the checkout button", False)["final"]
+    assert res.startswith("Dry run: I would open steam.") and res.endswith(QUESTION)
+    assert engine.run_goal("no", False)["final"] == action_check.LEFT_ALONE
+    assert [m["role"] for m in engine.messages] == ["system"]
+
+
+@pytest.mark.parametrize("request_,target", [("Switch to the built-in screen.", "built-in"), ("switch screens", "other"), ("switch to the TV", "external"), ("switch back", "other")])
+def test_plain_switch_needs_no_model(engine, request_, target):
+    engine.script()
+    assert engine.run_goal(request_, False)["final"] == "Now watching eDP-1."
+    agent_daemon.switch_monitor.assert_called_once_with(target)
+
+
 def test_guard_is_off_with_one_monitor(engine, monkeypatch):
     monkeypatch.setattr(agent_daemon, "get_outputs", lambda: ["eDP-1"])
     engine.script(SWITCH, "There is only one.")

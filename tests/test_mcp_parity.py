@@ -9,6 +9,7 @@ import base64
 import io
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from evdev import ecodes as e
@@ -92,6 +93,7 @@ def call(name, args):
 def builtin(op, name, args):
     engine = WarmAgentEngine.__new__(WarmAgentEngine)
     engine.op = op
+    engine._clicks = MagicMock(refusal=MagicMock(return_value=None))  # the MCP server has no requests to check against
     return engine._dispatch(name, args)
 
 

@@ -188,6 +188,9 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
         "browser_fill": ("fill in field {} in Chrome", "wp_id"), "run_workflow": ("run the saved workflow {}", "name"),
         "click_element": ("click item {} on the screen", "element_id"),
     }
+    if tool in ("click_element", "browser_click") and a("label"):
+        how = "double-click" if a("double") else f"{a('button')}-click" if a("button") in ("right", "middle") else "click"
+        return f'{how} "{a("label")}"' + (" in Chrome" if tool == "browser_click" else "")
     if tool == "click_xy":
         return f"{a('button') or 'left'}-click at {a('x')}, {a('y')}"
     if tool in simple:

@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from waypilot import action_check, quick_commands, screen_guard
+from waypilot import action_check, click_target, quick_commands, screen_guard
 from waypilot.browser_cdp import (
     browser_click,
     browser_fill,
@@ -32,6 +32,7 @@ from waypilot.browser_cdp import (
     browser_navigate,
     browser_read_page,
     browser_switch_tab,
+    tab_in_window,
 )
 from waypilot.close_guard import CloseGuard, front_window_keys
 from waypilot.config import live_execution_allowed, load_config
@@ -60,7 +61,7 @@ from waypilot.memory_store import find_recent_files, forget_fact, format_memory_
 from waypilot.monitors import switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
 from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
-from waypilot.screen_layout import get_outputs
+from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
 from waypilot.system_info import system_info
 from waypilot.voice_tts import LocalVoiceTTS
 from waypilot.workflows import delete_workflow, list_workflows, run_workflow, save_workflow
@@ -69,6 +70,9 @@ SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 LOG_FILE = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
 HISTORY_LOG_FILE = LOG_FILE.with_name("agent_history.log")
 HISTORY_LOG_MAX_BYTES = 1_000_000
+
+# Actions after which the numbers and positions seen before are still right.
+NOT_ON_SCREEN = {"set_level", "remember_fact", "forget_fact", "save_workflow", "delete_workflow"}
 
 LLM_ATTEMPTS = 3
 RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a malformed tool call
@@ -117,6 +121,7 @@ Choose the fastest tool for each job:
    - When the user asks to save or run a repeatable routine -> `save_workflow(name, description, steps)` / `list_workflows()` / `run_workflow(name)` / `delete_workflow(name)`.
 5. VISUAL CLICKING (PipeWire ~3 ms + XDNA 2 NPU OmniParser 640 + parallel RapidOCR):
    - Call `see_screen(region="full" | "top" | "taskbar" | "left_sidebar")`. It returns an annotated image with **cyan NPU icon boxes**, **green OCR text/search-bar boxes** (e.g. `"Search Amazon"`), **red click-center dots**, AND **both Top X & Left Y pixel rulers + faint grid**.
+   - Every click needs a fresh `see_screen` (or `browser_get_elements` for `browser_click`) in the same request; numbers from earlier requests are refused. If several things fit equally well, ask which one. If nothing fits, say so and do not click something else.
    - Prefer `click_element(id)` whenever a cyan or green box's red dot sits on your target; otherwise read exact X from the top ruler and Y from the left ruler and call `click_xy(x, y)`.
    - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
@@ -639,6 +644,8 @@ class WarmAgentEngine:
         self._levels = LevelGuard()
         self._closing = CloseGuard()
         self._screens = screen_guard.ScreenGuard()
+        self._clicks = click_target.ClickGuard()
+        self._look: list[dict[str, Any]] = []  # a look taken for the model before it answers a click request
         self._was_action = False  # the previous request asked for an action
         self._was_question = False  # and Waypilot answered it with a question
         self._own_question = False  # which came from Waypilot's code, so that "no" always means: do nothing
@@ -726,6 +733,22 @@ class WarmAgentEngine:
         return res
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
+        if name in ("click_element", "click_xy", "drag", "browser_click", "browser_fill", "run_reflex_procedure"):
+            if (why := self._clicks.refusal(name, args, self.op.last_elements)) is not None:
+                return json.dumps({"ok": False, "error": why}), None
+            if name.startswith("browser_") and not args.get("tab_query"):
+                args["tab_query"] = self._clicks.page_tab  # the numbers belong to the page that was looked at
+        result, image = self._dispatch_checked(name, args)
+        failed = '"error"' in result[:200] and name != "browser_get_elements"
+        if name in ("see_screen", "zoom_region", "get_screen_state") and not failed:
+            self._clicks.saw_screen()
+        elif name == "browser_get_elements":
+            self._clicks.saw_page(json.loads(result).get("elements") or [], args.get("tab_query"))
+        elif name not in action_check.LOOKING | NOT_ON_SCREEN and not (name == "browser_fill" and not _to_bool(args.get("press_enter"))):
+            self._clicks.changed()
+        return result, image
+
+    def _dispatch_checked(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
         # Reconnect NPU sidecar automatically if it was started after daemon boot
         if name in ("see_screen", "zoom_region", "get_screen_state"):
             self.op.ensure_npu_connected()
@@ -797,6 +820,7 @@ class WarmAgentEngine:
                 int(args["element_id"]),
                 button=str(args.get("button", "left")),
                 double=_to_bool(args.get("double"), False),
+                words=self._clicks.target.tries[0].name if self._clicks.target and self._clicks.target.tries else "",
             )
             res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
@@ -917,7 +941,7 @@ class WarmAgentEngine:
 
         if name == "browser_click":
             if self.op.input.dry_run:
-                return json.dumps({"ok": True, "dry_run": True, "would_browser_click": int(args["wp_id"])}), None
+                return json.dumps({"ok": True, "dry_run": True, "would_browser_click": int(args["wp_id"]), "clicked": self._clicks.page.get(int(args["wp_id"]), "")}), None
             return json.dumps(browser_click(int(args["wp_id"]), tab_query=args.get("tab_query"), cdp_url=cdp_url)), None
 
         if name == "browser_fill":
@@ -1136,6 +1160,8 @@ class WarmAgentEngine:
             tool, args = "set_level", {"setting": "volume", "percent": volume}
         elif (level := quick_commands.parse_level(goal)) is not None:
             tool, args = "set_level", level
+        elif (screen := quick_commands.parse_screen(goal)) and len(get_outputs()) > 1:
+            tool, args = "switch_monitor", {"monitor": screen}
         elif (parsed := quick_commands.parse_app(goal)) is not None:
             if re.search(rf"\b{re.escape(parsed[0])}\b", format_memory_context(), re.I):
                 return None  # the user has told Waypilot something about this name
@@ -1146,7 +1172,7 @@ class WarmAgentEngine:
         else:
             return None
 
-        tc = {"id": f"quick{time.monotonic_ns()}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+        tc = self._tool_call(tool, args)
         result, _img = self._run_tool_call(tc, log_lines)
         log_lines.append(f"  <- {result[:220]}")
         failures = action_check.Failures()
@@ -1156,11 +1182,11 @@ class WarmAgentEngine:
         elif self._level_reports:
             final = " ".join(self._level_reports)
         else:
-            done = {"launch_app": "Opening {}.", "focus_window": "Switched to {}."}.get(tool, "Done.").format(str(args.get("query", "")).title())
+            done = {"switch_monitor": f"Now watching {json.loads(result).get('watching') or 'the other screen'}.", "launch_app": "Opening {}.", "focus_window": "Switched to {}."}.get(tool, "Done.").format(str(args.get("query", "")).title())
             if '"verified": false' in result:
                 done = done.replace("Switched to", "I asked KDE to switch to")
             final = failures.correct(done)
-            if final != done and tool != "set_level":
+            if final != done and tool not in ("set_level", "switch_monitor"):
                 log_lines.append("  left to the model")
                 return None
         # The model sees this like a call of its own, so that "a bit more" works afterwards.
@@ -1172,11 +1198,105 @@ class WarmAgentEngine:
         ]
         return final
 
+    def _chrome_tab(self) -> str | None:
+        """The controllable page that a click request is about, if Chrome is what the user is looking at."""
+        target = self._clicks.target
+        windows = [w for w in list_windows() if not w.get("minimized")]
+        chrome = [w for w in windows if re.search("chrom(e|ium)", str(w.get("cls", "")), re.I)]
+        outputs = get_outputs()
+        frame = read_stream_frame() if len(outputs) > 1 else None
+        watched = find_output(frame, outputs) if frame else None
+        here = [w for w in windows if watched is None or w.get("monitor") in ("", None, watched.name)]
+        front = next((w for w in here if w.get("active")), here[0] if len(here) == 1 else None)
+        window = front if front in chrome else chrome[0] if len(chrome) == 1 and target and target.on_page else None
+        return tab_in_window(str(window.get("caption", "")), self.cfg.browser.cdp_url) if window else None
+
+    def _click(self, goal: str, log_lines: list[str]) -> str | None:
+        """Look for what the user wants clicked, and click it if exactly one thing fits.
+
+        Returns None to leave the request to the model, with what was seen in self._look.
+        """
+        target = self._clicks.target
+        if target is None or action_check.is_vague(goal):
+            return None
+        if target.opening and not any(re.search("chrom|firefox|browser|edge", str(w.get("cls", "")), re.I) for w in list_windows() if not w.get("minimized")):
+            return None
+
+        found, tool, look = click_target.Found("none"), "", []
+        plain = target.button == "left" and not target.double and not any(t.anchor for t in target.tries)
+        if plain and (tab := self._chrome_tab()) is not None:
+            tc = self._tool_call("browser_get_elements", {"limit": 150, "tab_query": tab})
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            elements = json.loads(result).get("elements") or []
+            found, tool = click_target.find(target, click_target.page_items(elements)), "browser_click"
+            look = [{"role": "assistant", "content": "", "tool_calls": [tc]}, {"role": "tool", "tool_call_id": tc["id"], "content": result}]
+        if found.kind == "none":
+            tc = self._tool_call("see_screen", {"region": "full"})
+            result, img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if img:
+                found, tool = click_target.find(target, click_target.screen_items(self.op.last_elements, goal)), "click_element"
+                look = [
+                    {"role": "assistant", "content": "", "tool_calls": [tc]},
+                    {"role": "tool", "tool_call_id": tc["id"], "content": result},
+                    self._image_message([img]),
+                ]
+        log_lines.append(f"  looking for {target.words!r}: {found.kind} {[(i.id, i.label[:40]) for i in found.items[:6]]}")
+        if self._stopped(not self.op.input.dry_run):
+            raise Cancelled
+        if found.kind in ("many", "close"):
+            self._clicks.asked(found)
+            question = click_target.which_one(found)
+            self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
+            return question
+        if found.kind != "one":
+            if not target.opening:
+                self._look = look
+            return None
+
+        item = found.items[0]
+        args: dict[str, Any] = {"wp_id": item.id} if tool == "browser_click" else {"element_id": item.id}
+        if tool == "click_element" and target.button != "left":
+            args["button"] = target.button
+        if tool == "click_element" and target.double:
+            args["double"] = True
+        tc = self._tool_call(tool, args)
+        self._clicks.target = click_target.Target((click_target.Try(found.name),), words=found.name)  # aim at the words that were found
+        result, _img = self._run_tool_call(tc, log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        label = item.label if item.aim(found.name) is None else found.name
+        failures = action_check.Failures()
+        failures.add_result(tool, result)
+        if '"dry_run": true' in result:
+            final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label[:60]})])
+        else:
+            final = failures.correct(f'I clicked "{label[:60]}"' + (", but the screen did not change." if '"screen_changed": false' in result else "."))
+        self.messages += [
+            {"role": "user", "content": goal},
+            {"role": "assistant", "content": "", "tool_calls": [tc]},
+            {"role": "tool", "tool_call_id": tc["id"], "content": result},
+            {"role": "assistant", "content": final},
+        ]
+        return final
+
+    @staticmethod
+    def _tool_call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"id": f"quick{time.monotonic_ns()}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+
+    @staticmethod
+    def _image_message(images: list[str]) -> dict[str, Any]:
+        parts: list[dict[str, Any]] = [
+            {"type": "text", "text": "Here is the annotated Set-of-Marks image with cyan NPU boxes, green OCR text boxes, red click dots, and both Top X & Left Y pixel rulers + grid. Execute the next action."}
+        ]
+        parts += [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}} for b64 in images]
+        return {"role": "user", "content": parts}
+
     def _answer_directly(self, goal: str, log_lines: list[str]) -> str | None:
         """Handle the few requests that must not depend on the model. Returns None for all others."""
         before, was_question, own = self._before_question, self._was_question, self._own_question
         history = list(self.messages)
-        if (final := self._quick_command(goal, log_lines)) is not None:
+        if (final := self._quick_command(goal, log_lines) or self._click(goal, log_lines)) is not None:
             self._was_action = True
             self._was_question = self._own_question = final.endswith("?")
             self._before_question = history if self._was_question else None
@@ -1240,6 +1360,7 @@ class WarmAgentEngine:
                     self._closing = CloseGuard()  # a later yes must not answer a question from before the stop
                     self._levels = LevelGuard()
                     self._screens = screen_guard.ScreenGuard()
+                    self._clicks = click_target.ClickGuard()
                     self._was_question = self._own_question = False
                     return _result(False, msg)
                 if cancel.is_set():
@@ -1249,13 +1370,15 @@ class WarmAgentEngine:
                 if self._last_execute is not None and self._last_execute != execute:
                     # Results from a dry run would mislead the model about what is real now, and the reverse.
                     self.messages = self.messages[:1]
-                    self._levels, self._closing, self._screens = LevelGuard(), CloseGuard(), screen_guard.ScreenGuard()  # an old question must not get a real yes
+                    self._levels, self._closing, self._screens, self._clicks = LevelGuard(), CloseGuard(), screen_guard.ScreenGuard(), click_target.ClickGuard()  # an old question must not get a real yes
                     self._was_action = self._was_question = self._own_question = False
                     log_lines.append("  history cleared: dry run was switched")
                 self._last_execute = execute
                 self._levels.new_request(goal, from_voice)
                 self._closing.new_request(goal)
                 self._screens.new_request(goal)
+                self._clicks.new_request(goal, action_check.is_bare_yes)
+                self._look = []
                 self._level_reports = []
                 direct = None
                 if (earlier := self._screens.confirmed_request()) and action_check.is_bare_yes(goal):
@@ -1271,6 +1394,8 @@ class WarmAgentEngine:
                         self._closing.new_request(goal)
                         self._screens.new_request(goal)
                         self._screens.record_switch()
+                        self._clicks.new_request(goal, action_check.is_bare_yes)
+                        direct = self._answer_directly(goal, log_lines)
                     else:
                         failures = action_check.Failures()
                         failures.add_result("switch_monitor", json.dumps(res))
@@ -1303,7 +1428,7 @@ class WarmAgentEngine:
                 ) if p]
                 user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
                 user_msg = {"role": "user", "content": user_content}
-                self.messages.append(user_msg)
+                self.messages += [user_msg, *self._look]
                 retried = False
                 log_lines.append(f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} history_msgs={len(self.messages)}")
                 for cp in ctx_parts:
@@ -1342,7 +1467,7 @@ class WarmAgentEngine:
                                     # and would do so for every later command. Start again without it.
                                     log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting, starting afresh: {final_txt}")
                                     history_before = self.messages[:1]
-                                    self.messages = [*history_before, user_msg]
+                                    self.messages = [*history_before, user_msg, *self._look]
                                 else:
                                     log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting: {final_txt}")
                                     reminder = {"role": "user", "content": action_check.reminder(final_txt)}
@@ -1380,18 +1505,14 @@ class WarmAgentEngine:
                         log_lines.append(f"  <- {result[:220]}{'...' if len(result) > 220 else ''}")
                         if '"dry_run": true' in result:
                             raw = tc["function"].get("arguments") or {}
-                            simulated.append(action_check.would_do(tool, json.loads(raw) if isinstance(raw, str) else raw))
+                            args = json.loads(raw) if isinstance(raw, str) else raw
+                            simulated.append(action_check.would_do(tool, {**args, "label": json.loads(result).get("clicked")}))
                         self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
                         if img_b64:
                             pending_images.append(img_b64)
 
                     if pending_images:
-                        parts: list[dict[str, Any]] = [
-                            {"type": "text", "text": "Here is the annotated Set-of-Marks image with cyan NPU boxes, green OCR text boxes, red click dots, and both Top X & Left Y pixel rulers + grid. Execute the next action."}
-                        ]
-                        for b64 in pending_images:
-                            parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-                        self.messages.append({"role": "user", "content": parts})
+                        self.messages.append(self._image_message(pending_images))
 
                 finished = bool(final_txt)
                 if not finished:
@@ -1412,10 +1533,15 @@ class WarmAgentEngine:
                     final_txt = action_check.dry_run_answer(simulated, final_txt if keep else "")
                     if self.messages[-1]["role"] == "assistant":
                         self.messages[-1] = {"role": "assistant", "content": final_txt}
+                if len(get_outputs()) > 1 and screen_guard.offers_other_screen(final_txt):
+                    # The model asked in its own words. A yes or no must work just the same.
+                    final_txt = screen_guard.QUESTION
+                    if self.messages[-1]["role"] == "assistant":
+                        self.messages[-1] = {"role": "assistant", "content": final_txt}
                 self._was_question = final_txt.endswith("?")
-                if final_txt == screen_guard.QUESTION:
+                if final_txt.endswith(screen_guard.QUESTION):
                     self._screens.asked()
-                self._own_question = final_txt in (action_check.WHICH_ONE, screen_guard.QUESTION) or final_txt.startswith("Nothing was c")
+                self._own_question = final_txt.endswith((action_check.WHICH_ONE, screen_guard.QUESTION)) or final_txt.startswith("Nothing was c")
                 self._before_question = history_before if self._was_question else None
                 log_lines.append(f"FINAL: {final_txt}")
                 self._tell(final_txt, from_voice, ok=finished)
