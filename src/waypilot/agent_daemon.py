@@ -37,11 +37,13 @@ from waypilot.browser_cdp import (
     browser_switch_tab,
     tab_in_window,
 )
+from waypilot.capture import compute_frame_delta
 from waypilot.close_guard import CloseGuard, front_window_keys
 from waypilot.config import live_execution_allowed, load_config
 from waypilot.control_bus import (
     is_dev_overlay_enabled,
     is_emergency_stopped,
+    publish_dev_boxes,
     publish_toast,
     set_dev_overlay,
 )
@@ -68,6 +70,7 @@ from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
 from waypilot.system_info import system_info
 from waypilot.voice_tts import LocalVoiceTTS
 from waypilot.workflows import delete_workflow, list_workflows, run_workflow, save_workflow
+from waypilot.xdna_vision_client import ScreenElement
 
 SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "waypilot-agentd.sock"
 LOG_FILE = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
@@ -823,7 +826,7 @@ class WarmAgentEngine:
                 int(args["element_id"]),
                 button=str(args.get("button", "left")),
                 double=_to_bool(args.get("double"), False),
-                words=self._clicks.target.tries[0].name if self._clicks.target and self._clicks.target.tries else "",
+                words=next((self._clicks.words_for(e) for e in self.op.last_elements if e.id == int(args["element_id"])), ""),
             )
             res.update(self.op.verify_visual_change(before_img))
             return json.dumps(res), None
@@ -1250,6 +1253,17 @@ class WarmAgentEngine:
             if not any(re.search("chrom|firefox|browser|edge", str(w.get("cls", "")), re.I) for w in windows):
                 return None
 
+        said = self._clicks.said
+        at_the_end = False
+        if target.scroll:
+            tc = self._tool_call("scroll", {"clicks": -8, **self._middle_of_screen()})
+            before = self.op.last_image
+            if self.op.input.dry_run:
+                return self._finish(goal, tc, log_lines, "")
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            time.sleep(0.4)  # smooth scrolling
+            self.op.capturer.capture()
         found, tool, look = click_target.Found("none"), "", []
         plain = target.button == "left" and not target.double and not any(t.anchor for t in target.tries)
         if plain and (tab := self._chrome_tab()) is not None:
@@ -1257,38 +1271,53 @@ class WarmAgentEngine:
             result, _img = self._run_tool_call(tc, log_lines)
             log_lines.append(f"  <- {result[:220]}")
             elements = json.loads(result).get("elements") or []
+            if target.missing_name and click_target.find(target, click_target.page_items(elements)).kind == "none":
+                # The rest of the page. A click there scrolls by itself.
+                word = max(click_target.content_words(target.missing_name) or [target.missing_name], key=len)
+                tc = self._tool_call("browser_get_elements", {"limit": 150, "tab_query": tab, "filter_text": word})
+                result, _img = self._run_tool_call(tc, log_lines)
+                log_lines.append(f"  <- {result[:220]}")
+                elements = json.loads(result).get("elements") or []
             found, tool = click_target.find(target, click_target.page_items(elements)), "browser_click"
-            look = [{"role": "assistant", "content": "", "tool_calls": [tc]}, {"role": "tool", "tool_call_id": tc["id"], "content": result}]
+            look = [{"role": "assistant", "content": "", "tool_calls": [tc]}, {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_page_list(elements)}]
         if found.kind == "none":
             tc = self._tool_call("see_screen", {"region": "full"})
             result, img = self._run_tool_call(tc, log_lines)
             log_lines.append(f"  <- {result[:220]}")
             if img:
-                found, tool = click_target.find(target, click_target.screen_items(self.op.last_elements, goal)), "click_element"
+                found, tool = click_target.find(target, click_target.screen_items(self.op.last_elements, said, icons=target.closing)), "click_element"
                 look = [
                     {"role": "assistant", "content": "", "tool_calls": [tc]},
-                    {"role": "tool", "tool_call_id": tc["id"], "content": result},
+                    {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
                     self._image_message([img]),
                 ]
         log_lines.append(f"  looking for {target.words!r}: {found.kind} {[(i.id, i.label[:40]) for i in found.items[:6]]}")
         if self._stopped(not self.op.input.dry_run):
             raise Cancelled
+        if target.scroll and isinstance(before, Image.Image) and isinstance(self.op.last_image, Image.Image):
+            at_the_end = compute_frame_delta(before, self.op.last_image) < 0.002
         if found.kind in ("many", "close"):
             self._clicks.asked(found)
+            self._show_spot(found.spot)
             question = click_target.which_one(found, getattr(self.op.last_image, "size", (1, 1)), target.closing)
             self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
             return question
         if found.kind == "none" and tool == "click_element" and (name := target.missing_name):
             answer = f'I can\'t find "{name}" on this screen.'
-            if two_screens and self._screens.may_offer():
-                self._screens.asked()
+            front = self._front_window([w for w in list_windows() if not w.get("minimized")])
+            if not at_the_end and front and re.search("chrom|firefox|browser|edge", str(front.get("cls", "")), re.I):
+                self._clicks.asked(click_target.Found("scroll", name=name))
+                answer += f" {click_target.SCROLL}"
+            elif two_screens and self._screens.may_offer():
+                self._screens.asked(said)
                 answer += f" {screen_guard.OFFER}"
+            if answer.endswith("?"):
                 self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": answer}]
             return answer
-        if found.kind == "none" and (keys := self._browser_button(target)):
+        if found.kind == "none" and (keys := self._browser_button(target, log_lines)):
             return self._finish(goal, self._tool_call("hold_key", {"key": keys}), log_lines, f"I pressed {keys} for that.")
         if found.kind != "one":
-            if not target.opening:
+            if not target.opening or found.kind == "some":
                 self._look = look
             return None
 
@@ -1303,6 +1332,18 @@ class WarmAgentEngine:
         self._clicks.target = click_target.Target((click_target.Try(found.name), click_target.Try(item.label)), words=found.name)
         label = (item.label if item.aim(found.name) is None else found.name)[:60]
         return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
+
+    def _middle_of_screen(self) -> dict[str, int]:
+        size = getattr(self.op.last_image, "size", None)
+        return {"x": size[0] // 2, "y": size[1] // 2} if isinstance(size, tuple) else {}
+
+    def _show_spot(self, spot: tuple[int, int] | None) -> None:
+        """Mark the place that Waypilot asks about. The next look hides the mark first."""
+        size = getattr(self.op.last_image, "size", None)
+        if spot and isinstance(size, tuple):
+            x, y = spot
+            mark = ScreenElement(1, "object", "this one?", x, y, (x - 32, y - 32, x + 32, y + 32), 1.0)
+            publish_dev_boxes([mark], size, region="question", duration_s=20.0, force=True)
 
     def _click_confirmed(self, target: click_target.Target, goal: str, log_lines: list[str]) -> str:
         """Click the place that the user said yes to, if it still looks the same."""
@@ -1328,11 +1369,19 @@ class WarmAgentEngine:
             return None
         return np.asarray(image.crop((x - 30, y - 30, x + 30, y + 30)).convert("L"), dtype=np.float32)
 
-    @staticmethod
-    def _browser_button(target: click_target.Target) -> str:
-        """The keys for "click the back button", if the keyboard goes to a browser."""
+    def _browser_button(self, target: click_target.Target, log_lines: list[str]) -> str:
+        """The keys for "click the back button", once the keyboard goes to the browser on the watched screen."""
         keys = {"back": "alt+left", "forward": "alt+right", "reload": "f5", "refresh": "f5"}.get(" ".join(click_target.content_words(target.words)), "")
-        return keys if keys and re.search("chrom|firefox|browser|edge", get_active_window().get("cls", ""), re.I) else ""
+        front = self._front_window([w for w in list_windows() if not w.get("minimized")]) if keys else None
+        browser = re.search("chrome|chromium|firefox|browser|edge", str(front.get("cls", "")), re.I) if front else None
+        if not front or not browser:
+            return ""
+        if not front.get("active"):
+            result, _img = self._run_tool_call(self._tool_call("focus_window", {"query": browser[0].lower()}), log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if '"ok": true' not in result or '"verified": false' in result:
+                return ""
+        return keys
 
     def _finish(self, goal: str, tc: dict[str, Any], log_lines: list[str], done: str, label: str = "") -> str:
         """Carry out the one action of a click request and word the answer."""
@@ -1533,7 +1582,8 @@ class WarmAgentEngine:
                                 self.messages[-1] = {"role": "assistant", "content": final_txt}
                                 break
                             question = action_check.is_only_a_question(final_txt)
-                            if not retried and turn < turns_limit and not question:
+                            not_there = bool(self._look) and action_check.says_it_is_not_there(final_txt)
+                            if not retried and turn < turns_limit and not question and not not_there:
                                 retried = True
                                 if tools_used == 0 and action_check.stands_alone(goal):
                                     # Something in the conversation makes the model answer instead of act,
@@ -1586,6 +1636,7 @@ class WarmAgentEngine:
 
                     if self._clicks.question:
                         final_txt = self._clicks.question
+                        self._show_spot(self._clicks.asked_spot)
                         self.messages.append({"role": "assistant", "content": final_txt})
                         log_lines.append(f"  asked first: {final_txt}")
                         break
