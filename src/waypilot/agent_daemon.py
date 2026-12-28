@@ -26,6 +26,7 @@ import numpy as np
 from PIL import Image
 
 from waypilot import action_check, click_target, quick_commands, screen_guard
+from waypilot.bar_view import ANSWER, PROBLEM, QUESTION, answer_seconds
 from waypilot.browser_cdp import (
     browser_click,
     browser_fill,
@@ -1118,7 +1119,7 @@ class WarmAgentEngine:
             worker.join(0.05)
             if slow_at is not None and worker.is_alive() and time.monotonic() > slow_at:
                 slow_at = None
-                publish_toast("The AI model is taking longer than usual.", level="info", duration_s=30.0)
+                publish_toast("The AI model is taking longer than usual.", level="info", duration_s=30.0, dry_run=not execute)
             late = time.monotonic() > self._deadline
             if worker.is_alive() and (late or self._stopped(execute)):
                 for sock in socks:
@@ -1150,7 +1151,7 @@ class WarmAgentEngine:
             if resp is not None and (not problem or time.monotonic() + wait > give_up):
                 return resp
             log_lines.append(f"  model server is not answering, trying again in {wait:.0f} s: {problem}")
-            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 30.0)
+            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 30.0, dry_run=not execute)
             until = min(time.monotonic() + wait, self._deadline)
             while time.monotonic() < until:
                 if self._stopped(execute):
@@ -1194,7 +1195,7 @@ class WarmAgentEngine:
             log_lines.append(f"  -> {fn}: unreadable arguments {str(raw_args)[:120]!r}")
             return json.dumps({"error": f"Arguments were not valid JSON ({ex}). Call the tool again."}), None
         log_lines.append(f"  -> {fn}({args})")
-        publish_toast(f"Waypilot -> {fn}({json.dumps(args)[:70]})", level="info", duration_s=3.5)
+        publish_toast(action_check.step_text(fn, args), duration_s=30.0, dry_run=self.op.input.dry_run)
         try:
             return self._dispatch(fn, args)
         except KeyError as ex:
@@ -1757,7 +1758,7 @@ class WarmAgentEngine:
                     self.messages = self._close_open_turn(self.messages)
                 log_lines.append("Interrupted.")
                 if not is_emergency_stopped():  # keep the stop message on screen
-                    publish_toast("Waypilot interrupted", level="info", duration_s=2.5)
+                    publish_toast("Interrupted", level="ok", duration_s=2.5)
                 return _result(False, "Interrupted.")
             except OutOfTime:
                 self.messages = self._close_open_turn(self.messages, "Stopped: out of time.")
@@ -1782,7 +1783,11 @@ class WarmAgentEngine:
 
     def _tell(self, text: str, from_voice: bool, ok: bool, spoken: str | None = None) -> None:
         """Show the outcome, and say it aloud if the request was spoken. Failures stay on screen longer."""
-        publish_toast(f"Waypilot: {text}", level="ok" if ok else "danger", duration_s=5.5 if ok else 15.0)
+        kind = PROBLEM if not ok else QUESTION if text.rstrip().endswith("?") else ANSWER
+        publish_toast(
+            text, level="ok" if ok else "danger", duration_s=answer_seconds(text) if ok else 15.0,
+            kind=kind, dry_run=self.op.input.dry_run,
+        )
         wanted = self.cfg.voice.tts_always or (from_voice and self.cfg.voice.tts_on_voice)
         if wanted and not self._active_cancel.is_set() and not is_emergency_stopped():
             self.tts.speak_async(spoken or text)
@@ -1877,7 +1882,7 @@ def serve_forever() -> None:
                 }
             elif cmd == "reset":
                 engine.reset_memory()
-                publish_toast("Waypilot memory cleared", level="info", duration_s=2.5)
+                publish_toast("Conversation forgotten", level="ok", duration_s=2.5)
                 reply = {"ok": True}
             elif cmd == "cancel":
                 engine.cancel()

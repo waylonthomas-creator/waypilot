@@ -40,13 +40,16 @@ import evdev
 from evdev import ecodes as e
 
 from waypilot.agent_daemon import send_daemon_request
+from waypilot.bar_view import LISTENING
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import live_execution_allowed, load_config
 from waypilot.control_bus import (
+    clear_typing_request,
     is_dev_overlay_enabled,
     is_emergency_stopped,
     publish_npu_badge,
     publish_toast,
+    request_typing,
     set_dev_overlay,
     set_emergency_stop,
 )
@@ -57,10 +60,8 @@ _CFG = load_config()
 ROOT = _CFG.paths.project_root
 REPRO_ROOT = _CFG.paths.repro_dir
 NPU_MODE_SCRIPT = ROOT / "scripts" / "npu_mode.sh"
-COMMAND_BAR_PY = Path(__file__).resolve().parent / "command_bar.py"
 WAYPILOT_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
-LAYER_SO = "/usr/lib/libgtk4-layer-shell.so"
 
 # Toshy macOS Control (⌃ = physical Left Ctrl -> KEY_LEFTMETA in GUI, KEY_LEFTCTRL in Terminals)
 # + Option (⌥ = physical Left Win -> KEY_LEFTALT). Exclude KEY_RIGHTCTRL (macOS Cmd).
@@ -79,21 +80,11 @@ def notify(title: str, body: str, urgency: str = "normal") -> None:
     if shutil.which("notify-send"):
         try:
             subprocess.Popen(
-                ["notify-send", "-u", urgency, "-t", "3500", title, body],
+                ["notify-send", "-a", "Waypilot", "-i", str(ROOT / "assets" / "waypilot-icon.png"), "-u", urgency, "-t", "3500", title, body],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except Exception:
             pass
-
-
-def _detect_wayland_display() -> str:
-    if os.environ.get("WAYLAND_DISPLAY"):
-        return os.environ["WAYLAND_DISPLAY"]
-    rdir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
-    for p in sorted(rdir.glob("wayland-*")):
-        if not p.name.endswith(".lock"):
-            return p.name
-    return "wayland-0"
 
 
 def _want_live_execute() -> bool:
@@ -190,27 +181,22 @@ class SkydiveHotkeyDaemon:
         return "NPU: Idle"
 
     def _launch_command_bar(self) -> None:
-        env = {
-            **os.environ,
-            "LD_PRELOAD": LAYER_SO,
-            "WAYLAND_DISPLAY": _detect_wayland_display(),
-            "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
-        }
-        subprocess.Popen(
-            ["/usr/bin/python3", str(COMMAND_BAR_PY)],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        """Open the type box in the overlay, and say so if the overlay is not there to do it."""
+        request_typing()
+
+        def _check() -> None:
+            if clear_typing_request():
+                print("[hotkeys] the overlay did not open the type box", flush=True)
+                notify("Waypilot's bar is not running", "Run \"waypilot start\" to bring it back.", "critical")  # also shown in Do Not Disturb
+
+        threading.Timer(1.5, _check).start()
 
     def _dispatch_qwen4(self, goal: str, source_label: str, from_voice: bool = False) -> None:
         if is_emergency_stopped():
-            publish_toast("Blocked: E-STOP active (⌃⌥U to resume)", level="danger", duration_s=3.5)
+            publish_toast("Waypilot is stopped. Press Left Ctrl + Left Win + U to resume.", level="danger", duration_s=3.5)
             return
         execute = _want_live_execute()
-        mode_lbl = "LIVE" if execute else "DRY-RUN"
-        publish_toast(f"{source_label} ({mode_lbl}): {goal}", level="info", duration_s=5.0)
+        publish_toast(f"{source_label}: {goal}", duration_s=30.0, dry_run=not execute)
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
         if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice}, timeout_s=1.0, wait_reply=False) is not None:
             return
@@ -229,17 +215,18 @@ class SkydiveHotkeyDaemon:
         self._ptt_key, self._ptt_device, self._ptt_pressed_at = key, device, pressed_at
         recorder = self.recorder
         t0 = self._ptt_started = time.monotonic()
+        recording: Path | None = None
         try:
-            recorder.start()  # first, because opening the microphone takes a moment
+            recording = recorder.start()  # first, because opening the microphone takes a moment
         except OSError as ex:
             print(f"[hotkeys] cannot record: {ex}", flush=True)
         send_daemon_request({"cmd": "stop_tts"}, timeout_s=0.2, wait_reply=False)
         if key != COPILOT_KEY:
-            publish_toast("Opening microphone...", level="info", duration_s=3.0)
+            publish_toast("Opening the microphone", duration_s=3.0)
 
         def _announce() -> None:
             if key == COPILOT_KEY:
-                # It may still be a tap, which should not flash "LISTENING".
+                # It may still be a tap, which should not flash "Listening".
                 time.sleep(max(0.0, t0 + TAP_MAX_S + 0.02 - time.monotonic()))
                 if not self._ptt_active or self.recorder is not recorder:
                     return
@@ -248,7 +235,10 @@ class SkydiveHotkeyDaemon:
             if not self._ptt_active or self.recorder is not recorder:
                 return
             if ready:
-                publish_toast(f"LISTENING: speak now (release {TALK_KEY_NAMES[key]} to send)", level="ok", duration_s=30.0)
+                publish_toast(
+                    f"Listening. Let go of {TALK_KEY_NAMES[key]} to send.", duration_s=MAX_RECORDING_S,
+                    kind=LISTENING, dry_run=not _want_live_execute(), audio=str(recording or ""),
+                )
             else:
                 publish_toast("The microphone is not sending any sound", level="danger", duration_s=4.0)
 
@@ -313,10 +303,10 @@ class SkydiveHotkeyDaemon:
                 time.sleep(0.25)  # people let go of the key while finishing the last word
                 path, dur = recorder.stop()
                 if path is None or dur < 0.5:
-                    publish_toast(f"Too short: hold {key_name} while you speak", level="info", duration_s=2.5)
+                    publish_toast(f"Too short: hold {key_name} while you speak", level="ok", duration_s=4.0)
                     return
                 note = "" if self.asr.is_loaded else " (loading the speech model first)"
-                publish_toast(f"Transcribing {dur:.1f}s audio{note}...", level="info", duration_s=30.0 if note else 5.0)
+                publish_toast(f"Writing down what you said{note}", level="info", duration_s=30.0 if note else 5.0)
                 heard = self.asr.transcribe_wav(path)
                 print(f"[hotkeys] PTT heard {heard.text!r} ({heard.describe()}) {heard.problem}", flush=True)
                 if heard.problem:
