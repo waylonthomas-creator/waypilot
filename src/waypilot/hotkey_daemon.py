@@ -21,19 +21,17 @@ Hotkeys (macOS ⌃⌥ = physical Left Ctrl + Left Win):
   Hold ⌃⌥V     -> PUSH-TO-TALK voice control (~160 ms local Zen 5 Whisper -> Qwen4)
   ⌃⌥Esc        -> INSTANT EMERGENCY STOP (blocks all agent uinput in <1 ms)
   ⌃⌥U          -> RESUME operator (clears emergency stop)
-  ⌃⌥B          -> BOOKMARK last 45s of live PipeWire frames + inputs to repro_bundles/
+  ⌃⌥B          -> BOOKMARK last 45s of live PipeWire frames to repro_bundles/
   ⌃⌥N          -> TOGGLE NPU mode (Option B OmniParser <-> Option A FastFlowLM)
 """
 from __future__ import annotations
 
-import os
 import selectors
 import shutil
 import signal
 import subprocess
 import threading
 import time
-from collections import deque
 from pathlib import Path
 
 import evdev
@@ -55,13 +53,13 @@ from waypilot.control_bus import (
 )
 from waypilot.ring_buffer import DebugRingBuffer
 from waypilot import listen_ahead, timeline
+from waypilot.typed_command import spawn_ask
 from waypilot.voice_asr import LocalVoiceASR, PushToTalkRecorder
 
 _CFG = load_config()
 ROOT = _CFG.paths.project_root
 REPRO_ROOT = _CFG.paths.repro_dir
 NPU_MODE_SCRIPT = ROOT / "scripts" / "npu_mode.sh"
-WAYPILOT_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
 
 # Toshy macOS Control (⌃ = physical Left Ctrl -> KEY_LEFTMETA in GUI, KEY_LEFTCTRL in Terminals)
@@ -102,7 +100,6 @@ class SkydiveHotkeyDaemon:
         self.ring_fps = ring_fps
         self.ring = DebugRingBuffer(max_seconds=45.0, max_entries=120, jpeg_quality=65)
         self.ring_lock = threading.Lock()
-        self.recent_keys: deque[dict] = deque(maxlen=200)
         self.stop_event = threading.Event()
         self.pressed: set[int] = set()
         self._last_trigger: dict[str, float] = {}
@@ -138,7 +135,7 @@ class SkydiveHotkeyDaemon:
             t0 = time.monotonic()
             stamp = cap.frame_stamp()
             # A still screen adds nothing to the history, so do not load and compress it again.
-            unchanged = stamp is not None and stamp == last_stamp and not self.recent_keys
+            unchanged = stamp is not None and stamp == last_stamp
             pw = None if unchanged else cap._try_pipewire_shm()
             if pw is not None:
                 last_stamp = stamp
@@ -146,13 +143,10 @@ class SkydiveHotkeyDaemon:
                 delta = compute_frame_delta(prev_img, img)
                 prev_img = img
                 with self.ring_lock:
-                    keys_snap = list(self.recent_keys)
-                    self.recent_keys.clear()
                     self.ring.record(
                         image=img,
                         elements=[],
                         frame_delta=delta,
-                        action={"physical_keys": keys_snap} if keys_snap else None,
                         note="bg_pipewire",
                     )
 
@@ -202,13 +196,7 @@ class SkydiveHotkeyDaemon:
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
         if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice, "utterance": utterance}, timeout_s=1.0, wait_reply=False) is not None:
             return
-        cmd = [str(WAYPILOT_BIN), "ask", goal]
-        if execute:
-            cmd.insert(2, "--execute")
-        log_file = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_file, "wb") as lf:
-            subprocess.Popen(cmd, env=os.environ.copy(), stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+        spawn_ask(goal, execute)
 
     def _start_ptt(self, key: int = e.KEY_V, device: evdev.InputDevice | None = None, pressed_at: float = 0.0) -> None:
         if self._ptt_active:
@@ -256,7 +244,7 @@ class SkydiveHotkeyDaemon:
         utterance = recording.stem
 
         def _start(step: str) -> None:
-            print(f"[hotkeys] starting early: {step!r}", flush=True)
+            print("[hotkeys] starting an early app step", flush=True)
             send_daemon_request(
                 {"cmd": "early", "step": step, "utterance": utterance, "execute": _want_live_execute()}, timeout_s=1.0, wait_reply=False
             )
@@ -334,7 +322,7 @@ class SkydiveHotkeyDaemon:
                 note = "" if self.asr.is_loaded else " (loading the speech model first)"
                 publish_toast(f"Writing down what you said{note}", level="info", duration_s=30.0 if note else 5.0)
                 heard = self.asr.transcribe_wav(path)
-                print(f"[hotkeys] PTT heard {heard.text!r} ({heard.describe()}) {heard.problem}", flush=True)
+                print(f"[hotkeys] PTT {heard.describe()} accepted={not heard.problem}", flush=True)
                 utterance = path.stem
                 timeline.note(utterance, "first_word", at=let_go + TAIL_S - heard.seconds + heard.speech_start)
                 timeline.note(utterance, "let_go", at=let_go)
@@ -348,7 +336,7 @@ class SkydiveHotkeyDaemon:
                     notify("Waypilot: microphone too loud", "Your voice is being distorted. Lower the microphone's input volume in System Settings > Sound.")
                 self._dispatch_qwen4(heard.text, source_label="Heard", from_voice=True, utterance=utterance)
             except Exception as ex:
-                print(f"[hotkeys] PTT error: {ex}", flush=True)
+                print(f"[hotkeys] PTT error: {type(ex).__name__}", flush=True)
                 publish_toast(f"Voice error: {ex}", level="danger", duration_s=4.0)
             finally:
                 if path is not None:
@@ -479,7 +467,6 @@ class SkydiveHotkeyDaemon:
                             if ev.value == 1:  # key down
                                 self.pressed.add(ev.code)
                                 name = e.KEY.get(ev.code, str(ev.code))
-                                self.recent_keys.append({"ts": round(time.time(), 3), "k": name})
                                 mac_ctrl = bool(self.pressed & MAC_CTRL_CODES)
                                 mac_opt = bool(self.pressed & MAC_OPT_CODES)
                                 mac_cmd = bool(self.pressed & MAC_CMD_CODES)

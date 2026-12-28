@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -294,7 +293,6 @@ def test_saved_dry_run_preference_still_works(set_live, monkeypatch, tmp_path):
 @pytest.mark.parametrize("daemon_up", [True, False])
 def test_typed_command(set_live, monkeypatch, tmp_path, live, text, daemon_up):
     monkeypatch.setattr(typed_command, "EXEC_PREF_FILE", tmp_path / "exec_mode")
-    monkeypatch.setattr(typed_command, "RUN_LOG", tmp_path / "run.log")
     typed_command.EXEC_PREF_FILE.write_text("execute")
     set_live(toml(live))
     send = MagicMock(return_value=daemon_up)

@@ -9,12 +9,12 @@ Both agents may work on Waypilot. Before starting, read this file on the latest 
 - **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-28 UTC · Codex · PR 7 · based on `d9abb18`
+### Current handoff · 2026-12-28 UTC · Codex · `codex/privacy-and-reset` · based on PR 7 at `3f5400a`
 
-- **Completed** — Documentation only. Reconciled PR status, reviewed the memory and voice paths, and added this shared workflow. No service, configuration or application behavior changed.
-- **Checked** — The PR 7 code passed its isolated pytest suite. The synthetic speech script held back every sentence meant to wait. It marked “console” instead of “Konsole” as a mismatch, although both map to the same app in `desktop_ops.py`. No live microphone, screen, keyboard, mouse or NPU test was performed in this review.
-- **Reproduced with a fake mixer** — After “set volume to 30”, a reset followed by “no, I meant 40” can still change the volume. A dry-run request followed by the same correction in simulated live mode also uses the old command. Inspect `_last_step`, `_last_click`, `_early` and pending confirmations together.
-- **Next decision** — The owner wants responsive, context-aware listening with a single on/off toggle and no wake phrase. Current voice input is push-to-talk. Agree on the next implementation scope with the owner. Suggested first work is transient-state invalidation and private diagnostics, followed by a simulated toggle. Keep early actions off for ambient speech during evaluation. Silence should end a command while leaving the toggle on.
+- **Changed** — Reset, cancel, stop/resume and dry/live transitions invalidate pending answers, early steps and correction targets before reuse. A changed tab caption requires a fresh confirmation. The hotkey replay no longer stores physical key names. See README “Privacy and reset” for private file handling, metadata-only run logs, fallback stdin and spoken reply cleanup.
+- **Checks** — Isolated pytest and the independent synthetic benchmark cover the previous reset, correction, confirmation and privacy failures. No real desktop, microphone, NPU or service restart. The owner's running PR 6 checkout and settings remain untouched.
+- **Limits** — Tabs with the same caption in one window remain ambiguous. Existing diagnostic files were not removed. Replay still holds screen images. Shared memory paths remain compatible with the current services. Owner-only modes do not isolate other processes running under the same account.
+- **Next** — Review this branch before integration. Keep the PR 5 dropdown fix when reconciling PRs. The owner wants a continuous listening toggle with no wake phrase. Proposed next step is a simulated toggle with no desktop effects. Keep microphone state independent from screen watching, stop/resume and live execution. Retain push-to-talk as an option.
 
 ## The goal
 
@@ -134,7 +134,7 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 
 ## Open problems
 
-- The hotkey replay buffer includes physical key names alongside screen frames. Review `hotkey_daemon.py` and `ring_buffer.py` before expanding recording. Keep private artifacts out of Git. Check permissions on frames, overlay, speech and logs, and avoid storing transcripts or tool contents in routine diagnostics.
+- Old replay exports may include key names and screenshots. Consider an explicit replay opt-in and separate capture pause. Keep private artifacts out of Git.
 - `format_memory_context()` can repeat saved facts in chat history. A preference that mentions an app can divert a simple launch to the model. Prefer explicit aliases and bounded, relevant context.
 
 - One extra click of unknown origin stopped a real test run. Waypilot's log does not show it as its own. Find the source before wider real use.
@@ -161,7 +161,7 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 
 ## Proposed next checks
 
-1. Cover reset, stop/resume, mode changes and tab switches with fake devices. Preserve existing guards. Keep the unexplained extra click under investigation before wider live use.
+1. Check tab identity when two tabs have the same title. Keep the unexplained extra click under investigation before wider live use.
 2. Compare resolved app targets as well as transcribed words in the synthetic speech check. Evaluate the listening toggle with simulated inputs and desktop effects disabled.
 3. Recheck PR bases, the combined changes and tests before asking for integration approval. Keep drawing work on the backlog.
 4. Obtain separate permission for any real voice, display or input trial under the rules above. `waypilot race` requires live actions and the owner present.

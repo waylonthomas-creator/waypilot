@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import wave
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from waypilot.config import CACHE_DIR
+from waypilot.private_files import atomic_binary
 
 TTS_CACHE_DIR = CACHE_DIR / "tts"
 SHM_WAV = Path("/dev/shm/waypilot-tts.wav")
@@ -106,10 +108,8 @@ class LocalVoiceTTS:
         if not self.ensure_loaded():
             return False, 0.0
         t0 = time.perf_counter()
-        tmp = wav_path.with_suffix(".tmp.wav")
-        with wave.open(str(tmp), "wb") as wf:
+        with atomic_binary(wav_path) as stream, wave.open(stream, "wb") as wf:
             self._voice.synthesize_wav(clean, wf)
-        tmp.replace(wav_path)
         return True, round((time.perf_counter() - t0) * 1000.0, 1)
 
     def speak_async(self, text: str) -> None:
@@ -123,22 +123,25 @@ class LocalVoiceTTS:
 
         def _worker() -> None:
             try:
-                ok, _ms = self.synthesize_to_wav(clean, SHM_WAV)
-                if not ok:
-                    return
-                cmd = self._player_cmd(SHM_WAV)
-                if not cmd:
-                    return
-                with self._play_lock:
-                    if my_gen != self._gen:
+                # Each playback owns its audio, even if a newer reply interrupts synthesis.
+                with tempfile.TemporaryDirectory(prefix="waypilot-speech-", dir=SHM_WAV.parent) as folder:
+                    path = Path(folder) / "reply.wav"
+                    ok, _ms = self.synthesize_to_wav(clean, path)
+                    if not ok:
                         return
-                    self._proc = subprocess.Popen(
-                        cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    proc = self._proc
-                proc.wait()
+                    cmd = self._player_cmd(path)
+                    if not cmd:
+                        return
+                    with self._play_lock:
+                        if my_gen != self._gen:
+                            return
+                        self._proc = subprocess.Popen(
+                            cmd,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        proc = self._proc
+                    proc.wait()
             except Exception:
                 pass
 

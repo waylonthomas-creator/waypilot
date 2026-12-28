@@ -27,6 +27,17 @@ def other_one(request: str) -> bool:
     return bool(_OTHER.match(request))
 
 
+def needs_context(request: str) -> bool:
+    """A correction with no standalone action should never guess a subject after reset."""
+    if other_one(request):
+        return True
+    match = _FIX.match(request.strip().rstrip(".,!?"))
+    if not match:
+        return False
+    what = match["what"].strip()
+    return bool(re.search(r"\w", what)) and not _COMMAND.match(what) and not _NOT_A_NAME.match(what)
+
+
 def rewrite(request: str, last: str) -> str:
     """The corrected command, or '' if this is not a correction of the last one."""
     text = request.strip()

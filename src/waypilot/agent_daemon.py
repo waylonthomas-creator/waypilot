@@ -45,6 +45,7 @@ from waypilot.control_bus import (
     is_emergency_stopped,
     publish_dev_boxes,
     publish_toast,
+    read_control,
     set_dev_overlay,
 )
 from waypilot.cross_finder import find_crosses
@@ -65,6 +66,7 @@ from waypilot.flm_vision_client import FlmVisionClient
 from waypilot.frame_finder import icon_middle, is_framed
 from waypilot.hands import Hands
 from waypilot.level_guard import LevelGuard
+from waypilot.private_files import private_stream, private_text
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
 from waypilot.monitors import switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool, make_screen_map
@@ -654,7 +656,6 @@ class WarmAgentEngine:
         self.flm = FlmVisionClient(base_url=self.cfg.npu.option_a_url)
         self.tts = LocalVoiceTTS(voice_name=self.cfg.voice.tts_voice)
         self.http = httpx.Client(timeout=120.0)
-        self.messages: list[dict[str, Any]] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
         self._run_lock = threading.Lock()
         self._cancel_event = threading.Event()  # belongs to the newest request
         self._cancel_lock = threading.Lock()
@@ -662,27 +663,11 @@ class WarmAgentEngine:
         self._deadline = float("inf")
         self._send_thinking_switch = not self.cfg.llm.thinking
         self._busy = False
-        self._levels = LevelGuard()
-        self._closing = CloseGuard()
-        self._screens = screen_guard.ScreenGuard()
-        self._clicks = click_target.ClickGuard()
-        self._look: list[dict[str, Any]] = []  # a look taken for the model before it answers a click request
-        self._was_action = False  # the previous request asked for an action
-        self._was_question = False  # and Waypilot answered it with a question
-        self._own_question = False  # which came from Waypilot's code, so that "no" always means: do nothing
-        self._before_question: list[dict[str, Any]] | None = None  # the history before that request
-        self._last_execute: bool | None = None
-        self._level_reports: list[str] = []
         self.op.screen_map = make_screen_map(self.op)
         self._hands = Hands()
-        self._early: list[dict[str, Any]] = []  # steps done while the user was still speaking: {utterance, step, final}
-        self._last_step = ""  # the last command that was carried out, for "no, I meant Firefox"
-        self._last_click: tuple[click_target.Target, tuple[int, int]] | None = None
-        self._from_voice = False
-        self._failed = False  # the step that just ran did not work
-        self._assumed_front: dict[str, Any] | None = None  # in a dry run, the window that an earlier step would have opened
-        self._rest = ""  # what is left of a sentence for the model, after the steps that needed no model
-        self._done_before: list[str] = []
+        self._discard_pending = threading.Event()
+        self._control_stamp = read_control().get("ts")
+        self._init_context()
         self._warm_npu()
         if self.cfg.control.dev_overlay:
             set_dev_overlay(True, clear_boxes=False)
@@ -714,13 +699,54 @@ class WarmAgentEngine:
         self.tts.stop_speaking()
         return cancel
 
+    def _clear_context(self) -> None:
+        """Discard observations and conversation state together under _run_lock."""
+        self.op.last_image = None
+        self.op.last_elements = []
+        self._init_context()
+
+    def _init_context(self) -> None:
+        self.messages: list[dict[str, Any]] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
+        self._utterance = ""
+        self._levels = LevelGuard()
+        self._closing = CloseGuard()
+        self._screens = screen_guard.ScreenGuard()
+        self._clicks = click_target.ClickGuard()
+        self._look: list[dict[str, Any]] = []  # a look taken for the model before it answers a click request
+        self._was_action = False  # the previous request asked for an action
+        self._was_question = False  # and Waypilot answered it with a question
+        self._own_question = False  # which came from Waypilot's code, so that "no" always means: do nothing
+        self._before_question: list[dict[str, Any]] | None = None  # the history before that request
+        self._last_execute: bool | None = None
+        self._level_reports: list[str] = []
+        self._early: list[dict[str, Any]] = []  # steps done while the user was still speaking: {utterance, step, final}
+        self._last_step = ""  # the last command that was carried out, for "no, I meant Firefox"
+        self._last_click: tuple[click_target.Target, tuple[int, int]] | None = None
+        self._from_voice = False
+        self._failed = False  # the step that just ran did not work
+        self._assumed_front: dict[str, Any] | None = None  # in a dry run, the window that an earlier step would have opened
+        self._rest = ""  # what is left of a sentence for the model, after the steps that needed no model
+        self._done_before: list[str] = []
+
+    def _prepare_context(self, execute: bool) -> None:
+        # A stop and resume may both happen between requests, even if the cancel RPC was lost.
+        stamp = read_control().get("ts")
+        if (self._discard_pending.is_set() or stamp != self._control_stamp
+                or self._last_execute is not None and self._last_execute != execute):
+            self._discard_pending.clear()
+            self._clear_context()
+        self._control_stamp = stamp
+        self._last_execute = execute
+        self.op.input.dry_run = not execute
+
     def reset_memory(self) -> None:
         self._supersede()
         with self._run_lock:
-            self.messages = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
+            self._clear_context()
 
     def cancel(self) -> None:
         with self._cancel_lock:
+            self._discard_pending.set()  # never wait for the running tool to release _run_lock
             self._cancel_event.set()
         self.tts.stop_speaking()
 
@@ -746,9 +772,11 @@ class WarmAgentEngine:
             if cancel.is_set():
                 return {"ok": False, "error": "replaced"}
             self._active_cancel, self._busy = cancel, True
-            log_lines = [f"[Waypilot] early step={step!r} execute={execute}"]
+            started = time.perf_counter()
+            log_lines: list[str] = []
+            completed = False
             try:
-                self.op.input.dry_run = not execute
+                self._prepare_context(execute)
                 self._utterance = utterance
                 self._new_request(step, from_voice=True)
                 self._level_reports, self._failed = [], False
@@ -758,11 +786,11 @@ class WarmAgentEngine:
                 if final is None or self._failed:
                     return {"ok": False, "error": "left for later"}
                 self._early.append({"utterance": utterance, "app": parsed[0], "final": final})
-                log_lines.append(f"EARLY: {final}")
+                completed = True
                 return {"ok": True, "final": final}
             finally:
                 self._busy = False
-                self._write_logs(log_lines)
+                self._write_logs(started, execute, True, 0, completed, early=True)
 
     def _new_request(self, goal: str, from_voice: bool) -> None:
         """Every guard judges the words of the step that is about to run."""
@@ -1812,7 +1840,11 @@ class WarmAgentEngine:
             reminder: dict[str, Any] | None = None
             self._deadline = time.monotonic() + self.cfg.llm.max_seconds
 
+            completed = False
+
             def _result(ok: bool, final: str) -> dict[str, Any]:
+                nonlocal completed
+                completed = ok
                 return {
                     "ok": ok,
                     "final": final,
@@ -1825,28 +1857,21 @@ class WarmAgentEngine:
                 if is_emergency_stopped() and execute:
                     msg = "Blocked: Emergency Stop is active (press ⌃⌥U to resume)."
                     publish_toast(msg, level="danger", duration_s=4.0)
-                    self._closing = CloseGuard()  # a later yes must not answer a question from before the stop
-                    self._levels = LevelGuard()
-                    self._screens = screen_guard.ScreenGuard()
-                    self._clicks = click_target.ClickGuard()
-                    self._was_question = self._own_question = False
+                    self._clear_context()
                     return _result(False, msg)
                 if cancel.is_set():
                     raise Cancelled  # replaced while waiting for the previous request to end
 
-                self.op.input.dry_run = not execute
-                if self._last_execute is not None and self._last_execute != execute:
-                    # Results from a dry run would mislead the model about what is real now, and the reverse.
-                    self.messages = self.messages[:1]
-                    self._levels, self._closing, self._screens, self._clicks = LevelGuard(), CloseGuard(), screen_guard.ScreenGuard(), click_target.ClickGuard()  # an old question must not get a real yes
-                    self._was_action = self._was_question = self._own_question = False
-                    log_lines.append("  history cleared: dry run was switched")
-                self._last_execute = execute
+                self._prepare_context(execute)
                 self.op.screen_map.stop()
                 self._from_voice, self._utterance = from_voice, utterance
                 self._assumed_front, self._rest, self._done_before = None, "", []
                 if execute:
                     self._hands.watch()
+                if not self._last_step and not self._was_question and corrections.needs_context(goal):
+                    question = "What would you like me to do? Please repeat the full command."
+                    self._tell(question, from_voice, ok=True)
+                    return _result(True, question)
                 if not self._was_question and (fixed := corrections.rewrite(goal, self._last_step)):
                     log_lines.append(f"  {goal!r} corrects {self._last_step!r}: {fixed!r}")
                     goal = fixed
@@ -2065,7 +2090,7 @@ class WarmAgentEngine:
                 self._hands.release()
                 self._busy = False
                 timeline.note(utterance, "done")
-                self._write_logs(log_lines)
+                self._write_logs(t_start, execute, from_voice, turns_used, completed)
 
     def _tell(self, text: str, from_voice: bool, ok: bool, spoken: str | None = None) -> None:
         """Show the outcome, and say it aloud if the request was spoken. Failures stay on screen longer."""
@@ -2091,15 +2116,21 @@ class WarmAgentEngine:
         return out
 
     @staticmethod
-    def _write_logs(log_lines: list[str]) -> None:
-        text = "\n".join(log_lines) + "\n"
+    def _write_logs(started: float, execute: bool, voice: bool, turns: int, ok: bool, *, early: bool = False) -> None:
+        # The detailed tool trace belongs to the caller only. Never parse it for log fields.
+        text = json.dumps({
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"), "execute": execute, "voice": voice,
+            "early": early, "turns": turns, "ok": ok,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+        }) + "\n"
         try:
-            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            LOG_FILE.write_text(text, encoding="utf-8")
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            private_text(LOG_FILE, text)
             if HISTORY_LOG_FILE.is_file() and HISTORY_LOG_FILE.stat().st_size > HISTORY_LOG_MAX_BYTES:
-                HISTORY_LOG_FILE.replace(HISTORY_LOG_FILE.with_suffix(".log.1"))
-            with open(HISTORY_LOG_FILE, "a", encoding="utf-8") as fh:
-                fh.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}")
+                with private_stream(HISTORY_LOG_FILE, append=True):
+                    HISTORY_LOG_FILE.replace(HISTORY_LOG_FILE.with_suffix(".log.1"))
+            with private_stream(HISTORY_LOG_FILE, append=True) as fh:
+                fh.write(text.encode("utf-8"))
         except OSError as ex:
             print(f"[agentd] could not write the run log: {ex}", file=sys.stderr, flush=True)
 

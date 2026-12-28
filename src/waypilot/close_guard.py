@@ -55,8 +55,8 @@ class CloseGuard:
         self.request = ""
         self.question = ""
         self._asked_keys = self._may_press = ""
-        self._asked: tuple[str, str] | None = None  # what the user was asked about in this request
-        self._may_close: tuple[str, str] | None = None  # and in the previous one
+        self._asked: tuple[str, str, str, str] | None = None  # what the user was asked about in this request
+        self._may_close: tuple[str, str, str, str] | None = None  # and in the previous one
 
     def new_request(self, request: str) -> None:
         self.request, self.question = request, ""
@@ -81,7 +81,8 @@ class CloseGuard:
         if not (cls or title):
             self.question = "Nothing was closed, because I cannot tell which window is in front. Which one do you mean?"
             return self.question
-        window = (kinds[0], str(front.get("id") or title))
+        # A tab can change without the window ID changing. Keep the visible title too.
+        window = (kinds[0], cls, str(front.get("id") or title), title if kinds[0] == "tab" else "")
         if len(kinds) == 1 and _CLOSING_WORD.search(self.request) and names_app(self.request, cls):
             return None
         if len(kinds) == 1 and window == self._may_close and self._confirmed():
