@@ -1,0 +1,48 @@
+"""Turns "no, I meant Firefox" into the command that the user wanted, from the one before it."""
+from __future__ import annotations
+
+import re
+
+_NO = r"(?:(?:no|nope|wait|sorry|oops|actually|not (?:that|this)(?: one)?)\b[\s,.!]*)"
+_MEANT = r"(?:(?:i|we) (?:meant|said|want(?:ed)?)(?: to)?|make (?:it|that)|(?:it )?should be|rather)\s+"
+_FIX = re.compile(rf"^\W*(?:{_NO}*{_MEANT}|(?:no|nope)\b[\s,.!]*{_NO}*)(?P<what>.+?)\W*$", re.I)
+_NOT_A_NAME = re.compile(r"^(?:it|its|it's|that|that's|thats|this|i|i'm|you|we|he|she|they|there|is|was|yes|ok|okay|fine|good|great|thanks?|thank|nothing|"
+                         r"never|problem|way|idea|more|need|worries|not|please|why|what|how|when|who|a|an)\b", re.I)
+_MARKED = re.compile(rf"\b{_MEANT}", re.I)
+_NOT_BUT = re.compile(r"^\W*not (?P<wrong>.+?)[\s,]+(?:but )?(?P<what>.+?)\W*$", re.I)
+_COMMAND = re.compile(
+    r"^(?:please )?(?:open|launch|start|switch to|go|focus|click|double|right[- ]click|tap|press|hit|type|scroll|search|google|set|turn|raise|lower|"
+    r"increase|decrease|close|undo|copy|paste|reload|refresh|new tab|don'?t|do|stop|leave|never)\b", re.I
+)
+_OBJECT = re.compile(
+    r"^(?P<verb>(?:please )?(?:open|launch|start|switch to|go to|focus|(?:(?:double|right)[- ])?click(?: on)?(?: the)?|tap|search (?:\w+ )?for|google|type))\s+(?P<object>.+?)\W*$", re.I
+)
+_LEVEL = re.compile(r"\b(volume|brightness)\b", re.I)
+_NUMBER = re.compile(r"^(?:to )?(\d{1,3})(?: ?%| percent)?$", re.I)
+_OTHER = re.compile(rf"^\W*(?:{_NO}*(?:{_MEANT})?)?(?:click )?(?:the )?(?:other|next) one(?: please)?\W*$", re.I)
+
+
+def other_one(request: str) -> bool:
+    """True for "no, the other one"."""
+    return bool(_OTHER.match(request))
+
+
+def rewrite(request: str, last: str) -> str:
+    """The corrected command, or '' if this is not a correction of the last one."""
+    text = request.strip()
+    if other_one(text):
+        return ""
+    if not last or (m := _FIX.match(text)) is None:
+        m = _NOT_BUT.match(text) if last else None
+        if m is None or m["wrong"].lower() not in last.lower():
+            return ""
+    what = re.sub(r"^the\s+(?=\w+$)", "", m["what"].strip(), flags=re.I)
+    if _COMMAND.match(what):
+        return what
+    if _NOT_A_NAME.match(what) or len(what.split()) > (12 if _MARKED.search(text) else 4):
+        return ""  # "no, that is not what the page says ..." is a sentence, not a name
+    if setting := _LEVEL.search(last):
+        n = _NUMBER.match(what)
+        return f"set {setting[1].lower()} to {n[1]}" if n else ""
+    before = _OBJECT.match(last.strip())
+    return f"{before['verb']} {what}" if before else ""

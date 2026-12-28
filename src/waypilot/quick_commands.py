@@ -210,3 +210,26 @@ def act_call(request: str, front: dict[str, Any] | None) -> tuple[str, dict[str,
         words = quoted[1] if quoted else re.sub(r"(?<=\w)\.$", "", words)  # speech recognition ends every sentence with a full stop
         return "paste_text", {"text": words, "window": cls}
     return None
+
+
+def searches_here(request: str) -> bool:
+    """True for "search for cats", which means the site that was opened just before."""
+    text = _clean(request)
+    return bool(_SEARCH[2].fullmatch(text)) and not _SEARCH[1].fullmatch(text) and not _ELSEWHERE.search(text)
+
+
+def search_on(request: str, site: str) -> str:
+    return f"{re.sub(r'[ .!?]+$', '', request.strip())} on {site}"
+
+
+def done_text(tool: str, args: dict[str, Any]) -> str:
+    if tool == "open_url":
+        site = re.sub(r"^https?://(www\.)?|[/?].*$", "", args["url"])
+        return f"Searching {site}." if re.search(r"[?&/](q|k|search|search_query)=|/search/", args["url"]) else f"Opening {site}."
+    if tool == "scroll":
+        return f"Scrolled {'up' if args['clicks'] > 0 else 'down'}."
+    if tool == "hold_key":
+        return f"Pressed {args['key']}."
+    if tool == "paste_text":
+        return f'Typed "{args["text"][:60]}".'
+    return "Done."

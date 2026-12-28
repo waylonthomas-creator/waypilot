@@ -248,6 +248,12 @@ def cmd_memory(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_race(_args: argparse.Namespace) -> int:
+    from waypilot.race import main as race
+
+    return race()
+
+
 def cmd_say(args: argparse.Namespace) -> int:
     import subprocess as sp
     from waypilot.voice_tts import SHM_WAV, LocalVoiceTTS
@@ -397,6 +403,9 @@ def main() -> None:
     p_mem_del = mem_sub.add_parser("forget", help="Forget a key")
     p_mem_del.add_argument("key")
     p_mem.set_defaults(func=cmd_memory)
+
+    p_race = sub.add_parser("race", help="Time the same everyday tasks by hand and by voice")
+    p_race.set_defaults(func=cmd_race)
 
     p_say = sub.add_parser("say", help="Test local CPU Piper TTS spoken voice reply")
     p_say.add_argument("text")

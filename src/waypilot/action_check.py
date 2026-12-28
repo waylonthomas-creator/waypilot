@@ -220,6 +220,14 @@ def dry_run_answer(steps: list[str], reply: str = "") -> str:
     return f"Dry run: I would {', then '.join(dict.fromkeys(steps))}. {without_done(reply)}".rstrip()
 
 
+def join_answers(answers: list[str]) -> str:
+    """One answer for several steps, with "Dry run: I would" only once."""
+    start = "Dry run: I would "
+    planned = [a[len(start):].rstrip(". ") for a in answers if a.startswith(start) and not a.endswith("?")]
+    other = [a for a in answers if not a.startswith(start) or a.endswith("?")]
+    return " ".join([*([dry_run_answer(planned)] if planned else []), *other])
+
+
 def names_a_workflow(request: str) -> bool:
     """Saving and deleting workflows needs more than the word "save", which is also the name of many buttons."""
     return bool(re.search(r"\b(workflows?|macros?|routines?|shortcuts?|automations?|steps|sequence)\b|\b(save|remember|store) (this|that|it|these|what)\b.*\bas\b"

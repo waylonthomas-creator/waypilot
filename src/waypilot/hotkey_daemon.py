@@ -54,6 +54,7 @@ from waypilot.control_bus import (
     set_emergency_stop,
 )
 from waypilot.ring_buffer import DebugRingBuffer
+from waypilot import listen_ahead, timeline
 from waypilot.voice_asr import LocalVoiceASR, PushToTalkRecorder
 
 _CFG = load_config()
@@ -73,6 +74,7 @@ MAC_CMD_CODES = {e.KEY_RIGHTCTRL}
 COPILOT_KEY = e.KEY_F23
 TAP_MAX_S = 0.3  # a shorter press of the Copilot key is a tap
 MAX_RECORDING_S = 60.0
+TAIL_S = 0.25
 TALK_KEY_NAMES = {COPILOT_KEY: "the Copilot key", e.KEY_V: "V"}
 
 
@@ -191,14 +193,14 @@ class SkydiveHotkeyDaemon:
 
         threading.Timer(1.5, _check).start()
 
-    def _dispatch_qwen4(self, goal: str, source_label: str, from_voice: bool = False) -> None:
+    def _dispatch_qwen4(self, goal: str, source_label: str, from_voice: bool = False, utterance: str = "") -> None:
         if is_emergency_stopped():
             publish_toast("Waypilot is stopped. Press Left Ctrl + Left Win + U to resume.", level="danger", duration_s=3.5)
             return
         execute = _want_live_execute()
         publish_toast(f"{source_label}: {goal}", duration_s=30.0, dry_run=not execute)
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
-        if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice}, timeout_s=1.0, wait_reply=False) is not None:
+        if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice, "utterance": utterance}, timeout_s=1.0, wait_reply=False) is not None:
             return
         cmd = [str(WAYPILOT_BIN), "ask", goal]
         if execute:
@@ -239,10 +241,31 @@ class SkydiveHotkeyDaemon:
                     f"Listening. Let go of {TALK_KEY_NAMES[key]} to send.", duration_s=MAX_RECORDING_S,
                     kind=LISTENING, dry_run=not _want_live_execute(), audio=str(recording or ""),
                 )
+                if recording is not None and not is_emergency_stopped():
+                    self._listen_ahead(recorder, recording)
             else:
                 publish_toast("The microphone is not sending any sound", level="danger", duration_s=4.0)
 
         threading.Thread(target=_announce, daemon=True).start()
+
+    def _listen_ahead(self, recorder: PushToTalkRecorder, recording: Path) -> None:
+        """While the user speaks: have the screen read, and open an app as soon as it is clearly named."""
+        send_daemon_request({"cmd": "listen", "on": True}, timeout_s=0.3, wait_reply=False)
+        if not _CFG.voice.act_while_talking or not self.asr.is_loaded:
+            return
+        utterance = recording.stem
+
+        def _start(step: str) -> None:
+            print(f"[hotkeys] starting early: {step!r}", flush=True)
+            send_daemon_request(
+                {"cmd": "early", "step": step, "utterance": utterance, "execute": _want_live_execute()}, timeout_s=1.0, wait_reply=False
+            )
+
+        listen_ahead.follow(
+            hear=lambda: self.asr.transcribe_wav(recording),
+            going=lambda: self._ptt_active and self.recorder is recorder and not is_emergency_stopped(),
+            start=_start,
+        )
 
     def _take_recorder(self) -> PushToTalkRecorder:
         """End the current recording's turn, so that a new press starts a fresh one."""
@@ -257,6 +280,7 @@ class SkydiveHotkeyDaemon:
         recorder = self._take_recorder()
 
         def _worker() -> None:
+            send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
             path, _dur = recorder.stop()
             if path is not None:
                 path.unlink(missing_ok=True)
@@ -297,10 +321,12 @@ class SkydiveHotkeyDaemon:
         key_name = TALK_KEY_NAMES[self._ptt_key]
         recorder = self._take_recorder()
 
+        let_go = time.time()
+
         def _worker() -> None:
             path: Path | None = None
             try:
-                time.sleep(0.25)  # people let go of the key while finishing the last word
+                time.sleep(TAIL_S)  # people let go of the key while finishing the last word
                 path, dur = recorder.stop()
                 if path is None or dur < 0.5:
                     publish_toast(f"Too short: hold {key_name} while you speak", level="ok", duration_s=4.0)
@@ -309,13 +335,18 @@ class SkydiveHotkeyDaemon:
                 publish_toast(f"Writing down what you said{note}", level="info", duration_s=30.0 if note else 5.0)
                 heard = self.asr.transcribe_wav(path)
                 print(f"[hotkeys] PTT heard {heard.text!r} ({heard.describe()}) {heard.problem}", flush=True)
+                utterance = path.stem
+                timeline.note(utterance, "first_word", at=let_go + TAIL_S - heard.seconds + heard.speech_start)
+                timeline.note(utterance, "let_go", at=let_go)
+                timeline.note(utterance, "heard")
                 if heard.problem:
+                    send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
                     publish_toast(heard.problem, level="danger", duration_s=10.0)
                     send_daemon_request({"cmd": "say", "text": heard.spoken_problem}, timeout_s=0.5, wait_reply=False)
                     return
                 if heard.too_loud and self._debounced("mic_too_loud", 600.0):
                     notify("Waypilot: microphone too loud", "Your voice is being distorted. Lower the microphone's input volume in System Settings > Sound.")
-                self._dispatch_qwen4(heard.text, source_label="Heard", from_voice=True)
+                self._dispatch_qwen4(heard.text, source_label="Heard", from_voice=True, utterance=utterance)
             except Exception as ex:
                 print(f"[hotkeys] PTT error: {ex}", flush=True)
                 publish_toast(f"Voice error: {ex}", level="danger", duration_s=4.0)
