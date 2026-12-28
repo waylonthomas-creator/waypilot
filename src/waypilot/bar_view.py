@@ -72,8 +72,11 @@ class Ring:
     moving: bool = False  # False: this picture stays, so nothing needs to be drawn again
 
 
-TURN_S = 1.3  # one round of the light
+TURN_S = 1.6  # one round of the light
 DONE_S = 0.9  # the glow after an answer
+CLICK_S = 1.5  # longer than a click is shown
+# How often the ring is drawn while it moves. Each time costs work, because KDE sends the whole screen again.
+REDRAW_MS = {LISTENING: 50, WORKING: 83, ANSWER: 50}
 
 
 def ring(state: str, age: float, voice: float | None = None) -> Ring:
@@ -86,6 +89,12 @@ def ring(state: str, age: float, voice: float | None = None) -> Ring:
     if state == ANSWER and age < DONE_S:
         return Ring(math.sin(math.pi * (age / DONE_S) ** 0.6), moving=True)
     return Ring()
+
+
+def may_move(overlay: dict[str, Any], now: float) -> bool:
+    """Whether something in the overlay may be moving now."""
+    clicked = float((overlay.get("reticle") or {}).get("ts", 0.0))
+    return look(overlay, False, False, now).state in REDRAW_MS or now - clicked < CLICK_S
 
 
 class VoiceMeter:
