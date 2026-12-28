@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 
 from waypilot import action_check, agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
 from waypilot.click_target import find, page_items, parse, screen_items
+from waypilot.cross_finder import find_crosses
 from waypilot.xdna_vision_client import ScreenElement
 
 
@@ -287,9 +288,10 @@ def test_model_click_in_a_sentence_aims_at_the_words():
 
 
 def test_counted_items_are_confirmed_by_sight(engine):
-    engine.script(("click_element", {"element_id": 5}))
-    want = 'The closest I can find is "Cats live with human beings and other animals". Shall I click that?'
-    assert engine.run_goal("click the second result", False)["final"] == want
+    engine.script(("click_element", {"element_id": 5}), "Done.")
+    assert engine.run_goal("click the second result", False)["final"] == 'Dry run: I would click "Cats live with human beings and other animals".'
+    engine.script(("click_element", {"element_id": 2}))
+    assert engine.run_goal("click the second result", False)["final"] == 'The closest I can find is "Create account". Shall I click that?'
 
 
 def test_the_model_gets_a_short_list(engine):
@@ -307,6 +309,78 @@ def test_the_model_gets_a_short_list(engine):
 ])
 def test_says_it_is_not_there(reply, want):
     assert action_check.says_it_is_not_there(reply) is want
+
+
+def cross_at(image, x, y, r=8, fill="black"):
+    draw = ImageDraw.Draw(image)
+    draw.line([(x - r, y - r), (x + r, y + r)], fill=fill, width=2)
+    draw.line([(x + r, y - r), (x - r, y + r)], fill=fill, width=2)
+
+
+@pytest.mark.parametrize("back,ink", [("white", "black"), ("#222222", "#eeeeee"), ("#00aa55", "white")])
+def test_drawn_cross_is_found(back, ink):
+    pytest.importorskip("cv2")
+    image = Image.new("RGB", (900, 200), back)
+    cross_at(image, 700, 60, fill=ink)
+    draw = ImageDraw.Draw(image)
+    draw.line([(100, 60), (116, 60)], fill=ink, width=2)  # a plus sign
+    draw.line([(108, 52), (108, 68)], fill=ink, width=2)
+    draw.rectangle([200, 50, 216, 66], outline=ink)
+    draw.ellipse([300, 50, 316, 66], outline=ink)
+    (box,) = find_crosses(image, (0, 0, 900, 200))
+    assert abs((box[0] + box[2]) / 2 - 700) <= 1 and abs((box[1] + box[3]) / 2 - 60) <= 1
+
+
+def test_notice_with_a_drawn_cross(engine, monkeypatch):
+    pytest.importorskip("cv2")
+    picture = Image.new("RGB", (900, 600), "white")
+    cross_at(picture, 700, 20)
+    cross_at(picture, 700, 400)  # belongs to something else
+
+    def look(op, _region, **_k):
+        op.last_elements, op.last_image = COOKIES[:2], picture
+        return "Annotated", "aW1n"
+
+    monkeypatch.setattr(agent_daemon, "_render_som_image", look)
+    engine.op.input.click_abs.return_value = MagicMock(action="click", params={}, dry_run=True)
+    assert engine.run_goal("close the cookie notice", False)["final"].endswith('may close the "cookie notice". Shall I click it?')
+    engine.run_goal("yes", False)
+    x, y = engine.op.input.click_abs.call_args.args
+    assert abs(x - 700) <= 1 and abs(y - 20) <= 1
+
+
+def test_workflows_are_only_saved_on_request(engine, monkeypatch):
+    save = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr(agent_daemon, "save_workflow", save)
+    call = ("save_workflow", {"name": "x", "steps": []})
+    engine.script(call, "Saved.")
+    assert "did not ask" in engine.run_goal("please save for later", False)["final"]
+    engine.script(call, "Saved.")
+    assert engine.run_goal("save these steps as a workflow", False)["final"] == "Dry run: I would save the workflow x."
+    save.assert_not_called()
+
+
+def test_hit_and_press_name_buttons_but_not_keys():
+    page = page_items([{"id": 1, "text": "Save for later"}, {"id": 2, "text": "S"}])
+    assert find(parse("Hit save for later"), page).kind == "one"
+    for keys in ("press s", "hit enter", "press control s", "press the down arrow", "press F5", "press alt f4"):
+        assert parse(keys) is None
+
+
+def test_counted_comments_are_offered_without_the_model():
+    rows = [text(1, "comments", 300, 5), *(text(n, f"{n * 7} comments", 100, 60 * n) for n in (2, 3, 4))]
+    found = find(parse("open the comments for the second story"), screen_items(rows))
+    assert (found.kind, found.items[0].id) == ("close", 3)
+
+
+def test_title_is_clicked_and_the_text_below_it_is_not(engine):
+    title = ScreenElement(1, "text", "How cats learned to purr", 200, 112, (100, 100, 300, 124), 0.9)
+    below = ScreenElement(2, "text", "Some words about this result", 200, 138, (100, 130, 300, 146), 0.9)
+    guard = click_target.ClickGuard()
+    for element, refused in ((1, False), (2, True), (3, True)):
+        guard.new_request("open the second result link", lambda _r: False)
+        guard.saw_screen()
+        assert bool(guard.refusal("click_element", {"element_id": element}, [title, below, icon(3, 5, 5)], (900, 600))) is refused
 
 
 def test_choices_and_names_without_a_kind():

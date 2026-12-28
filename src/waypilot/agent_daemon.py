@@ -46,6 +46,7 @@ from waypilot.control_bus import (
     publish_toast,
     set_dev_overlay,
 )
+from waypilot.cross_finder import find_crosses
 from waypilot.desktop_ops import (
     APP_ALIASES,
     _scan_desktop_entries,
@@ -84,8 +85,8 @@ RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a m
 
 DRY_RUN_NOTE = (
     "[Mode] DRY RUN: tools only report what they would do. Nothing opens, clicks or types. "
-    "Say what you would do, and never say that it happened. Only switch_monitor, remember_fact, forget_fact, "
-    "save_workflow and delete_workflow really work now: say that those were done."
+    "Say what you would do, and never say that it happened. Only switch_monitor, remember_fact and "
+    "forget_fact really work now: say that those were done."
 )
 VOICE_NOTE = (
     "[Voice] This request was transcribed from speech, so words can be misheard. Prefer the reading that "
@@ -991,6 +992,12 @@ class WarmAgentEngine:
             return json.dumps(forget_fact(str(args["key"]))), None
 
         # Saved Reflex Workflows
+        if name in ("save_workflow", "delete_workflow"):
+            if not action_check.names_a_workflow(self._clicks.said):
+                return json.dumps({"ok": False, "error": "Not done: the user did not ask to save or delete a workflow."}), None
+            if self.op.input.dry_run:
+                return json.dumps({"ok": True, "dry_run": True, f"would_{name}": str(args["name"])}), None
+
         if name == "save_workflow":
             return json.dumps(
                 save_workflow(
@@ -1284,7 +1291,10 @@ class WarmAgentEngine:
             result, img = self._run_tool_call(tc, log_lines)
             log_lines.append(f"  <- {result[:220]}")
             if img:
-                found, tool = click_target.find(target, click_target.screen_items(self.op.last_elements, said, icons=target.closing)), "click_element"
+                items = click_target.screen_items(self.op.last_elements, said, icons=target.closing)
+                if target.closing:
+                    items += self._crosses(target, items)
+                found, tool = click_target.find(target, items), "click_element"
                 look = [
                     {"role": "assistant", "content": "", "tool_calls": [tc]},
                     {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
@@ -1331,6 +1341,16 @@ class WarmAgentEngine:
         self._clicks.target = click_target.Target((click_target.Try(found.name), click_target.Try(item.label)), words=found.name)
         label = (item.label if item.aim(found.name) is None else found.name)[:60]
         return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
+
+    def _crosses(self, target: click_target.Target, items: list[click_target.Item]) -> list[click_target.Item]:
+        """Drawn crosses beside the words of a notice."""
+        image = self.op.last_image
+        if not isinstance(image, Image.Image):
+            return []
+        boxes: set[tuple[int, int, int, int]] = set()
+        for x1, y1, x2, y2 in click_target.notice_boxes(target, items)[:4]:
+            boxes.update(find_crosses(image, (x1, y1 - 80, image.width, y2 + 80)))
+        return [click_target.Item("×", 0, ((b[1] + b[3]) // 48, (b[0] + b[2]) // 2), b) for b in sorted(boxes)]
 
     def _middle_of_screen(self) -> dict[str, int]:
         size = getattr(self.op.last_image, "size", None)
