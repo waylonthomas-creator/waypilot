@@ -347,7 +347,12 @@ def browser_get_elements(
         const tag = el.tagName.toLowerCase();
         const role = el.getAttribute('role') || '';
         const type = el.getAttribute('type') || '';
-        const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
+        const named = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+        const pic = el.querySelector('img[alt]');
+        const alt = el.getAttribute('aria-label') || el.getAttribute('title') || (pic ? pic.getAttribute('alt') : '');
+        // A select holds the text of all its options, and an icon button often only a number or a symbol.
+        const own = tag === 'select' ? '' : (el.innerText || '');
+        const text = ((/\\p{{L}}/u.test(own) ? own : '') || named || alt || own || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
         const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 100) : '';
         const hay = (text + ' ' + role + ' ' + type + ' ' + href).toLowerCase();
         if (filt && !hay.includes(filt)) continue;
