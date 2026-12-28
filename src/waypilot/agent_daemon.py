@@ -22,6 +22,7 @@ from typing import Any
 
 import httpx
 
+from waypilot import action_check
 from waypilot.browser_cdp import (
     browser_click,
     browser_fill,
@@ -629,6 +630,9 @@ class WarmAgentEngine:
         self._send_thinking_switch = not self.cfg.llm.thinking
         self._busy = False
         self._levels = LevelGuard()
+        self._was_action = False  # the previous request asked for an action
+        self._was_question = False  # and Waypilot answered it with a question
+        self._last_execute: bool | None = None
         self._level_reports: list[str] = []
         self._warm_npu()
         if self.cfg.control.dev_overlay:
@@ -1136,6 +1140,15 @@ class WarmAgentEngine:
                 self._levels.new_request(goal, from_voice)
                 self._level_reports = []
                 tools_used = 0
+                if self._last_execute is not None and self._last_execute != execute:
+                    # Results from a dry run would mislead the model about what is real now, and the reverse.
+                    self.messages = self.messages[:1]
+                    log_lines.append("  history cleared: dry run was switched")
+                self._last_execute = execute
+                wants_action = action_check.asks_for_action(goal, self._was_action, self._was_question)
+                self._was_action, self._was_question = wants_action, False
+                acted = False
+                reminder: dict[str, Any] | None = None
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
                 history_before = list(self.messages)
@@ -1144,6 +1157,7 @@ class WarmAgentEngine:
                     format_memory_context(),
                     "" if execute else DRY_RUN_NOTE,
                     VOICE_NOTE if from_voice else "",
+                    action_check.ACTION_NOTE if wants_action else "",
                 ) if p]
                 user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
                 self.messages.append({"role": "user", "content": user_content})
@@ -1170,6 +1184,15 @@ class WarmAgentEngine:
                         if not final_txt:
                             log_lines.append(f"[Turn {turn} | {llm_ms} ms] empty reply")
                             raise RuntimeError("the model gave no answer. Please try again.")
+                        if wants_action and not acted:
+                            if reminder is None and turn < turns_limit and not action_check.is_only_a_question(final_txt):
+                                log_lines.append(f"[Turn {turn} | {llm_ms} ms] answered without acting: {final_txt}")
+                                reminder = {"role": "user", "content": action_check.reminder(final_txt)}
+                                self.messages[-1] = reminder  # in place of the answer, which must not be copied later
+                                final_txt = ""
+                                continue
+                            final_txt = action_check.honest(final_txt, looked=tools_used > 0)
+                            self.messages[-1] = {"role": "assistant", "content": final_txt}
                         log_lines.append(f"[Turn {turn} | {llm_ms} ms] FINAL: {final_txt}")
                         break
 
@@ -1180,6 +1203,7 @@ class WarmAgentEngine:
                             raise Cancelled
                         result, img_b64 = self._run_tool_call(tc, log_lines)
                         tools_used += 1
+                        acted = acted or tc["function"]["name"] not in action_check.LOOKING
                         log_lines.append(f"  <- {result[:220]}{'...' if len(result) > 220 else ''}")
                         pretended = pretended or '"dry_run": true' in result
                         self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
@@ -1194,7 +1218,10 @@ class WarmAgentEngine:
                             parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
                         self.messages.append({"role": "user", "content": parts})
 
+                if reminder is not None:
+                    self.messages = [m for m in self.messages if m is not reminder]
                 finished = bool(final_txt)
+                self._was_question = final_txt.endswith("?")
                 if not finished:
                     final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
                     self.messages.append({"role": "assistant", "content": final_txt})
