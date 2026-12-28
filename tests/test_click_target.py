@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from waypilot import agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
+from waypilot import action_check, agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
 from waypilot.click_target import find, page_items, parse, screen_items
 from waypilot.xdna_vision_client import ScreenElement
 
@@ -262,6 +262,23 @@ def test_a_cross_closes_only_the_notice_it_stands_beside():
     assert guard.refusal("click_element", {"element_id": 4}, [notice, tab], (1000, 1000)) and guard.question.endswith("Shall I click it?")
 
 
+def test_the_model_gets_a_short_list(engine):
+    engine.script("There is no such icon here.")
+    engine.run_goal("click the heart icon", False)
+    listed = engine.seen[0][3]["content"]
+    assert "3 Log in @430,20" in listed and "4 (icon) @515,20" in listed
+    assert len(listed) < 0.5 * sum(len(e.to_compact_line()) + 1 for e in SCREEN)
+    assert click_target.short_page_list([{"id": 7, "tag": "a", "text": "Doc", "href": "/doc"}]).endswith("7 a: Doc")
+
+
+@pytest.mark.parametrize("reply,want", [
+    ("I can't see it.", True), ("There's no play button on this page.", True), ("The bell isn't visible.", True),
+    ("I didn't click it yet.", False), ("I clicked it.", False), ("Clicking it now, no problem.", False),
+])
+def test_says_it_is_not_there(reply, want):
+    assert action_check.says_it_is_not_there(reply) is want
+
+
 def test_choices_and_names_without_a_kind():
     sizes = [text(1, "Small", 10, 10), text(2, "Medium", 100, 10), text(3, "Large", 200, 10), text(4, "Index of Dolphin species", 10, 90)]
     assert [i.id for i in find(parse("choose large"), screen_items(sizes)).items] == [3]
@@ -273,7 +290,7 @@ def test_browser_back_button_uses_the_keyboard(engine, monkeypatch):
     engine.op.input.hold_key.return_value = MagicMock(action="hold_key", params={}, dry_run=True)
     assert engine.run_goal("click the back button", False)["final"] == "Dry run: I would press alt+left."
     monkeypatch.setattr(agent_daemon, "get_active_window", lambda: {"cls": "org.kde.konsole", "caption": "x"})
-    engine.script("I can't see one.", "I can't see one.")
+    engine.script("I can't see one.")
     engine.run_goal("click the back button", False)
     engine.op.input.hold_key.assert_called_once()
 
@@ -282,7 +299,7 @@ def test_missing_name_is_told_without_the_model(engine):
     assert engine.run_goal("click the gift card button", False)["final"] == 'I can\'t find "gift card" on this screen.'
     assert [m["role"] for m in engine.messages] == ["system"]
     for descriptive in ("click the search button", "click the second result", "click the video about cats"):
-        engine.script("I can't see it.", "I can't see it.")
+        engine.script("I can't see it.")  # not asked a second time
         assert engine.run_goal(descriptive, False)["final"] == "I can't see it."
 
 

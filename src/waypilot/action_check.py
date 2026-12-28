@@ -206,6 +206,12 @@ def dry_run_answer(steps: list[str], reply: str = "") -> str:
     return f"Dry run: I would {', then '.join(dict.fromkeys(steps))}. {without_done(reply)}".rstrip()
 
 
+def says_it_is_not_there(reply: str) -> bool:
+    """True for "I can't find that button". After a look, that is an answer and not a missing action."""
+    return bool(re.search(r"\b(can['’]?t|cannot|can not|don['’]?t|do not|couldn['’]?t|could not|didn['’]?t|did not) (see|find|locate|spot)\b|"
+                          r"\b(is|are|was|were)(n['’]t| not) (visible|there|present|shown|on (the|this))\b|\bthere(['’]s| is| are) no\b", reply, re.I))
+
+
 def is_only_a_question(reply: str) -> bool:
     return reply.rstrip().endswith("?") and len(re.findall(r"[.!?](?:\s|$)", reply)) == 1
 
