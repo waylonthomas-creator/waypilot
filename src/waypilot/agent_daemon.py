@@ -82,6 +82,8 @@ HISTORY_LOG_MAX_BYTES = 1_000_000
 NOT_ON_SCREEN = {"set_level", "remember_fact", "forget_fact", "save_workflow", "delete_workflow"}
 
 LLM_ATTEMPTS = 3
+LLM_SLOW_SECONDS = 6.0  # after this, say that the model is still busy
+LOOK_EXPIRES_SECONDS = 10.0  # after a longer wait, check that the screen is still the one that was looked at
 LLM_RESTART_SECONDS = 15.0  # how long to wait for a model server that crashed or restarts
 RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a malformed tool call
 SERVER_CRASHED = re.compile(r"data_loss|page fault|gpu|terminated|connection|disconnected|not (ready|loaded|running)|loading", re.I)
@@ -1111,8 +1113,12 @@ class WarmAgentEngine:
 
         worker = threading.Thread(target=_worker, daemon=True)
         worker.start()
+        slow_at: float | None = time.monotonic() + LLM_SLOW_SECONDS
         while worker.is_alive():
             worker.join(0.05)
+            if slow_at is not None and worker.is_alive() and time.monotonic() > slow_at:
+                slow_at = None
+                publish_toast("The AI model is taking longer than usual.", level="info", duration_s=30.0)
             late = time.monotonic() > self._deadline
             if worker.is_alive() and (late or self._stopped(execute)):
                 for sock in socks:
@@ -1144,7 +1150,7 @@ class WarmAgentEngine:
             if resp is not None and (not problem or time.monotonic() + wait > give_up):
                 return resp
             log_lines.append(f"  model server is not answering, trying again in {wait:.0f} s: {problem}")
-            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 2.0)
+            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 30.0)
             until = min(time.monotonic() + wait, self._deadline)
             while time.monotonic() < until:
                 if self._stopped(execute):
@@ -1383,6 +1389,14 @@ class WarmAgentEngine:
             boxes.update(find_crosses(image, (x1, y1 - 80, image.width, y2 + 80)))
         return [click_target.Item("×", 0, ((b[1] + b[3]) // 48, (b[0] + b[2]) // 2), b) for b in sorted(boxes)]
 
+    def _screen_moved_on(self) -> bool:
+        """Whether the screen now differs from the last look. If that cannot be told, it counts as changed."""
+        try:
+            now, _ms = self.op.capturer.capture()
+            return compute_frame_delta(self.op.last_image, now) > 0.01
+        except Exception:
+            return True
+
     def _middle_of_screen(self) -> dict[str, int]:
         size = getattr(self.op.last_image, "size", None)
         return {"x": size[0] // 2, "y": size[1] // 2} if isinstance(size, tuple) else {}
@@ -1617,6 +1631,9 @@ class WarmAgentEngine:
                     msg = self._ask_llm(execute, log_lines)
                     llm_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                     self.messages.append(msg)
+                    if llm_ms > LOOK_EXPIRES_SECONDS * 1000 and self._screen_moved_on():
+                        self._clicks.changed()
+                        log_lines.append("  the screen changed during the wait, so a click needs a new look")
 
                     tool_calls = msg.get("tool_calls") or []
                     if not tool_calls:

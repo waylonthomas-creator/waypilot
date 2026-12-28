@@ -1,6 +1,7 @@
 """A model server that crashes and restarts must not lose the request."""
 from __future__ import annotations
 
+import time
 from unittest.mock import MagicMock
 
 import httpx
@@ -68,3 +69,18 @@ def test_malformed_reply_is_still_retried_warmer(engine):
     engine.script(reply(500, "could not parse tool call"), reply(200, data=OK))
     assert engine.run_goal("what is this?", False)["final"] == "Hello."
     assert engine.temperatures[1] > engine.temperatures[0]
+
+
+def test_a_slow_answer_is_announced_once(real_actions, set_live, monkeypatch):
+    set_live("false")
+    monkeypatch.setattr(agent_daemon, "ThreeSpeedOperator", MagicMock())
+    monkeypatch.setattr(agent_daemon, "LocalVoiceTTS", MagicMock())
+    monkeypatch.setattr(agent_daemon, "get_window_context_line", lambda: "")
+    monkeypatch.setattr(agent_daemon, "LLM_SLOW_SECONDS", 0.05)
+    toast = MagicMock()
+    monkeypatch.setattr(agent_daemon, "publish_toast", toast)
+    eng = agent_daemon.WarmAgentEngine()
+    eng.http = MagicMock()
+    eng.http.post.side_effect = lambda *_a, **_k: time.sleep(0.4) or reply(200, data=OK)
+    assert eng.run_goal("what is this?", False)["final"] == "Hello."
+    assert sum("longer than usual" in str(c) for c in toast.call_args_list) == 1
