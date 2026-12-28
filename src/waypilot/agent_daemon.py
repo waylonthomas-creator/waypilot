@@ -25,7 +25,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from waypilot import action_check, click_target, corrections, quick_commands, screen_guard, sending, steps, timeline, trace
+from waypilot import action_check, click_target, corrections, quick_commands, screen_guard, sending, steps, timeline, trace, waiting
 from waypilot.bar_view import ANSWER, PROBLEM, QUESTION, answer_seconds
 from waypilot.browser_cdp import (
     browser_click,
@@ -97,6 +97,7 @@ FRONT_CHECK_S = 0.2  # how often a countdown looks whether the same window is in
 APP_START_S = 10.0  # how long the next step waits for an app or page to come to the front
 SETTLED_S = 0.35  # a page has loaded when nothing has changed for this long
 SETTLE_LIMIT_S = 4.0
+DRY_WAIT_S = 15.0
 
 LLM_ATTEMPTS = 3
 LLM_SLOW_SECONDS = 6.0  # after this, say that the model is still busy
@@ -114,6 +115,10 @@ VOICE_NOTE = (
     "[Voice] This request was transcribed from speech, so words can be misheard. Prefer the reading that "
     "matches an app, window or saved workflow name. If it still makes no sense, ask instead of acting."
 )
+
+
+def _spoken_time(seconds: float) -> str:
+    return f"{seconds / 60:.0f} minutes" if seconds >= 120 else f"{seconds:.0f} seconds"
 
 
 class OutOfTime(Exception):
@@ -158,6 +163,7 @@ Choose the fastest tool for each job:
    - Prefer `click_element(id)` whenever a cyan or green box's red dot sits on your target; otherwise read exact X from the top ruler and Y from the left ruler and call `click_xy(x, y)`.
    - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
+   - To wait for something (a download, a page, a button) -> `wait_for_text(text="Complete")`, or `gone=true` for words such as "Uploading" that go away. Use words that stand on the screen, and never call see_screen again and again instead.
    - Actions return `screen_changed` (`frame_delta`). If an action had `screen_changed: false` or "unclear" when you expected a reaction, call `see_screen` once. Click again only if the picture shows that the click did not work.
 7. DO ONLY WHAT WAS ASKED: decide quickly, and do not try unrelated tools. If no tool can do the request, say so at once.
 8. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
@@ -255,6 +261,22 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "region": {"type": "string", "enum": ["full", "taskbar", "top", "left_sidebar"], "default": "full"},
                     "include_ocr": {"type": "boolean", "default": True},
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "wait_for_text",
+            "description": "Wait until these words can be read on the screen, or with gone=true until they are gone. Look again before you click.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "A few words exactly as they stand on the screen"},
+                    "gone": {"type": "boolean", "default": False},
+                    "timeout_s": {"type": "number", "default": 120, "description": "At most 600"},
+                },
+                "required": ["text"],
             },
         },
     },
@@ -887,6 +909,55 @@ class WarmAgentEngine:
                 return "The screen changed while you had the mouse, so nothing was clicked. Please ask again."
         return None
 
+    def _wait_for_text(self, text: str, gone: bool, limit_s: float) -> dict[str, Any]:
+        """Watch the screen until these words are there, or gone. A new request or a stop ends the wait."""
+        if not click_target.key(text):
+            return {"ok": False, "error": "There are no words to wait for."}
+        window = get_active_window().get("id")
+        last: tuple[float | None, bool] | None = None
+
+        def seen() -> bool | None:
+            nonlocal last
+            stamp = self.op.screen_map.stamp()
+            if last is not None and stamp is not None and stamp == last[0]:
+                return last[1]
+            texts = self.op.screen_map.texts()
+            if texts is None:
+                last = None
+                return None
+            last = stamp, (waiting.lingers if gone else waiting.shows)(text, click_target.screen_items(texts, self._said))
+            return last[1]
+
+        def sure() -> bool:
+            """The window that was in front is still in front, or was closed. Otherwise something may cover the words."""
+            if not gone or window is None or get_active_window().get("id") == window:
+                return True
+            return all(w.get("id") != window for w in list_windows())
+
+        started = time.monotonic()
+        how = waiting.watch(seen, gone, limit_s, lambda: self._stopped(not self.op.input.dry_run), sure)
+        waited = time.monotonic() - started
+        self._deadline += waited
+        if how == "stopped":
+            raise Cancelled
+        if how == "yes":
+            return {"ok": True, "waited_s": round(waited, 1)}
+        why = {
+            "never": f'I never saw "{text}" on this screen, so I can\'t tell whether it is gone.',
+            "blind": "I can't see the screen at the moment.",
+            "late": f'I stopped waiting: after {_spoken_time(limit_s)}, "{text}" {"is still on the screen" if gone else "has not appeared"}.',
+        }[how]
+        return {"ok": False, "error": why}
+
+    def _wait_step(self, wait: waiting.Wait, log_lines: list[str]) -> str:
+        """Carry out "wait until Save appears" and word the answer."""
+        tc = self._tool_call("wait_for_text", {"text": wait.name, "gone": wait.gone, "timeout_s": waiting.LIMIT_S, "asked": True})
+        result, _img = self._run_tool_call(tc, log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        data = json.loads(result)
+        self._failed = not data.get("ok")
+        return str(data.get("error") or f'"{wait.name}" {"is gone" if wait.gone else "is there"}.')
+
     def _front(self) -> dict[str, Any]:
         """The window that keys go to. In a dry run, the one that an earlier step would have opened."""
         return self._assumed_front or get_active_window()
@@ -1019,6 +1090,8 @@ class WarmAgentEngine:
             self._typed = True
         if name in ("see_screen", "zoom_region", "get_screen_state") and not failed:
             self._clicks.saw_screen()
+        elif name == "wait_for_text":
+            self._clicks.changed()  # what was seen before the wait is out of date
         elif name == "browser_get_elements":
             self._clicks.saw_page(json.loads(result).get("elements") or [], args.get("tab_query"))
         elif name not in action_check.LOOKING | NOT_ON_SCREEN and not (name == "browser_fill" and not _to_bool(args.get("press_enter"))):
@@ -1072,6 +1145,12 @@ class WarmAgentEngine:
             include_ocr = _to_bool(args.get("include_ocr"), True)
             summary, b64 = _render_som_image(self.op, region, include_ocr=include_ocr)
             return summary, b64
+
+        if name == "wait_for_text":
+            limit = min(waiting.LIMIT_S, max(1.0, float(args.get("timeout_s") or 120.0)))
+            if self.op.input.dry_run and not args.get("asked"):
+                limit = min(limit, DRY_WAIT_S)  # the model's earlier steps did not happen, so it may wait in vain
+            return json.dumps(self._wait_for_text(str(args["text"]), _to_bool(args.get("gone")), limit)), None
 
         if name == "zoom_region":
             summary, b64 = _render_zoom_image(
@@ -1472,6 +1551,8 @@ class WarmAgentEngine:
 
     def _quick_command(self, goal: str, log_lines: list[str]) -> str | None:
         """Carry out an exact, unambiguous command without the model. The same tools, so the same checks apply."""
+        if (wait := waiting.parse(goal)) is not None:
+            return self._wait_step(wait, log_lines)
         volume = self._levels.confirmed_volume()
         if volume is not None and action_check.is_bare_yes(goal):
             tool, args = "set_level", {"setting": "volume", "percent": volume}
@@ -1562,6 +1643,8 @@ class WarmAgentEngine:
 
     def _is_step(self, text: str) -> bool:
         """True if this part of a sentence is a complete command that needs no model."""
+        if waiting.parse(text) is not None:
+            return True
         if quick_commands.parse_level(text) or quick_commands.parse_screen(text) or quick_commands.parse_visit(text):
             return True
         if self._app(text) is not None:
@@ -1576,7 +1659,7 @@ class WarmAgentEngine:
 
         Returns None if this is a single command, or if the model must do the rest, which is then in self._rest.
         """
-        first, rest = steps.leading(goal, self._is_step)
+        first, rest = steps.leading(waiting.in_order(goal), self._is_step)
         early = [e for e in self._early if e["utterance"] == self._utterance] if self._utterance else []
         self._early = []
         todo = [*first, rest] if rest else first
@@ -1584,6 +1667,8 @@ class WarmAgentEngine:
             return None
         finals: list[str] = []
         known_site = before = ""
+        pretended = False  # in a dry run, a wait for something that an earlier step would have caused
+        front_before: Any = None  # the window in front when a wait began
         for i, step in enumerate(todo):
             if self._stopped(not self.op.input.dry_run):
                 raise Cancelled
@@ -1608,10 +1693,22 @@ class WarmAgentEngine:
                 step, known_site = quick_commands.search_on(step, known_site), ""
             self._new_request(step, from_voice)
             self._level_reports, self._failed = [], False
-            if before and not self._ready_for(before):
+            wait = waiting.parse(step)
+            if wait and before and self.op.input.dry_run:
+                finals.append(action_check.dry_run_answer([action_check.would_do("wait_for_text", {"text": wait.name, "gone": wait.gone})]))
+                pretended, before = True, step
+                continue
+            # Words such as "Uploading" may be gone before the screen settles.
+            at_once = wait is not None and wait.gone and click_target.parse(before) is not None
+            if before and not at_once and not self._ready_for(before):
                 finals.append(f"\"{before.strip(' .').capitalize()}\" took too long, so I did not do the rest.")
                 self._failed = True
                 break
+            if front_before is not None and get_active_window().get("id") != front_before and quick_commands.act_call(step, {"cls": "browser", "caption": ""}):
+                finals.append(f'Another window came to the front while I waited, so I have not done the rest: "{" and ".join(todo[i:]).strip(" .")}".')
+                self._failed = True
+                break
+            front_before = get_active_window().get("id") if wait else None  # the steps after this one may change the window
             if quick_commands.presses_enter(following) and (words := quick_commands.typed_text(step)):
                 window = self._front()
                 if quick_commands.TERMINAL.search(str(window.get("cls") or "")):
@@ -1620,7 +1717,7 @@ class WarmAgentEngine:
                     finals.append(self._ask_to_run(words, window))
                     break
             final = self._quick_command(step, log_lines)
-            if final is None and self._assumed_front is not None and (target := click_target.parse(step)) is not None and not target.opening:
+            if final is None and (pretended or self._assumed_front is not None) and (target := click_target.parse(step)) is not None and not target.opening:
                 final = action_check.dry_run_answer([f"look for what to click: {step.strip(' .')}"])  # it is not on the screen now
             if final is None:
                 final = self._click(step, log_lines)
@@ -1628,7 +1725,7 @@ class WarmAgentEngine:
                 self._rest, self._done_before = " and then ".join(todo[i:]), finals
                 return None
             self._last_step = step
-            if final.endswith("?") and following:
+            if (final.endswith("?") or (wait and self._failed)) and following:
                 finals.append(f'I have not done the rest yet: "{" and ".join(todo[i + 1:]).strip(" .")}".')
             finals.append(final)
             if final.endswith("?") or self._failed:
