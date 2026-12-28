@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 QUESTION = "I can't find that on this screen. Shall I look on the other one?"
+OFFER = "Shall I look on the other one?"  # how QUESTION ends
 REFUSED = (
     "Not switched: the user did not ask for another screen. Look again on this one, for example with zoom_region or by "
     "scrolling. If it is not here, say that you cannot find it on this screen and ask whether to look on the other one."
@@ -36,6 +37,12 @@ def requested_monitor(request: str) -> str:
     if len(named) == 1:
         return named[0]
     return "other" if named or _OTHER.search(request) else ""
+
+
+def without_screen(request: str) -> str:
+    """The request without "on the TV" or "on the other monitor" at its end."""
+    kind = rf"(?:(?:{_BUILT_IN}|{_EXTERNAL}|{_HDMI})(?: {_SCREEN})?|(?:other|second|another|different) {_SCREEN})"
+    return re.sub(rf"\s+{_BEFORE}{kind}\W*$", "", request, flags=re.I)
 
 
 def offers_other_screen(reply: str) -> bool:
@@ -72,6 +79,10 @@ class ScreenGuard:
         named = requested_monitor(self._request)
         # The model's own choice only counts if the user's words leave it open.
         return (wanted if named == "other" and wanted.strip() else named) if named else ""
+
+    def may_offer(self) -> bool:
+        """False if this request already moved to the other screen."""
+        return not self._switched
 
     def record_switch(self) -> None:
         self._switched = True
