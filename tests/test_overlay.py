@@ -177,3 +177,19 @@ def test_when_the_overlay_may_move():
     assert may_move(state, state["toast"]["ts"] + 1) and not may_move(state, state["toast"]["ts"] + 6)
     control_bus.publish_toast("Not found", level="danger")
     assert not may_move(control_bus.read_overlay(), state["toast"]["ts"] + 1)
+
+
+def test_the_spot_asked_about_is_marked_only_while_the_question_is_open(monkeypatch):
+    app = make_app(monkeypatch)
+    spot = {"id": 1, "kind": "object", "label": "this one?", "x1": 1868, "y1": 68, "x2": 1932, "y2": 132, "cx": 1900, "cy": 100}
+    marks = {"region": "question", "screen_w": 2560, "screen_h": 1600, "expires_at": 120.0, "items": [spot]}
+
+    def drawn(now=100.0, asking=True, hidden_until=0.0):
+        app._state = {"now": now, "asking": asking, "dev_boxes": marks, "dev_boxes_hidden_until": hidden_until}
+        cr = MagicMock()
+        app._on_draw(None, cr, 1280, 800)
+        assert not cr.show_text.called and not cr.rectangle.called
+        return [c.args[:2] for c in cr.arc.call_args_list]
+
+    assert set(drawn()) == {(950.0, 50.0)}
+    assert not drawn(asking=False) and not drawn(now=121.0) and not drawn(hidden_until=100.2)
