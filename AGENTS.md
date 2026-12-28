@@ -9,14 +9,14 @@ Both agents may work on Waypilot. Before starting, read this file on the latest 
 - **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-28 UTC · Claude · PR 7, `claude/project-thread-hj6xng` · based on `bb9ff34`
+### Current handoff · 2026-12-28 UTC · Antigravity · `claude/project-thread-0ywj6l` (local, ahead of PR 7 `origin/claude/project-thread-hj6xng`) · based on `e2da2dc`
 
-- **Added** — Spoken "type ... and press enter" is read back in a countdown before it is sent (`sending.py`, `_count_down()`, overlay key `countdown`). A terminal asks first, for typed requests and the model too (`_enter_in_terminal()`). `waypilot trace on` writes the full trace that `d7605cd` took out of the logs (`trace.py`, off by default). Fields and dropdowns are clicked instead of their labels.
-- **Fixed** — Toshy's virtual keyboard no longer counts as a mouse, text is not typed letter by letter, "go to YouTube" works when Chrome installed YouTube as an app, "open a new tab" works inside a sentence, parts of a screen are read at the same size as the whole.
-- **Codex's work** — Reviewed `3f5400a`, `d7605cd`, `0e80eaa`, `6ff996f`: nothing undone. The tab title check now ignores a leading unread count. Continuous preview still never acts; keep that boundary.
-- **After the second machine test** — The countdown starts when the microphone delivers sound, any short phrase cancels (base.en writes "stop" as "top"), and without a working microphone, or when it hears any words that are neither a cancel nor a yes, it asks "Shall I send it?". Dropdowns: 214 of 216 on rendered test pages hit the box, none hit a wrong one.
-- **Checks** — Whole test suite, real OCR on a rendered test page, the bar drawn with GTK under Xvfb. **Not tested:** a spoken "cancel" into the real microphone, and this last change on the machine.
-- **Next decision** — Try the countdown by voice with the owner in dry run, then integrate.
+- **Fixed (tests)** — `tests/conftest.py` now stubs `hands.evdev.list_devices` to `[]` in `private_state`, fixing a real-hardware leak where moving the physical mouse caused `tests/test_dry_run.py::test_daemon_goal[hold_key-live]` and `[run_reflex_procedure-live]` to stall and fail. Added a regression test in `tests/test_dry_run.py`.
+- **Refactored** — Split `src/waypilot/agent_daemon.py` (2,455 → 1,301 lines) into focused modules without changing behavior or breaking test monkeypatches: `tool_schemas.py` (prompt + OpenAI tool schemas), `agent_clicks.py` (`ClickMixin`), `agent_steps.py` (`StepsMixin`), and `agent_ipc.py` (Unix socket client/server).
+- **Docs** — Refreshed `SETUP_SUMMARY.md` to match current hotkeys (`⌃⌥U` resume, Copilot key, `⌃⌥D`), 39 MCP tools, dry-run switch, tracing, and the modular file layout.
+- **Preserved** — All prior Claude PR 7 work (`e2da2dc`), Codex's preview/privacy work (`3f5400a`..`6ff996f`), and separate `waypilot-codex` (`codex/speaker-preview`) worktree untouched; no branches deleted, no services restarted, `live_execute = false` untouched.
+- **Checks** — Full `pytest -q` suite (960 tests). **Not tested:** live desktop services or spoken countdown with the real microphone.
+- **Next decision** — Try the PR 7 spoken countdown in dry run with the owner, decide whether to push/merge this refactor into PR 7 & `main`, integrate or keep `codex/speaker-preview`, and approve stale branch cleanup.
 
 ## The goal
 
