@@ -91,6 +91,16 @@ Brightness and volume change only if the request names them, and a spoken reques
 
 Speech that is silent, unclear or impossibly long for the clip is not acted on. `journalctl --user -u waypilot-hotkeys` shows the level, clipping and confidence of each recording. Past runs are in `~/.cache/waypilot/agent_history.log`.
 
+## Speed
+
+- **It starts while you talk.** "Open Chrome and ..." opens Chrome before you finish the sentence. Only opening or switching to a known app starts early, and only after two readings of your voice agree. Everything else waits until you let go. Turn it off with `act_while_talking = false` under `[voice]`.
+- **Several steps in one sentence.** "Open Dolphin and go to youtube.com and scroll down" runs step by step, without the language model wherever each step is an exact command: apps, websites, "search YouTube for ...", scrolling, tabs, single keys and "type ...". The model gets only what is left.
+- **Corrections.** Say "no, I meant Firefox" or "no, the other one".
+- **Your hands come first.** While you move the mouse, Waypilot waits, then goes on. If the screen changed in between, it does not click. It never presses keys after such a pause.
+- **The screen is read while you speak**, and afterwards only the parts that changed are read again. Nothing is read while Waypilot is idle.
+
+`waypilot race` times the same five tasks by hand and by voice. `scripts/measure_listen_ahead.py` checks with synthetic speech how early a step starts.
+
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
 
 - **Copilot key** — The main shortcut: hold it to talk and release it to send, or tap it to open the type box

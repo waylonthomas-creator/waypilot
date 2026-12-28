@@ -25,7 +25,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from waypilot import action_check, click_target, quick_commands, screen_guard
+from waypilot import action_check, click_target, corrections, quick_commands, screen_guard, steps, timeline
 from waypilot.bar_view import ANSWER, PROBLEM, QUESTION, answer_seconds
 from waypilot.browser_cdp import (
     browser_click,
@@ -62,10 +62,11 @@ from waypilot.desktop_ops import (
     wrong_window,
 )
 from waypilot.flm_vision_client import FlmVisionClient
+from waypilot.hands import Hands
 from waypilot.level_guard import LevelGuard
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
 from waypilot.monitors import switch_monitor
-from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
+from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool, make_screen_map
 from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
 from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
 from waypilot.system_info import system_info
@@ -80,6 +81,12 @@ HISTORY_LOG_MAX_BYTES = 1_000_000
 
 # Actions after which the numbers and positions seen before are still right.
 NOT_ON_SCREEN = {"set_level", "remember_fact", "forget_fact", "save_workflow", "delete_workflow"}
+
+# Tools that move the pointer or press keys, and so must wait while the user has the mouse.
+HANDS_ON = {"click_element", "click_xy", "drag", "scroll", "hold_key", "paste_text", "type_text", "run_reflex_procedure"}
+APP_START_S = 10.0  # how long the next step waits for an app or page to come to the front
+SETTLED_S = 0.35  # a page has loaded when nothing has changed for this long
+SETTLE_LIMIT_S = 4.0
 
 LLM_ATTEMPTS = 3
 LLM_RESTART_SECONDS = 15.0  # how long to wait for a model server that crashed or restarts
@@ -631,6 +638,8 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
 class WarmAgentEngine:
     """Maintains warm NPU/PipeWire/HTTP connections and rolling conversation memory."""
 
+    _utterance = ""  # what the voice service calls the sentence that this request comes from
+
     def __init__(self) -> None:
         self.cfg = load_config()
         self.op = ThreeSpeedOperator(
@@ -661,6 +670,16 @@ class WarmAgentEngine:
         self._before_question: list[dict[str, Any]] | None = None  # the history before that request
         self._last_execute: bool | None = None
         self._level_reports: list[str] = []
+        self.op.screen_map = make_screen_map(self.op)
+        self._hands = Hands()
+        self._early: list[dict[str, Any]] = []  # steps done while the user was still speaking: {utterance, step, final}
+        self._last_step = ""  # the last command that was carried out, for "no, I meant Firefox"
+        self._last_click: tuple[click_target.Target, tuple[int, int]] | None = None
+        self._from_voice = False
+        self._failed = False  # the step that just ran did not work
+        self._assumed_front: dict[str, Any] | None = None  # in a dry run, the window that an earlier step would have opened
+        self._rest = ""  # what is left of a sentence for the model, after the steps that needed no model
+        self._done_before: list[str] = []
         self._warm_npu()
         if self.cfg.control.dev_overlay:
             set_dev_overlay(True, clear_boxes=False)
@@ -702,6 +721,53 @@ class WarmAgentEngine:
             self._cancel_event.set()
         self.tts.stop_speaking()
 
+    def listen(self, on: bool) -> None:
+        """The user is speaking: read the screen now, so that it is known when they finish."""
+        if on:
+            self.op.screen_map.watch(60.0)
+        else:
+            self.op.screen_map.stop()
+
+    def run_early(self, step: str, utterance: str, execute: bool) -> dict[str, Any]:
+        """Open or switch to an app that the user has named, while they are still speaking.
+
+        Only this is allowed on an unfinished sentence, because it destroys nothing and is easily undone.
+        """
+        execute = execute and live_execution_allowed()
+        parsed = quick_commands.parse_app(step)
+        known = parsed is not None and quick_commands.find_app(parsed[0], APP_ALIASES, _scan_desktop_entries)
+        if parsed is None or not known or not utterance or (execute and is_emergency_stopped()):
+            return {"ok": False, "error": "not a step to start early"}
+        cancel = self._supersede()
+        with self._run_lock:
+            if cancel.is_set():
+                return {"ok": False, "error": "replaced"}
+            self._active_cancel, self._busy = cancel, True
+            log_lines = [f"[Waypilot] early step={step!r} execute={execute}"]
+            try:
+                self.op.input.dry_run = not execute
+                self._utterance = utterance
+                self._new_request(step, from_voice=True)
+                self._level_reports, self._failed = [], False
+                history = list(self.messages)
+                final = self._quick_command(step, log_lines)
+                self.messages = history  # the finished sentence is what counts
+                if final is None or self._failed:
+                    return {"ok": False, "error": "left for later"}
+                self._early.append({"utterance": utterance, "app": parsed[0], "final": final})
+                log_lines.append(f"EARLY: {final}")
+                return {"ok": True, "final": final}
+            finally:
+                self._busy = False
+                self._write_logs(log_lines)
+
+    def _new_request(self, goal: str, from_voice: bool) -> None:
+        """Every guard judges the words of the step that is about to run."""
+        self._levels.new_request(goal, from_voice)
+        self._closing.new_request(goal)
+        self._screens.new_request(goal)
+        self._clicks.new_request(goal, action_check.is_bare_yes)
+
     def stop_tts(self) -> None:
         self.tts.stop_speaking()
 
@@ -741,12 +807,49 @@ class WarmAgentEngine:
                 self._level_reports.append(res["report"])
         return res
 
+    def _wait_for_hands(self, name: str, args: dict[str, Any]) -> str | None:
+        """Wait while the user has the mouse. Returns why the action must not go ahead after that, or None."""
+        spot = self._spot_of(name, args)
+        before = self._picture_at(*spot) if spot else None
+        start = time.monotonic()
+
+        def _say() -> None:
+            publish_toast("You have the mouse. I'll go on when you let go.", duration_s=60.0)
+
+        if not self._hands.wait(lambda: self._stopped(True), _say):
+            return None
+        self._deadline += time.monotonic() - start
+        if self._stopped(True):
+            raise Cancelled
+        publish_toast(action_check.step_text(name, args), duration_s=30.0)
+        if name in ("hold_key", "run_reflex_procedure"):
+            return "You took the mouse, so I stopped before pressing any keys. Please ask again if you still want it."
+        if spot and before is not None:
+            frame = self.op.capturer._try_pipewire_shm()
+            now = self._picture_at(*spot, frame[0]) if frame else None
+            if now is None or now.shape != before.shape or np.abs(now - before).mean() > 12:
+                return "The screen changed while you had the mouse, so nothing was clicked. Please ask again."
+        return None
+
+    def _spot_of(self, name: str, args: dict[str, Any]) -> tuple[int, int] | None:
+        if name == "click_element":
+            return next(((e.cx, e.cy) for e in self.op.last_elements if e.id == int(args["element_id"])), None)
+        if name == "drag":
+            return int(args["x1"]), int(args["y1"])
+        return (int(args["x"]), int(args["y"])) if name == "click_xy" else None
+
     def _dispatch(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
         if name in ("click_element", "click_xy", "drag", "browser_click", "browser_fill", "run_reflex_procedure"):
             if (why := self._clicks.refusal(name, args, self.op.last_elements, getattr(self.op.last_image, "size", (1, 1)))) is not None:
                 return json.dumps({"ok": False, "error": why}), None
             if name.startswith("browser_") and not args.get("tab_query"):
                 args["tab_query"] = self._clicks.page_tab  # the numbers belong to the page that was looked at
+        if name in HANDS_ON and not self.op.input.dry_run and (why := self._wait_for_hands(name, args)) is not None:
+            return json.dumps({"ok": False, "error": why}), None
+        if name == "scroll" and self.op.input.frame is None:
+            self.op.input.frame = read_stream_frame()
+        if name not in action_check.LOOKING:
+            timeline.note(self._utterance, "act", tool=name)
         result, image = self._dispatch_checked(name, args)
         failed = '"error"' in result[:200] and name != "browser_get_elements"
         if name in ("see_screen", "zoom_region", "get_screen_state") and not failed:
@@ -1191,6 +1294,8 @@ class WarmAgentEngine:
         publish_toast(action_check.step_text(fn, args), duration_s=30.0, dry_run=self.op.input.dry_run)
         try:
             return self._dispatch(fn, args)
+        except Cancelled:
+            raise
         except KeyError as ex:
             return json.dumps({"error": f"Missing or unknown value: {ex}"}), None
         except Exception as ex:
@@ -1205,12 +1310,18 @@ class WarmAgentEngine:
             tool, args = "set_level", level
         elif (screen := quick_commands.parse_screen(goal)) and len(get_outputs()) > 1:
             tool, args = "switch_monitor", {"monitor": screen}
+        elif (visit := self._visit(goal)) is not None:
+            if visit[1] and re.search(rf"\b{re.escape(visit[1])}\b", format_memory_context(), re.I):
+                return None
+            tool, args = "open_url", {"url": visit[0]}
         elif (parsed := quick_commands.parse_app(goal)) is not None:
             if re.search(rf"\b{re.escape(parsed[0])}\b", format_memory_context(), re.I):
                 return None  # the user has told Waypilot something about this name
             call = quick_commands.app_call(goal, APP_ALIASES, _scan_desktop_entries, list_windows)
             if call is None:
                 return None
+            tool, args = call
+        elif (call := self._act_call(goal)) is not None:
             tool, args = call
         else:
             return None
@@ -1220,16 +1331,18 @@ class WarmAgentEngine:
         log_lines.append(f"  <- {result[:220]}")
         failures = action_check.Failures()
         failures.add_result(tool, result, self._levels.question if tool == "set_level" else "")
+        self._failed = '"error"' in result or '"ok": false' in result
         if '"dry_run": true' in result:
             final = action_check.dry_run_answer([action_check.would_do(tool, args)])
         elif self._level_reports:
             final = " ".join(self._level_reports)
         else:
-            done = {"switch_monitor": f"Now watching {json.loads(result).get('watching') or 'the other screen'}.", "launch_app": "Opening {}.", "focus_window": "Switched to {}."}.get(tool, "Done.").format(str(args.get("query", "")).title())
+            done = {"switch_monitor": f"Now watching {json.loads(result).get('watching') or 'the other screen'}.", "launch_app": "Opening {}.", "focus_window": "Switched to {}."}.get(tool, "").format(str(args.get("query", "")).title())
+            done = done or quick_commands.done_text(tool, args)
             if '"verified": false' in result:
                 done = done.replace("Switched to", "I asked KDE to switch to")
             final = failures.correct(done)
-            if final != done and tool not in ("set_level", "switch_monitor"):
+            if final != done and tool not in ("set_level", "switch_monitor") and self._hands_free(result):
                 log_lines.append("  left to the model")
                 return None
         # The model sees this like a call of its own, so that "a bit more" works afterwards.
@@ -1240,6 +1353,138 @@ class WarmAgentEngine:
             {"role": "assistant", "content": final},
         ]
         return final
+
+    @staticmethod
+    def _visit(goal: str) -> tuple[str, str] | None:
+        """The website that the user names, unless an installed app has that name."""
+        parsed = quick_commands.parse_app(goal)
+        if parsed and quick_commands.find_app(parsed[0], APP_ALIASES, _scan_desktop_entries):
+            return None
+        return quick_commands.parse_visit(goal)
+
+    @staticmethod
+    def _hands_free(result: str) -> bool:
+        """False if the step was left undone because the user took the mouse. The model must not do it after all."""
+        return "had the mouse" not in result and "took the mouse" not in result
+
+    def _act_call(self, goal: str) -> tuple[str, dict[str, Any]] | None:
+        """Scrolling, searching, keys and typing. Windows are only looked up if the words can mean one of these."""
+        if (call := quick_commands.act_call(goal, None)) is None:
+            if quick_commands.act_call(goal, {"cls": "browser", "caption": ""}) is None:
+                return None
+            front = self._assumed_front or self._front_window([w for w in list_windows() if not w.get("minimized")])
+            if front is None or not front.get("active", True):
+                return None  # keys would go to a window on the other screen
+            call = quick_commands.act_call(goal, front)
+        if call is not None and call[0] == "scroll" and (frame := read_stream_frame()) is not None:
+            self.op.input.frame = frame
+            call[1].update(x=frame.width // 2, y=frame.height // 2)
+        return call
+
+    def _is_step(self, text: str) -> bool:
+        """True if this part of a sentence is a complete command that needs no model."""
+        if quick_commands.parse_level(text) or quick_commands.parse_screen(text) or quick_commands.parse_visit(text):
+            return True
+        if (parsed := quick_commands.parse_app(text)) is not None:
+            return bool(quick_commands.find_app(parsed[0], APP_ALIASES, _scan_desktop_entries))
+        if quick_commands.act_call(text, {"cls": "browser", "caption": ""}) is not None:
+            return True
+        target = click_target.parse(text)
+        return target is not None and target.literal and not target.exact and not target.opening
+
+    def _take_steps(self, goal: str, from_voice: bool, log_lines: list[str]) -> str | None:
+        """Carry out "open Chrome and go to youtube.com" step by step.
+
+        Returns None if this is a single command, or if the model must do the rest, which is then in self._rest.
+        """
+        first, rest = steps.leading(goal, self._is_step)
+        early = [e for e in self._early if e["utterance"] == self._utterance] if self._utterance else []
+        self._early = []
+        todo = [*first, rest] if rest else first
+        if len(todo) < 2 and not early:
+            return None
+        finals: list[str] = []
+        known_site = before = ""
+        for i, step in enumerate(todo):
+            if self._stopped(not self.op.input.dry_run):
+                raise Cancelled
+            parsed = quick_commands.parse_app(step)
+            if early and parsed and parsed[0] == early[0]["app"]:
+                finals.append(early.pop(0)["final"])
+                log_lines.append(f"  {step!r} was done while the user was speaking")
+                self._assume_front(step)
+                before = step
+                continue
+            if early:  # the finished sentence says something else
+                finals += [f"{e['final']} That was a mishearing." for e in early]
+                early = []
+            visit = self._visit(step)
+            following = todo[i + 1] if i + 1 < len(todo) else ""
+            if visit and visit[1] and quick_commands.searches_here(following) and quick_commands.SITES[visit[1]][1]:
+                known_site = visit[1]  # the results page is one step instead of two
+                continue
+            if known_site:
+                step, known_site = quick_commands.search_on(step, known_site), ""
+            self._new_request(step, from_voice)
+            self._level_reports, self._failed = [], False
+            if before and not self._ready_for(before):
+                finals.append(f"\"{before.strip(' .').capitalize()}\" took too long, so I did not do the rest.")
+                self._failed = True
+                break
+            final = self._quick_command(step, log_lines)
+            if final is None and self._assumed_front is not None and (target := click_target.parse(step)) is not None and not target.opening:
+                final = action_check.dry_run_answer([f"look for what to click: {step.strip(' .')}"])  # it is not on the screen now
+            if final is None:
+                final = self._click(step, log_lines)
+            if final is None:
+                self._rest, self._done_before = " and then ".join(todo[i:]), finals
+                return None
+            self._last_step = step
+            if final.endswith("?") and following:
+                finals.append(f'I have not done the rest yet: "{" and ".join(todo[i + 1:]).strip(" .")}".')
+            finals.append(final)
+            if final.endswith("?") or self._failed:
+                break
+            self._assume_front(step)
+            before = step
+        return action_check.join_answers(finals)
+
+    def _assume_front(self, step: str) -> None:
+        if not self.op.input.dry_run:
+            return
+        if (parsed := quick_commands.parse_app(step)) is not None:
+            ids = sorted(quick_commands.find_app(parsed[0], APP_ALIASES, _scan_desktop_entries))
+            self._assumed_front = {"cls": ids[0] if ids else parsed[0], "caption": ""}
+        elif quick_commands.parse_visit(step) is not None:
+            self._assumed_front = {"cls": "google-chrome", "caption": ""}
+
+    def _ready_for(self, before: str) -> bool:
+        """Wait until the step before has had its effect. Clicking or typing too soon would hit the old window."""
+        if self.op.input.dry_run:
+            return True
+        parsed = quick_commands.parse_app(before)
+        call = quick_commands.act_call(before, {"cls": "browser", "caption": ""})
+        opens_page = quick_commands.parse_visit(before) is not None or (call is not None and call[0] == "open_url")
+        if parsed or opens_page:
+            ids = quick_commands.find_app(parsed[0], APP_ALIASES, _scan_desktop_entries) if parsed else set()
+            deadline = time.monotonic() + APP_START_S
+            while True:
+                active = next((str(w.get("cls", "")).lower() for w in list_windows() if w.get("active")), "")
+                if active and (active in ids or (opens_page and quick_commands.BROWSER.search(active))):
+                    break
+                if time.monotonic() > deadline or self._stopped(True):
+                    return False
+                time.sleep(0.05)
+        elif call is None and click_target.parse(before) is None:
+            return True  # a level or another screen changes nothing that the next step depends on
+        started = time.monotonic()
+        while time.monotonic() - started < SETTLE_LIMIT_S and not self._stopped(True):
+            stamp = self.op.capturer.frame_stamp()
+            quiet = time.time() - stamp if stamp is not None else SETTLED_S
+            if quiet >= SETTLED_S and time.monotonic() - started >= (1.0 if opens_page else 0.15):
+                break
+            time.sleep(0.05)
+        return True
 
     @staticmethod
     def _front_window(windows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1373,6 +1618,25 @@ class WarmAgentEngine:
         label = (item.label if item.aim(found.name) is None else found.name)[:60]
         return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
 
+    def _click_other(self, goal: str, log_lines: list[str]) -> str | None:
+        """"No, the other one": the next thing with the same name as what was just clicked."""
+        if self._last_click is None or self._was_question or not corrections.other_one(goal):
+            return None
+        target, (x, y) = self._last_click
+        result, img = self._run_tool_call(self._tool_call("see_screen", {"region": "full"}), log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        if not img:
+            return None
+        found = click_target.find(target, click_target.screen_items(self.op.last_elements, self._clicks.said))
+        others = [i for i in found.items if i.bbox and not (i.bbox[0] <= x <= i.bbox[2] and i.bbox[1] <= y <= i.bbox[3])]
+        if not others:
+            return f'I don\'t see another "{target.words}" on this screen.'
+        after = [i for i in others if i.bbox and (i.bbox[1], i.bbox[0]) > (y, x)]
+        item = (after or others)[0]
+        self._clicks.target = target
+        tc = self._tool_call("click_element", {"element_id": item.id})
+        return self._finish(goal, tc, log_lines, f'I clicked the other "{item.label[:60]}".', item.label[:60])
+
     def _crosses(self, target: click_target.Target, items: list[click_target.Item]) -> list[click_target.Item]:
         """Drawn crosses beside the words of a notice."""
         image = self.op.last_image
@@ -1413,8 +1677,8 @@ class WarmAgentEngine:
             args["double"] = True
         return self._finish(goal, self._tool_call("click_xy", args), log_lines, "I clicked it.")
 
-    def _picture_at(self, x: int, y: int) -> np.ndarray | None:
-        image = self.op.last_image
+    def _picture_at(self, x: int, y: int, image: Image.Image | None = None) -> np.ndarray | None:
+        image = image if image is not None else self.op.last_image
         if not isinstance(image, Image.Image):
             return None
         return np.asarray(image.crop((x - 30, y - 30, x + 30, y + 30)).convert("L"), dtype=np.float32)
@@ -1440,6 +1704,11 @@ class WarmAgentEngine:
         log_lines.append(f"  <- {result[:220]}")
         failures = action_check.Failures()
         failures.add_result(tool, result)
+        data = json.loads(result)
+        self._failed = bool(data.get("error"))
+        if tool in ("click_element", "click_xy") and not self._failed and self._clicks.target is not None:
+            spot = (data.get("x", args.get("x")), data.get("y", args.get("y")))
+            self._last_click = (self._clicks.target, (int(spot[0]), int(spot[1]))) if None not in spot else None
         if '"dry_run": true' in result:
             final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label or args.get("label")})])
         else:
@@ -1468,7 +1737,14 @@ class WarmAgentEngine:
         """Handle the few requests that must not depend on the model. Returns None for all others."""
         before, was_question, own = self._before_question, self._was_question, self._own_question
         history = list(self.messages)
-        if (final := self._quick_command(goal, log_lines) or self._click(goal, log_lines)) is not None:
+        final = self._take_steps(goal, self._from_voice, log_lines)
+        if final is None and self._rest:
+            return None
+        if final is None:
+            final = self._click_other(goal, log_lines) or self._quick_command(goal, log_lines) or self._click(goal, log_lines)
+            if final is not None and not (action_check.is_bare_yes(goal) or corrections.other_one(goal)):
+                self._last_step = goal
+        if final is not None:
             self._was_action = True
             self._was_question = self._own_question = final.endswith("?")
             self._before_question = history if self._was_question else None
@@ -1502,7 +1778,8 @@ class WarmAgentEngine:
             self.messages = list(before)  # the question is settled, so it must not influence the next command
         return final
 
-    def run_goal(self, goal: str, execute: bool, max_turns: int | None = None, from_voice: bool = False) -> dict[str, Any]:
+    def run_goal(self, goal: str, execute: bool, max_turns: int | None = None, from_voice: bool = False,
+                 utterance: str = "") -> dict[str, Any]:
         execute = execute and live_execution_allowed()
         # Interrupt any previous task and spoken TTS immediately
         cancel = self._supersede()
@@ -1546,10 +1823,15 @@ class WarmAgentEngine:
                     self._was_action = self._was_question = self._own_question = False
                     log_lines.append("  history cleared: dry run was switched")
                 self._last_execute = execute
-                self._levels.new_request(goal, from_voice)
-                self._closing.new_request(goal)
-                self._screens.new_request(goal)
-                self._clicks.new_request(goal, action_check.is_bare_yes)
+                self.op.screen_map.stop()
+                self._from_voice, self._utterance = from_voice, utterance
+                self._assumed_front, self._rest, self._done_before = None, "", []
+                if execute:
+                    self._hands.watch()
+                if not self._was_question and (fixed := corrections.rewrite(goal, self._last_step)):
+                    log_lines.append(f"  {goal!r} corrects {self._last_step!r}: {fixed!r}")
+                    goal = fixed
+                self._new_request(goal, from_voice)
                 self._look = []
                 self._level_reports = []
                 direct = None
@@ -1562,11 +1844,8 @@ class WarmAgentEngine:
                         # Now do what was asked for before the question, on the other screen.
                         goal = earlier
                         self._was_action = self._was_question = False
-                        self._levels.new_request(goal, from_voice)
-                        self._closing.new_request(goal)
-                        self._screens.new_request(goal)
+                        self._new_request(goal, from_voice)
                         self._screens.record_switch()
-                        self._clicks.new_request(goal, action_check.is_bare_yes)
                         direct = self._answer_directly(goal, log_lines)
                     else:
                         failures = action_check.Failures()
@@ -1580,6 +1859,10 @@ class WarmAgentEngine:
                     log_lines.append(f"FINAL: {direct}")
                     self._tell(direct, from_voice, ok=True)
                     return _result(True, direct)
+                if self._rest:
+                    goal = self._rest
+                    self._new_request(goal, from_voice)
+                self._last_step = goal
                 tools_used = 0
                 wants_action = action_check.asks_for_action(goal, self._was_action, self._was_question)
                 note = action_check.note_for(goal, wants_action)
@@ -1597,6 +1880,7 @@ class WarmAgentEngine:
                     "" if execute else DRY_RUN_NOTE,
                     VOICE_NOTE if from_voice else "",
                     note,
+                    f"[Already done] {action_check.join_answers(self._done_before)} Now do only what is left." if self._done_before else "",
                 ) if p]
                 user_content = ("\n".join(ctx_parts) + f"\nUser request: {goal}") if ctx_parts else goal
                 user_msg = {"role": "user", "content": user_content}
@@ -1717,6 +2001,8 @@ class WarmAgentEngine:
                     final_txt = screen_guard.QUESTION
                     if self.messages[-1]["role"] == "assistant":
                         self.messages[-1] = {"role": "assistant", "content": final_txt}
+                if self._done_before:
+                    final_txt = action_check.join_answers([*self._done_before, final_txt])
                 self._was_question = final_txt.endswith("?")
                 if final_txt.endswith(screen_guard.QUESTION):
                     self._screens.asked()
@@ -1752,7 +2038,9 @@ class WarmAgentEngine:
             finally:
                 if reminder is not None:
                     self.messages = [m for m in self.messages if m is not reminder]
+                self._hands.release()
                 self._busy = False
+                timeline.note(utterance, "done")
                 self._write_logs(log_lines)
 
     def _tell(self, text: str, from_voice: bool, ok: bool, spoken: str | None = None) -> None:
@@ -1865,6 +2153,11 @@ def serve_forever() -> None:
                 if engine.cfg.voice.tts_on_voice:
                     engine.tts.speak_async(str(req.get("text", "")))
                 reply = {"ok": True}
+            elif cmd == "listen":
+                engine.listen(bool(req.get("on", True)))
+                reply = {"ok": True}
+            elif cmd == "early":
+                reply = engine.run_early(str(req.get("step", "")), str(req.get("utterance", "")), bool(req.get("execute", False)))
             elif cmd == "stop_tts":
                 engine.stop_tts()
                 reply = {"ok": True}
@@ -1893,6 +2186,7 @@ def serve_forever() -> None:
                     execute=bool(req.get("execute", False)),
                     max_turns=req.get("max_turns"),
                     from_voice=bool(req.get("from_voice", False)),
+                    utterance=str(req.get("utterance", "")),
                 )
             else:
                 reply = {"ok": False, "error": f"unknown cmd: {cmd!r}"}
