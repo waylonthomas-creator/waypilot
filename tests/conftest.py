@@ -75,6 +75,7 @@ def real_actions(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr(input_ctrl, "UInput", FakeUInput)
+    monkeypatch.setattr(input_ctrl.InputController, "_wait_for_kwin", lambda *_a: None)
     monkeypatch.setattr(input_ctrl.InputController, "uinput_available", True)
 
     def fake_popen(cmd, *_a, **_k):

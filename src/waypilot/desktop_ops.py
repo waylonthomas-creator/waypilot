@@ -413,7 +413,7 @@ def wrong_window(expected: str) -> str | None:
     return f"Nothing was typed: the active window is {active.get('cls')!r} ({active.get('caption')!r}), not {expected!r}. Call focus_window first."
 
 
-def _qdbus(*args: str) -> str | None:
+def qdbus(*args: str) -> str | None:
     try:
         proc = subprocess.run(["qdbus6", *args], capture_output=True, text=True, timeout=2.0)
     except (OSError, subprocess.TimeoutExpired):
@@ -428,12 +428,12 @@ _BRIGHTNESS_PATH = "/org/kde/ScreenBrightness"
 def _brightness_displays() -> list[dict[str, Any]]:
     """Screens whose brightness KDE can change: [{path, label, internal}]."""
     found = []
-    for name in (_qdbus(_BRIGHTNESS, _BRIGHTNESS_PATH, f"{_BRIGHTNESS}.DisplaysDBusNames") or "").split():
+    for name in (qdbus(_BRIGHTNESS, _BRIGHTNESS_PATH, f"{_BRIGHTNESS}.DisplaysDBusNames") or "").split():
         path = f"{_BRIGHTNESS_PATH}/{name}"
         found.append({
             "path": path,
-            "label": _qdbus(_BRIGHTNESS, path, f"{_BRIGHTNESS}.Display.Label") or name,
-            "internal": _qdbus(_BRIGHTNESS, path, f"{_BRIGHTNESS}.Display.IsInternal") == "true",
+            "label": qdbus(_BRIGHTNESS, path, f"{_BRIGHTNESS}.Display.Label") or name,
+            "internal": qdbus(_BRIGHTNESS, path, f"{_BRIGHTNESS}.Display.IsInternal") == "true",
         })
     return found
 
@@ -476,14 +476,14 @@ def _set_brightness(percent: int | None, change: int, monitor: str) -> dict[str,
     result: dict[str, int] = {}
     for d in chosen:
         try:
-            top = int(_qdbus(_BRIGHTNESS, d["path"], f"{iface}.MaxBrightness") or 0)
-            now = int(_qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
+            top = int(qdbus(_BRIGHTNESS, d["path"], f"{iface}.MaxBrightness") or 0)
+            now = int(qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
             if top <= 0:
                 continue
             goal = percent if percent is not None else round(now * 100 / top) + change
             goal = max(5, min(100, goal))  # never fully dark
-            _qdbus(_BRIGHTNESS, d["path"], f"{iface}.SetBrightness", str(round(top * goal / 100)), "0")
-            now = int(_qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
+            qdbus(_BRIGHTNESS, d["path"], f"{iface}.SetBrightness", str(round(top * goal / 100)), "0")
+            now = int(qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
         except ValueError:
             continue
         result[d["label"]] = round(now * 100 / top)
