@@ -421,25 +421,74 @@ def _qdbus(*args: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def _set_brightness(percent: int | None, change: int) -> dict[str, Any]:
-    service, base, iface = "org.kde.ScreenBrightness", "/org/kde/ScreenBrightness", "org.kde.ScreenBrightness.Display"
+_BRIGHTNESS = "org.kde.ScreenBrightness"
+_BRIGHTNESS_PATH = "/org/kde/ScreenBrightness"
+
+
+def _brightness_displays() -> list[dict[str, Any]]:
+    """Screens whose brightness KDE can change: [{path, label, internal}]."""
+    found = []
+    for name in (_qdbus(_BRIGHTNESS, _BRIGHTNESS_PATH, f"{_BRIGHTNESS}.DisplaysDBusNames") or "").split():
+        path = f"{_BRIGHTNESS_PATH}/{name}"
+        found.append({
+            "path": path,
+            "label": _qdbus(_BRIGHTNESS, path, f"{_BRIGHTNESS}.Display.Label") or name,
+            "internal": _qdbus(_BRIGHTNESS, path, f"{_BRIGHTNESS}.Display.IsInternal") == "true",
+        })
+    return found
+
+
+def _pick_brightness_displays(monitor: str, displays: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The screens meant by monitor, or by default the watched one. Empty if that is unclear."""
+    from waypilot.monitors import is_built_in, match_monitor
+    from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
+
+    q = monitor.strip().lower()
+    if q in ("all", "both", "every"):
+        return displays
+    by_label = [d for d in displays if q and q in d["label"].lower()]
+    if len(by_label) == 1:
+        return by_label
+    outputs = get_outputs()
+    frame = read_stream_frame()
+    watched = find_output(frame, outputs) if frame else None
+    target = match_monitor(monitor, outputs, watched) if q else watched
+    if target is None:
+        return displays if not q and len(displays) == 1 else []
+    # KDE's brightness service gives no connector names, only whether a screen is built in.
+    same_kind = [d for d in displays if d["internal"] == is_built_in(target)]
+    outputs_of_kind = [o for o in outputs if is_built_in(o) == is_built_in(target)]
+    return same_kind if len(same_kind) == len(outputs_of_kind) == 1 else []
+
+
+def _set_brightness(percent: int | None, change: int, monitor: str) -> dict[str, Any]:
+    displays = _brightness_displays()
+    if not displays:
+        return {"ok": False, "error": "KDE offers no brightness control for these screens"}
+    chosen = _pick_brightness_displays(monitor, displays)
+    if not chosen:
+        return {
+            "ok": False,
+            "error": "Not clear which screen to change, or KDE cannot change its brightness. Nothing was changed.",
+            "screens": [d["label"] for d in displays],
+        }
+    iface = f"{_BRIGHTNESS}.Display"
     result: dict[str, int] = {}
-    for display in (_qdbus(service, base, f"{service}.DisplaysDBusNames") or "").split():
-        path = f"{base}/{display}"
+    for d in chosen:
         try:
-            top = int(_qdbus(service, path, f"{iface}.MaxBrightness") or 0)
-            now = int(_qdbus(service, path, f"{iface}.Brightness") or 0)
+            top = int(_qdbus(_BRIGHTNESS, d["path"], f"{iface}.MaxBrightness") or 0)
+            now = int(_qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
             if top <= 0:
                 continue
             goal = percent if percent is not None else round(now * 100 / top) + change
             goal = max(5, min(100, goal))  # never fully dark
-            _qdbus(service, path, f"{iface}.SetBrightness", str(round(top * goal / 100)), "0")
-            now = int(_qdbus(service, path, f"{iface}.Brightness") or 0)
+            _qdbus(_BRIGHTNESS, d["path"], f"{iface}.SetBrightness", str(round(top * goal / 100)), "0")
+            now = int(_qdbus(_BRIGHTNESS, d["path"], f"{iface}.Brightness") or 0)
         except ValueError:
             continue
-        result[_qdbus(service, path, f"{iface}.Label") or display] = round(now * 100 / top)
+        result[d["label"]] = round(now * 100 / top)
     if not result:
-        return {"ok": False, "error": "KDE offers no brightness control for these screens"}
+        return {"ok": False, "error": "KDE did not accept the brightness change"}
     return {"ok": True, "brightness_percent": result}
 
 
@@ -460,15 +509,20 @@ def _set_volume(percent: int | None, change: int) -> dict[str, Any]:
     return {"ok": True, "volume_percent": round(float(level.group(1)) * 100) if level else None, "muted": "MUTED" in now.stdout}
 
 
-def set_level(setting: str, percent: int | None = None, change: int | None = None) -> dict[str, Any]:
-    """Set screen brightness or sound volume to a percentage, or change it by some points."""
+def set_level(setting: str, percent: int | None = None, change: int | None = None, monitor: str = "") -> dict[str, Any]:
+    """Set screen brightness or sound volume to a percentage, or change it by some points.
+
+    Brightness applies to the named monitor ('built-in', 'HDMI', 'all'), or else to the watched one.
+    """
     if setting not in ("brightness", "volume"):
         return {"ok": False, "error": "setting must be 'brightness' or 'volume'"}
     if (percent is None) == (change is None):
         return {"ok": False, "error": "Give either percent (e.g. 50) or change (e.g. -10)"}
     if (blocked := not_allowed("would_set", f"{setting} {percent}%" if percent is not None else f"{setting} by {change}%")) is not None:
         return blocked
-    return (_set_brightness if setting == "brightness" else _set_volume)(percent, change or 0)
+    if setting == "brightness":
+        return _set_brightness(percent, change or 0, monitor)
+    return _set_volume(percent, change or 0)
 
 
 def get_window_context_line() -> str:

@@ -153,22 +153,47 @@ def test_reflex_steps_are_checked_before_any_runs(engine):
 # --- brightness and volume ------------------------------------------------------------------
 
 
-def test_brightness_is_set_and_read_back(real_actions, set_live, monkeypatch):
+@pytest.fixture
+def lamps(real_actions, set_live, monkeypatch):
+    """KDE's brightness service with the built-in panel at 30% and the TV at 100%; the TV is watched."""
     set_live("true")
-    level = {"now": 10000}
+    level = {"display0": 30, "display1": 100}
 
     def qdbus(_service, path, member, *args):
-        if member.endswith("DisplaysDBusNames"):
-            return "display0"
-        if member.endswith("MaxBrightness"):
-            return "10000"
-        if member.endswith("SetBrightness"):
-            level["now"] = int(args[0])
-            return ""
-        return "Built-in Screen" if member.endswith("Label") else str(level["now"])
+        name = path.rsplit("/", 1)[1]
+        prop = member.rsplit(".", 1)[1]
+        if prop == "SetBrightness":
+            level[name] = int(args[0])
+        return {
+            "DisplaysDBusNames": "display0\ndisplay1", "MaxBrightness": "100", "SetBrightness": "",
+            "Brightness": str(level.get(name)), "IsInternal": "true" if name == "display0" else "false",
+            "Label": "Built-in Screen" if name == "display0" else "LG TV",
+        }[prop]
 
     monkeypatch.setattr(desktop_ops, "_qdbus", qdbus)
-    assert desktop_ops.set_level("brightness", percent=50)["brightness_percent"] == {"Built-in Screen": 50}
-    assert desktop_ops.set_level("brightness", change=-10)["brightness_percent"] == {"Built-in Screen": 40}
-    assert desktop_ops.set_level("brightness", percent=0)["brightness_percent"] == {"Built-in Screen": 5}
+    monkeypatch.setattr(screen_layout, "_cache", (float("inf"), [HDMI, BUILTIN]))
+    screen_layout.FRAME_META.write_text(json.dumps({"width": 3840, "height": 2160, "monitor": "HDMI-A-1"}))
+    return level
+
+
+@pytest.mark.parametrize("monitor,want", [
+    ("", (30, 50)), ("HDMI", (30, 50)), ("TV", (30, 50)), ("built-in", (50, 100)), ("tablet", (50, 100)),
+    ("other", (50, 100)), ("all", (50, 50)),
+])
+def test_brightness_changes_only_the_meant_screen(lamps, monitor, want):
+    assert desktop_ops.set_level("brightness", percent=50, monitor=monitor)["ok"]
+    assert tuple(lamps.values()) == want
+
+
+def test_brightness_is_not_guessed(lamps):
+    screen_layout.FRAME_META.unlink()
+    for monitor in ("", "banana"):
+        res = desktop_ops.set_level("brightness", percent=50, monitor=monitor)
+        assert res["ok"] is False and res["screens"] == ["Built-in Screen", "LG TV"]
+    assert tuple(lamps.values()) == (30, 100)
+
+
+def test_brightness_steps_and_floor(lamps):
+    assert desktop_ops.set_level("brightness", change=-10)["brightness_percent"] == {"LG TV": 90}
+    assert desktop_ops.set_level("brightness", percent=0)["brightness_percent"] == {"LG TV": 5}
     assert desktop_ops.set_level("volume")["ok"] is False
