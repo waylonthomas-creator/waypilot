@@ -104,6 +104,10 @@ def cmd_status(_args: argparse.Namespace) -> int:
 def cmd_ask(args: argparse.Namespace) -> int:
     from waypilot.agent_daemon import send_daemon_request
 
+    if args.goal == "-":
+        args.goal = sys.stdin.buffer.read().decode("utf-8")
+        if not args.goal.strip():
+            return 1
     args.execute = _resolve_execute(args.execute)
     if not args.no_daemon and not args.model:
         res = send_daemon_request(
@@ -353,7 +357,7 @@ def main() -> None:
     p_mode.set_defaults(func=cmd_mode)
 
     p_ask = sub.add_parser("ask", help="Send a command to Waypilot (uses warm agentd daemon if running)")
-    p_ask.add_argument("goal", help="Instruction (e.g. 'Open Chrome')")
+    p_ask.add_argument("goal", help="Instruction or - to read UTF-8 text from stdin")
     p_ask.add_argument("--execute", action="store_true", help="Enable live /dev/uinput clicks/keys (default: dry-run)")
     p_ask.add_argument("--max-turns", type=int, default=None)
     p_ask.add_argument("--model", default=None)

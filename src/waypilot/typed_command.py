@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 from pathlib import Path
 
 from waypilot.config import live_execution_allowed
@@ -17,7 +18,6 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 VENV_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
 WORKFLOWS_FILE = Path.home() / ".config" / "waypilot" / "workflows.json"
-RUN_LOG = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
 AGENTD_SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "waypilot-agentd.sock"
 
 
@@ -53,20 +53,25 @@ def toggle_live() -> bool:
     return live
 
 
-def _spawn(args: list[str], log: Path | None = None) -> None:
-    out = subprocess.DEVNULL
-    if log is not None:
-        log.parent.mkdir(parents=True, exist_ok=True)
-        out = open(log, "wb")  # noqa: SIM115
+def _spawn(args: list[str], stdin: int = subprocess.DEVNULL) -> None:
     try:
         # LD_PRELOAD is only for the overlay's own GTK window.
         env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
-        subprocess.Popen([str(VENV_BIN), *args], env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        subprocess.Popen([str(VENV_BIN), *args], env=env, stdin=stdin, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as ex:
         publish_toast(f"Could not start Waypilot: {ex}", level="danger")
-    finally:
-        if log is not None:
-            out.close()
+
+
+def spawn_ask(goal: str, live: bool) -> None:
+    """Fallback when agentd is down. Keep the request out of argv and persistent logs."""
+    try:
+        with tempfile.TemporaryFile(dir="/dev/shm") as source:
+            source.write(goal.encode("utf-8"))
+            source.seek(0)
+            _spawn(["ask", *(["--execute"] if live else []), "-"], stdin=source.fileno())
+    except OSError:
+        publish_toast("Could not pass the request privately to Waypilot.", level="danger")
 
 
 def _saved_workflows() -> str:
@@ -81,7 +86,7 @@ def ask(goal: str, live: bool) -> None:
     live = live and live_execution_allowed()
     if send_agentd({"cmd": "ask", "goal": goal, "execute": live}):
         return
-    _spawn(["ask", *(["--execute"] if live else []), goal], RUN_LOG)
+    spawn_ask(goal, live)
 
 
 def submit(text: str) -> None:

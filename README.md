@@ -89,7 +89,14 @@ Exact commands such as "set brightness to 50 percent", "volume up by 10" and "op
 
 Brightness and volume change only if the request names them, and a spoken request to raise the volume by more than 25 points needs a yes. The reply gives the old and new value. Before it closes a window or tab in an app that you did not name, the built-in assistant tells you which window is in front and asks.
 
-Speech that is silent, unclear or impossibly long for the clip is not acted on. `journalctl --user -u waypilot-hotkeys` shows the level, clipping and confidence of each recording. Past runs are in `~/.cache/waypilot/agent_history.log`.
+Speech that is silent, unclear or impossibly long for the clip is not acted on. `journalctl --user -u waypilot-hotkeys` shows the level, clipping and confidence of each recording.
+
+## Privacy and reset
+
+- `waypilot reset` and `/reset` clear the conversation, pending questions and correction targets. Saved facts and workflows remain. Switching between simulated and live requests or stopping and resuming also discards prior conversation context. If a tab title changes before a close confirmation, Waypilot asks again. Tabs with identical visible titles in the same window can still look alike.
+- New agent run logs keep timing, mode, source, turn count and status. The CLI can still display a detailed trace. Use `waypilot ask -` to read a request from standard input. Older logs and exported bundles may contain private data and are not erased by reset.
+- Screen buffers, overlay messages and speech files are written with owner-only access. Other programs running under the same account may still read them. Spoken responses use temporary files removed after playback. The explicit `waypilot say` command keeps its output WAV.
+- The rolling desktop bookmark still contains screenshots, including any text visible on screen. It no longer records physical keystrokes. Treat exported bundles as sensitive. Dry run still permits observation.
 
 ## Speed
 
@@ -109,7 +116,7 @@ Speech that is silent, unclear or impossibly long for the clip is not acted on. 
 - **`⌃⌥D`** — Toggle **Developer Overlay Mode** (draws live cyan NPU icon boxes + green OCR text boxes + red click dots + X/Y rulers directly on screen, 100% click-through)
 - **`⌃⌥Esc`** — Instant Emergency Stop: interrupts drags, typing and held keys, and blocks app, link and Chrome actions. Stays on across a restart until you resume
 - **`⌃⌥U`** — Resume (`ARMED`)
-- **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames + keystrokes to `repro_bundles/`
+- **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames to `repro_bundles/`
 - **`⌃⌥N`** — Toggle NPU mode (Option B ↔ Option A)
 
 See [SETUP_SUMMARY.md](SETUP_SUMMARY.md) for full architecture, services, and operational notes.
