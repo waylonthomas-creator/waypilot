@@ -122,6 +122,7 @@ class Failures:
             # stands in for typing or for a level that was refused.
             if kind == "set_level":
                 self._questions.pop(kind, None)
+            self._questions.pop("switch_monitor", None)  # it was found on this screen after all
             self._open = {k: v for k, v in self._open.items() if k in ("typing", "set_level") and k != kind}
 
     def correct(self, reply: str) -> str:
