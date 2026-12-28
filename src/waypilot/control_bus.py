@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import json
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -228,3 +229,24 @@ def microphone_ack(session: str, *, mute: bool = False) -> None:
                 mic["mute"] = True
             else:
                 mic["visible_at"] = time.time()
+
+
+@contextmanager
+def speech_playback() -> Iterator[None]:
+    """Mark only playback time, never text. Concurrent players cannot clear each other's markers."""
+    token = uuid.uuid4().hex
+    now = time.monotonic()
+    with _edit_overlay() as cur:
+        active = {k: v for k, v in cur.get("speech_until", {}).items() if v > now}
+        active[token] = now + 120  # recover if the player dies without cleanup
+        cur["speech_until"] = active
+    try:
+        yield
+    finally:
+        with _edit_overlay() as cur:
+            cur.setdefault("speech_until", {})[token] = time.monotonic() + 0.35  # speaker tail
+
+
+def speech_active(overlay: dict[str, Any]) -> bool:
+    now = time.monotonic()
+    return any(until > now for until in overlay.get("speech_until", {}).values())
