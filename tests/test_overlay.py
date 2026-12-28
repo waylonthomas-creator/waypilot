@@ -76,6 +76,9 @@ def test_emergency_stop_beats_messages_but_not_typing():
     ('Nothing was closed. The window in front is Dolphin. Shall I close it?', "Yes, close it"),
     ("Nothing was closed. The window in front is Konsole. Shall I close its current tab?", "Yes, close it"),
     ("Nothing was changed. Shall I raise the volume from 20 to 90 percent?", "Yes"),
+    ('The closest I can find is "Delete account?". Shall I click that?', "Yes"),
+    ('I can\'t read a name on it, but "gear" may be the item at the top right of the screen. Shall I click it?', "Yes"),
+    ('I can\'t find "gift card" on this screen. Shall I look on the other one?', "Yes"),
     ("Nothing was changed. Did you mean the screen brightness or the sound volume?", ""),
     ("Nothing was done. Which one do you mean?", ""),
 ])
