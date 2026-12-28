@@ -30,7 +30,7 @@ waypilot dev on                 # Live Developer Overlay: draw clickable NPU + O
 waypilot dev watch              # Continuously refresh live clicking boxes on screen (Ctrl+C to stop)
 waypilot mode option-a          # Switch NPU to Option A (FastFlowLM VLM)
 waypilot mode option-b          # Switch NPU back to Option B (option_b_model in config.toml, default OmniParser v2 640)
-waypilot mcp                    # Start MCP 2.x stdio server (38 tools)
+waypilot mcp                    # Start MCP 2.x stdio server (39 tools)
 waypilot doctor                 # Run full NPU / XRT / Loom hardware diagnostics
 waypilot stop                   # Stop all Waypilot services and NPU runtimes
 ```

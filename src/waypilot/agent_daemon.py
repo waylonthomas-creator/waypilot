@@ -52,6 +52,7 @@ from waypilot.memory_store import find_recent_files, forget_fact, format_memory_
 from waypilot.monitors import switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
 from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
+from waypilot.system_info import system_info
 from waypilot.voice_tts import LocalVoiceTTS
 from waypilot.workflows import delete_workflow, list_workflows, run_workflow, save_workflow
 
@@ -90,6 +91,7 @@ Choose the fastest tool for each job:
    - Enter text / URLs / symbols -> `paste_text(text="...", window="chrome")` (terminal-aware: Ctrl+Shift+V in Konsole/terminals, Ctrl+V in GUI apps!)
    - Typing always needs `window=` naming the app that should receive it. If it is refused, call `focus_window` first. Never type a shell command unless a terminal is the named window.
    - Screen brightness or sound volume -> `set_level(setting="brightness" | "volume", percent=50)` or `change=-10`. Never use a terminal for these.
+   - Processes, CPU, memory, disk space or battery -> `system_info()`. Never look for these on the screen.
    - See or use the other monitor -> `switch_monitor(monitor="other" | "built-in" | "HDMI-A-1")`. If it says that KDE is asking the user, tell them and stop.
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
    - Drag/drop -> `drag(x1, y1, x2, y2)`
@@ -140,6 +142,14 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 },
                 "required": ["setting"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "system_info",
+            "description": "Read process count, CPU, memory, disk space and battery, with the busiest and largest programs.",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
@@ -699,6 +709,9 @@ class WarmAgentEngine:
                 change=None if chg is None else int(chg),
                 monitor=str(args.get("monitor") or ""),
             )), None
+
+        if name == "system_info":
+            return json.dumps(system_info()), None
 
         if name == "list_windows":
             return json.dumps(list_windows()), None

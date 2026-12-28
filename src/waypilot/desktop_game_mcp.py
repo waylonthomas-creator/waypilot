@@ -49,6 +49,7 @@ from waypilot.memory_store import (
 from waypilot.monitors import switch_monitor as _switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image
 from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.system_info import system_info as _system_info
 from waypilot.workflows import (
     delete_workflow as _delete_workflow,
     list_workflows as _list_workflows,
@@ -242,6 +243,12 @@ def _check_window(window: str) -> None:
 def switch_monitor(monitor: str = "other") -> str:
     """Choose which monitor Waypilot sees and clicks on: a name such as 'HDMI-A-1', or 'built-in' or 'other'."""
     return json.dumps(_switch_monitor(monitor))
+
+
+@tool
+def system_info() -> str:
+    """Read process count, CPU, memory, disk space and battery, with the busiest and largest programs."""
+    return json.dumps(_system_info())
 
 
 @tool
