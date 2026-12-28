@@ -27,8 +27,9 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
+gi.require_version("Graphene", "1.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell, Pango  # noqa: E402
+from gi.repository import Gdk, GLib, Graphene, Gtk, Gtk4LayerShell as LayerShell, Pango  # noqa: E402
 
 # Runs under the system python (for GTK), where the waypilot package is not installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -36,6 +37,7 @@ from waypilot import typed_command  # noqa: E402
 from waypilot.bar_view import (  # noqa: E402
     IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, Ring, View, VoiceMeter, look, ring,
 )
+from waypilot.click_effect import HOP_S, TOTAL_S, ClickEffect  # noqa: E402
 from waypilot.control_bus import clear_typing_request, is_emergency_stopped  # noqa: E402
 from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
@@ -51,6 +53,7 @@ BAR_WIDTH = LOGO + GLOW + PANEL_WIDTH
 BAR_BOTTOM = 72  # px kept free below the bar, for the KDE panel
 ORB = 36
 CYAN, RED, AMBER = (0.369, 0.902, 0.980), (1.0, 0.420, 0.369), (1.0, 0.769, 0.420)
+BLUE, SHADE = (0.145, 0.451, 0.980), (0.02, 0.08, 0.18)  # the deep blue of the logo, and a shadow
 
 CSS = """
 window, window.background { background-color: transparent; }
@@ -291,8 +294,11 @@ class Bar:
         self._moving = self._ring_now().moving
         return self._moving
 
+    def moves(self) -> bool:
+        return self.may_move and Gtk.Settings.get_default().get_property("gtk-enable-animations")
+
     def _ring_now(self, voice: float | None = None) -> Ring:
-        if not self.may_move or not Gtk.Settings.get_default().get_property("gtk-enable-animations"):
+        if not self.moves():
             return Ring()
         return ring(self.view.state, time.monotonic() - self._ring_from, voice)
 
@@ -452,6 +458,99 @@ class Bar:
         POSITION_FILE.write_text(json.dumps({"x": round(self._x, 4), "bottom": round(self._bottom)}), encoding="utf-8")
 
 
+class ClickLayer(Gtk.Widget):
+    """Shows Waypilot's clicks. It draws a few small pieces, so that smooth motion does not redraw the whole screen."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_can_target(False)
+        self._effect: ClickEffect | None = None
+        self._dry_run = False
+        self._began = 0.0
+        self._timer = 0
+
+    def show_click(self, target: tuple[float, float], logo: tuple[float, float] | None, dry_run: bool, glide: bool) -> None:
+        """Start at the last click if that was just now, else at the logo. Without a visible logo nothing glides."""
+        now = time.monotonic()
+        if not glide:
+            self._effect = ClickEffect(target, None)
+        elif self._effect is not None and now - self._began < HOP_S:
+            self._effect = ClickEffect(target, self._effect.target)
+        else:
+            self._effect = ClickEffect(target, logo, leave=LOGO / 2)
+        self._dry_run, self._began = dry_run, now
+        if not self._timer:
+            self._timer = self.add_tick_callback(self._next_frame)
+        self.queue_draw()
+
+    def forget(self) -> None:
+        """The last click was on another monitor."""
+        self._effect = None
+
+    def _next_frame(self, _widget, _clock) -> bool:
+        self.queue_draw()
+        if time.monotonic() - self._began < TOTAL_S:
+            return True
+        self._timer = 0
+        return False
+
+    def do_snapshot(self, snapshot) -> None:
+        frame = self._effect and self._effect.frame(time.monotonic() - self._began)
+        if not frame:
+            return
+
+        def piece(x1: float, y1: float, x2: float, y2: float, pad: float) -> cairo.Context:
+            left, top = math.floor(min(x1, x2) - pad), math.floor(min(y1, y2) - pad)
+            right, bottom = math.ceil(max(x1, x2) + pad), math.ceil(max(y1, y2) + pad)
+            return snapshot.append_cairo(Graphene.Rect().init(left, top, right - left, bottom - top))
+
+        steps = max(1, len(frame.trail) - 1)
+        for i, (a, b) in enumerate(zip(frame.trail, frame.trail[1:])):
+            share = (i + 1) / steps
+            cr = piece(*a, *b, 5)
+            # A dark edge keeps the light visible on white pages.
+            for width, color, alpha in ((2 + 3 * share, SHADE, 0.28), (0.6 + 2 * share, self._blue(share), 0.95)):
+                cr.set_line_width(width)
+                cr.set_source_rgba(*color, alpha * share ** 1.5 * frame.trail_strength)
+                cr.move_to(*a)
+                cr.line_to(*b)
+                cr.stroke()
+        x, y = self._effect.target
+        if frame.ring_alpha > 0 or frame.ripple_alpha > 0:
+            cr = piece(x, y, x, y, 40)
+            for width, color, alpha in ((4.5, SHADE, 0.3), (2.0, CYAN, 1.0)):
+                cr.set_line_width(width)
+                if self._dry_run:
+                    cr.set_dash([frame.ring * 2 * math.pi / 16])  # 8 dashes
+                cr.set_source_rgba(*color, alpha * frame.ring_alpha)
+                cr.arc(x, y, max(1.0, frame.ring), 0, 2 * math.pi)
+                cr.stroke()
+                cr.set_dash([])
+            cr.set_line_width(1.5)
+            cr.set_source_rgba(*BLUE, frame.ripple_alpha)
+            cr.arc(x, y, frame.ripple, 0, 2 * math.pi)
+            cr.stroke()
+            for radius, color in ((4.0, BLUE), (2.0, (1.0, 1.0, 1.0))):
+                cr.set_source_rgba(*color, frame.ring_alpha)
+                cr.arc(x, y, radius, 0, 2 * math.pi)
+                cr.fill()
+        if frame.light is not None:
+            x, y = frame.light
+            cr = piece(x, y, x, y, 12)
+            glow = cairo.RadialGradient(x, y, 0, x, y, 11)
+            glow.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0)
+            glow.add_color_stop_rgba(0.25, *CYAN, 0.95)
+            glow.add_color_stop_rgba(0.5, *BLUE, 0.4)
+            glow.add_color_stop_rgba(1.0, *BLUE, 0.0)
+            cr.set_source(glow)
+            cr.arc(x, y, 11, 0, 2 * math.pi)
+            cr.fill()
+
+    @staticmethod
+    def _blue(share: float) -> tuple[float, ...]:
+        return tuple(b + (c - b) * share for b, c in zip(BLUE, CYAN))
+
+
 class SkydiveOverlayApp(Gtk.Application):
     def __init__(self) -> None:
         super().__init__(application_id="dev.waypilot.overlay")
@@ -461,6 +560,8 @@ class SkydiveOverlayApp(Gtk.Application):
         self._connector: str | None = None
         self._drawn: str | None = None  # what is on screen now
         self.bar: Bar | None = None
+        self.clicks: ClickLayer | None = None
+        self._last_click = time.time()  # clicks from before the start are not shown
         self._input_parts: list | None = None  # rectangles that take the mouse now
 
     def do_activate(self) -> None:
@@ -493,6 +594,8 @@ class SkydiveOverlayApp(Gtk.Application):
         layers = Gtk.Overlay()
         layers.set_child(area)
         layers.add_overlay(self.bar.box)
+        self.clicks = ClickLayer()
+        layers.add_overlay(self.clicks)
         win.set_child(layers)
 
         self.win = win
@@ -546,6 +649,7 @@ class SkydiveOverlayApp(Gtk.Application):
             LayerShell.set_monitor(self.win, mon)
             self._input_parts = None  # the surface is recreated on the new monitor
             self._drawn = None
+            self.clicks.forget()
             print(f"[overlay] drawing on {self._connector}", flush=True)
         return True
 
@@ -563,7 +667,6 @@ class SkydiveOverlayApp(Gtk.Application):
             "estop": is_emergency_stopped(),
             "pw_w": int(pw_meta.get("width", 2560)) if pw_meta else 2560,
             "pw_h": int(pw_meta.get("height", 1600)) if pw_meta else 1600,
-            "reticle": ov.get("reticle"),
             "dev_mode": bool(ov.get("dev_mode", False)),
             "dev_boxes": ov.get("dev_boxes"),
             "dev_boxes_hidden_until": float(ov.get("dev_boxes_hidden_until", 0.0) or 0.0),
@@ -582,6 +685,23 @@ class SkydiveOverlayApp(Gtk.Application):
             self._set_keyboard(self.bar.typing)
         self.bar.place(self.win.get_width(), self.win.get_height())
         self._set_input_region()
+        self._show_click(ov.get("reticle") or {}, pw_meta)
+
+    def _show_click(self, click: dict, picture: dict) -> None:
+        if float(click.get("ts", 0.0)) <= self._last_click:
+            return
+        self._last_click = float(click["ts"])
+        # From the pixels of the captured picture to those of this window.
+        target = (
+            float(click["x"]) * self.win.get_width() / max(1, int(picture.get("width", 2560))),
+            float(click["y"]) * self.win.get_height() / max(1, int(picture.get("height", 1600))),
+        )
+        logo = None
+        if self.bar.view.state != IDLE:
+            ok, b = self.bar.logo.compute_bounds(self.win)
+            if ok and b.get_width() > 0:
+                logo = (b.get_x() + b.get_width() / 2, b.get_y() + b.get_height() / 2)
+        self.clicks.show_click(target, logo, bool(click.get("dry_run")), self.bar.moves())
 
     def _needs_redraw(self) -> bool:
         """Redraw only when the picture changes. Constant redraws cost power and make KDE resend the whole screen."""
@@ -594,20 +714,12 @@ class SkydiveOverlayApp(Gtk.Application):
         boxes_hidden = now < st["dev_boxes_hidden_until"]
         looks = json.dumps([
             {k: v for k, v in st.items() if k not in ("now", "estop", "dev_boxes_hidden_until")},
-            boxes_hidden, left(st["reticle"]) > 0, left(st["dev_boxes"]) > 0,
+            boxes_hidden, left(st["dev_boxes"]) > 0,
         ])
         changed = looks != self._drawn
         self._drawn = looks
-        fading = left(st["reticle"]) > 0 or (0 < left(st["dev_boxes"]) < 1.6 and not boxes_hidden)
+        fading = (0 < left(st["dev_boxes"]) < 1.6 and not boxes_hidden)
         return changed or fading
-
-    def _rounded_rect(self, cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
-        cr.new_sub_path()
-        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-        cr.close_path()
 
     def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
         # Clear fully transparent
@@ -720,48 +832,6 @@ class SkydiveOverlayApp(Gtk.Application):
                     cr.move_to(bx + 3.5, by + 10.2)
                     cr.show_text(tag)
 
-        # 1. Animated Click Target Reticle
-        ret = st.get("reticle")
-        if ret and now < float(ret.get("expires_at", 0.0)):
-            # Scale from physical framebuffer coordinates (e.g. 2560x1600) to logical GTK surface coords
-            sx = width / max(1, st.get("pw_w", width))
-            sy = height / max(1, st.get("pw_h", height))
-            rx = float(ret["x"]) * sx
-            ry = float(ret["y"]) * sy
-            rem = float(ret["expires_at"]) - now
-            alpha = min(1.0, rem * 2.5)
-            radius = 18.0 + 8.0 * math.sin(now * 16.0)
-
-            cr.new_path()  # else cairo draws a line to the circle from the last ruler or box label
-            cr.set_line_width(2.5)
-            cr.set_source_rgba(0.0, 0.92, 1.0, 0.92 * alpha)
-            cr.arc(rx, ry, radius, 0, 2 * math.pi)
-            cr.stroke()
-
-            cr.set_source_rgba(1.0, 0.25, 0.45, 0.95 * alpha)
-            cr.arc(rx, ry, 4.0, 0, 2 * math.pi)
-            cr.fill()
-
-            # Crosshair ticks
-            cr.set_line_width(1.6)
-            cr.set_source_rgba(0.0, 0.92, 1.0, 0.85 * alpha)
-            for dx1, dy1, dx2, dy2 in [(-28, 0, -10, 0), (10, 0, 28, 0), (0, -28, 0, -10), (0, 10, 0, 28)]:
-                cr.move_to(rx + dx1, ry + dy1)
-                cr.line_to(rx + dx2, ry + dy2)
-            cr.stroke()
-
-            label = str(ret.get("label", ""))
-            if label:
-                cr.set_font_size(12.5)
-                le = cr.text_extents(label)
-                lx = max(8.0, min(width - le.width - 20, rx + 24))
-                ly = max(24.0, ry - 12)
-                self._rounded_rect(cr, lx - 6, ly - 15, le.width + 12, 22, 6)
-                cr.set_source_rgba(0.05, 0.08, 0.12, 0.85 * alpha)
-                cr.fill()
-                cr.set_source_rgba(0.85, 0.98, 1.0, 0.98 * alpha)
-                cr.move_to(lx, ly)
-                cr.show_text(label)
 
 
 def main() -> None:

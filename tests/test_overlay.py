@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import importlib
+import math
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -11,12 +12,14 @@ import pytest
 
 from waypilot import action_check, control_bus
 from waypilot.bar_view import Ring, View, VoiceMeter, answer_seconds, look, ring, yes_label
+from waypilot.click_effect import ClickEffect
 
 
 def make_app(monkeypatch):
     gtk = MagicMock()
     gtk.Application = type("Application", (), {"__init__": lambda self, **_k: None})
-    repo = SimpleNamespace(Gdk=MagicMock(), GLib=MagicMock(), Gtk=gtk, Gtk4LayerShell=MagicMock(), Pango=MagicMock())
+    gtk.Widget = type("Widget", (), {})
+    repo = SimpleNamespace(Gdk=MagicMock(), GLib=MagicMock(), Gtk=gtk, Gtk4LayerShell=MagicMock(), Graphene=MagicMock(), Pango=MagicMock())
     for name, mod in {"gi": MagicMock(repository=repo), "gi.repository": repo, "cairo": MagicMock()}.items():
         monkeypatch.setitem(sys.modules, name, mod)
     monkeypatch.delitem(sys.modules, "waypilot.overlay_hud", raising=False)
@@ -29,14 +32,11 @@ def test_redraws_only_on_change(monkeypatch):
     app = make_app(monkeypatch)
 
     def tick(now, **state):
-        app._state = {"now": now, "estop": False, "reticle": None, "dev_boxes": None,
+        app._state = {"now": now, "estop": False, "dev_boxes": None,
                       "dev_boxes_hidden_until": 0.0, **state}
         return app._needs_redraw()
 
     assert tick(100) and not tick(101)
-    click = {"expires_at": 111.0}
-    assert tick(110, reticle=click) and tick(110.1, reticle=click)  # the click marker is animated
-    assert tick(112, reticle=click) and not tick(113, reticle=click)  # it expired and must disappear
     boxes = {"expires_at": 130.0, "items": []}
     assert tick(120, dev_boxes=boxes) and not tick(121, dev_boxes=boxes)
     assert tick(129, dev_boxes=boxes) and tick(129.1, dev_boxes=boxes)  # fading out
@@ -129,19 +129,38 @@ def test_the_recording_reaches_the_bar():
     assert bar().audio == "/dev/shm/x.wav"
 
 
-def test_no_line_runs_from_a_label_to_the_click_marker(monkeypatch):
+def test_the_light_goes_from_the_logo_to_the_click():
+    effect = ClickEffect((900.0, 300.0), (500.0, 900.0), leave=27.0)
+    assert math.dist(effect.frame(0.01).light, (500, 900)) < 60
+    arrived = effect.frame(effect.glide_s + 0.05)
+    assert arrived.light is None and arrived.trail[-1] == pytest.approx((900, 300))
+    assert effect.frame(effect.glide_s + 0.12).ring == pytest.approx(12.0)
+    assert effect.glide_s <= 0.26 and effect.frame(0.8) is None
+
+
+def test_nothing_glides_without_a_start_or_over_a_short_way():
+    for origin in (None, (890.0, 310.0)):
+        frame = ClickEffect((900.0, 300.0), origin).frame(0.05)
+        assert frame.light is None and not frame.trail and frame.ring_alpha > 0
+
+
+@pytest.mark.parametrize("start,target", [((800, 900), (100, 100)), ((800, 900), (1500, 850)), ((100, 100), (900, 100))])
+def test_the_way_bends_upward(start, target):
+    middle = ClickEffect(target, start)._at(0.5)
+    assert middle[1] < (start[1] + target[1]) / 2
+
+
+def test_each_click_is_shown_once_from_the_right_place(monkeypatch):
     app = make_app(monkeypatch)
-    app._state = {"now": 100.0, "pw_w": 1920, "pw_h": 1080, "dev_mode": True, "dev_boxes": None,
-                  "reticle": {"x": 900, "y": 500, "label": "OK", "expires_at": 101.0}}
-    cr = MagicMock()
-    cr.text_extents.return_value = SimpleNamespace(width=20.0)
-    app._on_draw(None, cr, 1920, 1080)
-    calls = [c[0] for c in cr.method_calls]
-    after_text = False  # text leaves a point behind, which arc() connects to
-    for name in calls:
-        assert not (name == "arc" and after_text)
-        if name == "show_text":
-            after_text = True
-        elif name in ("new_path", "new_sub_path", "move_to", "rectangle"):
-            after_text = False
-    assert "show_text" in calls and "arc" in calls
+    app.win, app.bar, app.clicks, app._last_click = MagicMock(), MagicMock(), MagicMock(), 10.0
+    app.win.get_width.return_value, app.win.get_height.return_value = 1280, 800
+    box = MagicMock(**{"get_x.return_value": 400, "get_y.return_value": 700, "get_width.return_value": 66, "get_height.return_value": 66})
+    app.bar.logo.compute_bounds.return_value = (True, box)
+    app.bar.moves.return_value = True
+    click, picture = {"x": 1000, "y": 400, "ts": 11.0, "dry_run": True}, {"width": 2560, "height": 1600}
+    app._show_click(click, picture)
+    app._show_click(click, picture)
+    app.clicks.show_click.assert_called_once_with((500.0, 200.0), (433.0, 733.0), True, True)
+    app.bar.view.state = "idle"
+    app._show_click({**click, "ts": 12.0, "dry_run": False}, picture)
+    app.clicks.show_click.assert_called_with((500.0, 200.0), None, False, True)

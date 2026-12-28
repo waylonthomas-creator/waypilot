@@ -48,7 +48,7 @@ Workloads are split across your three compute engines to avoid GPU/NPU contentio
    ├── Screen Capture: Persistent KDE Portal + GStreamer PipeWire daemon → `/dev/shm/waypilot-frame.json` (~3.4 ms)
    ├── Desktop Tree:   AT-SPI2 Layer 0 helper (~3.4–8 ms) + RapidOCR fallback
    ├── Input Hands:    Native Linux `/dev/uinput` (`evdev.UInput` with `INPUT_PROP_DIRECT`: abs clicks, held game keys, relative 3D camera mouse)
-   └── Overlay HUD:    GTK4 + `Gtk4LayerShell` one small bar (status, answers, type box) & animated click reticle
+   └── Overlay HUD:    GTK4 + `Gtk4LayerShell` one small bar (status, answers, type box) & a light that glides to each click
 ```
 
 ---
@@ -103,7 +103,7 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 | `waypilot-flm.service` (user systemd) | `http://127.0.0.1:52625/v1` | **Option A** FastFlowLM NPU VLM (`minicpm-v-4.7:1b`, backed by matched XRT `2.28.0`) |
 | `waypilot-pipewire.service` (user systemd) | `/dev/shm/waypilot-frame.json` | Persistent KDE Portal + GStreamer PipeWire RGB frame stream (saves restore token in `~/.cache/waypilot/portal_restore_token`) |
 | `waypilot-hotkeys.service` (user systemd) | `/dev/shm/waypilot-control.json` | Global `evdev` hotkeys, warm `faster-whisper`, and 45 s rolling PipeWire ring buffer |
-| `waypilot-overlay.service` (user systemd) | `/dev/shm/waypilot-overlay.json` | GTK4 Layer-Shell overlay: bar with type box & click reticle |
+| `waypilot-overlay.service` (user systemd) | `/dev/shm/waypilot-overlay.json` | GTK4 Layer-Shell overlay: bar with type box & click effect |
 
 ---
 
