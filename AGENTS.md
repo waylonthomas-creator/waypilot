@@ -9,13 +9,22 @@ Both agents may work on Waypilot. Before starting, read this file on the latest 
 - **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-28 UTC · Claude · `claude/project-thread-48e8ms`, on top of PR 7 · based on `e2da2dc`
+### Current handoff · 2026-12-28 UTC · Claude · `claude/project-thread-48e8ms`, PR 8 on top of PR 7 · based on `8413e45`
 
 - **Added** — Waiting for words on the screen (`waiting.py`, tool `wait_for_text`): "wait until Uploading is gone and click Publish", "when Save appears, click it". No model for an exact sentence. The time limit of a command stands still during a wait. Keys and typing after a wait need the same window in front.
 - **Fixed** — `screen_map.py` read a changing line of text again and again without room around it, so it lost letters ("Uploading" became "ploading"). This is in PR 7 too.
 - **Checks** — Whole test suite, and a wait on rendered pages with real OCR. **Not tested:** anything on the machine.
 - **Open** — `scripts/measure_first_step.py` measures what acting on Qwen's first tool call could save, before anything of that is built. It only talks to the model server; do not run it during a voice try.
-- **PR 7** — `e2da2dc` waits for the owner's voice try, then it is merged first. Its own notes are in the Git history of this file.
+- **PR 7** — `e2da2dc` waits for the owner's voice try, then it is merged first. Its own notes are in the Git history of this file. Its branch has since got Antigravity's refactor (`8413e45`), which is merged here.
+
+### Handoff before it · 2026-12-28 UTC · Antigravity · `claude/project-thread-0ywj6l` (local, ahead of PR 7 `origin/claude/project-thread-hj6xng`) · based on `e2da2dc`
+
+- **Fixed (tests)** — `tests/conftest.py` now stubs `hands.evdev.list_devices` to `[]` in `private_state`, fixing a real-hardware leak where moving the physical mouse caused `tests/test_dry_run.py::test_daemon_goal[hold_key-live]` and `[run_reflex_procedure-live]` to stall and fail. Added a regression test in `tests/test_dry_run.py`.
+- **Refactored** — Split `src/waypilot/agent_daemon.py` (2,455 → 1,301 lines) into focused modules without changing behavior or breaking test monkeypatches: `tool_schemas.py` (prompt + OpenAI tool schemas), `agent_clicks.py` (`ClickMixin`), `agent_steps.py` (`StepsMixin`), and `agent_ipc.py` (Unix socket client/server).
+- **Docs** — Refreshed `SETUP_SUMMARY.md` to match current hotkeys (`⌃⌥U` resume, Copilot key, `⌃⌥D`), 39 MCP tools, dry-run switch, tracing, and the modular file layout.
+- **Preserved** — All prior Claude PR 7 work (`e2da2dc`), Codex's preview/privacy work (`3f5400a`..`6ff996f`), and separate `waypilot-codex` (`codex/speaker-preview`) worktree untouched; no branches deleted, no services restarted, `live_execute = false` untouched.
+- **Checks** — Full `pytest -q` suite (960 tests). **Not tested:** live desktop services or spoken countdown with the real microphone.
+- **Next decision** — Try the PR 7 spoken countdown in dry run with the owner, decide whether to push/merge this refactor into PR 7 & `main`, integrate or keep `codex/speaker-preview`, and approve stale branch cleanup.
 
 ## The goal
 
