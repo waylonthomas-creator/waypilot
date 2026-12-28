@@ -5,6 +5,7 @@ instead of acting again. The wording of the request decides whether something ha
 """
 from __future__ import annotations
 
+import json
 import re
 
 # Tools that only look. A request to do something needs at least one call to any other tool.
@@ -14,6 +15,10 @@ LOOKING = {
     "read_clipboard", "find_recent_files", "get_debug_history", "list_workflows",
 }
 
+TYPING = {"paste_text", "type_text"}
+
+UNCLEAR_NOTE = "[Unclear] The request does not say what to act on. Do not guess: ask the user one short question."
+LIVE_VALUE_NOTE = "[Live value] Call system_info now. Values from earlier answers are out of date."
 ACTION_NOTE = "[Action] This needs a tool call now, even if you did the same before. Earlier results do not count."
 NOT_DONE = "I did not do that, and nothing was changed. Please try again."
 
@@ -52,6 +57,54 @@ def asks_for_action(request: str, after_action: bool = False, after_question: bo
     if after_question:  # "yes", "the brightness", "Dolphin"
         return not _NEVER_MIND.search(text) or bool(_YES.match(text))
     return bool(_AGAIN.search(text)) and not _NEVER_MIND.search(text)
+
+
+_VAGUE = re.compile(r"\b(thing|things|stuff|something|whatever|thingy)\b", re.I)
+_LIVE_VALUE = re.compile(r"\b(battery|charging|cpu|processor|processes|ram|memory (use|usage|left|free)|free memory|disk|storage|power (profile|mode))\b", re.I)
+
+
+def note_for(request: str, wants_action: bool, after_action: bool) -> str:
+    """What to tell the model beside the request itself."""
+    if wants_action:
+        return UNCLEAR_NOTE if _VAGUE.search(request) and len(request.split()) <= 5 and not after_action else ACTION_NOTE
+    return LIVE_VALUE_NOTE if _LIVE_VALUE.search(request) else ""
+
+
+class Failures:
+    """Remembers which actions of a request failed and were not made good afterwards."""
+
+    def __init__(self) -> None:
+        self._open: dict[str, str] = {}
+        self._question = ""
+
+    def add_result(self, tool: str, result: str, question: str = "") -> None:
+        """question: what Waypilot itself should ask the user if this call failed."""
+        if tool in LOOKING:
+            return
+        try:
+            data = json.loads(result)
+        except ValueError:
+            return
+        kind = "typing" if tool in TYPING else tool
+        if isinstance(data, dict) and (data.get("error") or data.get("ok") is False):
+            # The last sentences of an error can be advice for the model.
+            why = re.sub(r"\s*(Call|Use|Try) (\w+_\w+|the tool).*$", "", str(data.get("error") or "No reason was given."), flags=re.S)
+            why = why.replace("Tell the user this, then stop: ", "Please ")
+            self._open[kind] = question or f"That did not work. {why}"
+            self._question = question
+        else:
+            # Another way may have worked, such as focus_window after launch_app. But nothing
+            # stands in for typing or for a level that was refused.
+            self._question = "" if kind == "set_level" else self._question
+            self._open = {k: v for k, v in self._open.items() if k in ("typing", "set_level") and k != kind}
+
+    def correct(self, reply: str) -> str:
+        """The reply, or the truth if the reply hides a failure."""
+        if self._question:
+            return self._question
+        if not self._open or is_only_a_question(reply) or _ADMITS.search(reply):
+            return reply
+        return " ".join(self._open.values())
 
 
 def is_only_a_question(reply: str) -> bool:
