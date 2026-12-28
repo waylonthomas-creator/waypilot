@@ -567,7 +567,7 @@ def get_window_context_line() -> str:
         if w.get("minimized"):
             desc += " [minimized]"
         elif watched and w.get("monitor") and w["monitor"] != watched.name:
-            desc += f" [on monitor {w['monitor']}, not visible to see_screen until switch_monitor]"
+            desc += f" [on monitor {w['monitor']}, which Waypilot is not watching]"
         if w.get("active"):
             active_str = desc
         items.append(desc)

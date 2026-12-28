@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from waypilot import action_check, quick_commands
+from waypilot import action_check, quick_commands, screen_guard
 from waypilot.bar_view import ANSWER, PROBLEM, QUESTION, answer_seconds
 from waypilot.browser_cdp import (
     browser_click,
@@ -61,6 +61,7 @@ from waypilot.memory_store import find_recent_files, forget_fact, format_memory_
 from waypilot.monitors import switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool
 from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
+from waypilot.screen_layout import get_outputs
 from waypilot.system_info import system_info
 from waypilot.voice_tts import LocalVoiceTTS
 from waypilot.workflows import delete_workflow, list_workflows, run_workflow, save_workflow
@@ -102,7 +103,7 @@ Choose the fastest tool for each job:
    - Typing always needs `window=` naming the app that should receive it. If it is refused, call `focus_window` first. Never type a shell command unless a terminal is the named window.
    - Screen brightness or sound volume -> `set_level(setting="brightness" | "volume", percent=50)` or `change=-10` ("down by 10" is change=-10, "down to 10" is percent=10). Never use a terminal for these. If it is refused, ask the user as it says.
    - Processes, CPU, memory, disk space, battery or power profile -> `system_info()` (it cannot change them). Never look for these on the screen.
-   - See or use the other monitor -> `switch_monitor(monitor="other" | "built-in" | "HDMI-A-1")`. If it says that KDE is asking the user, tell them and stop.
+   - See or use the other monitor -> `switch_monitor(monitor="other" | "built-in" | "HDMI-A-1")`, only if the user asks for another screen. If it says that KDE is asking the user, tell them and stop.
    - Scroll a page -> `scroll(clicks=-5)` (negative = down, positive = up)
    - Drag/drop -> `drag(x1, y1, x2, y2)`
    - Shortcuts -> `hold_key(key="enter" | "esc" | "ctrl+l" | "ctrl+t" | "super" | ...)`
@@ -129,7 +130,7 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "switch_monitor",
-            "description": "Choose which monitor see_screen and clicks cover.",
+            "description": "Choose which monitor see_screen and clicks cover. Only when the user asks for another screen.",
             "parameters": {
                 "type": "object",
                 "properties": {"monitor": {"type": "string", "description": "'other', 'built-in', or a name such as 'HDMI-A-1'"}},
@@ -638,6 +639,7 @@ class WarmAgentEngine:
         self._busy = False
         self._levels = LevelGuard()
         self._closing = CloseGuard()
+        self._screens = screen_guard.ScreenGuard()
         self._was_action = False  # the previous request asked for an action
         self._was_question = False  # and Waypilot answered it with a question
         self._own_question = False  # which came from Waypilot's code, so that "no" always means: do nothing
@@ -734,7 +736,13 @@ class WarmAgentEngine:
                 return json.dumps({"error": why}), None
 
         if name == "switch_monitor":
-            return json.dumps(switch_monitor(str(args.get("monitor", "other")))), None
+            target = str(args.get("monitor", "other"))
+            if len(get_outputs()) > 1 and not (target := self._screens.target(target)):
+                return json.dumps({"ok": False, "not_asked": True, "error": screen_guard.REFUSED}), None
+            res = switch_monitor(target)
+            if res.get("ok"):
+                self._screens.record_switch()
+            return json.dumps(res), None
 
         if name == "set_level":
             return json.dumps(self._set_level(args)), None
@@ -1232,6 +1240,7 @@ class WarmAgentEngine:
                     publish_toast(msg, level="danger", duration_s=4.0)
                     self._closing = CloseGuard()  # a later yes must not answer a question from before the stop
                     self._levels = LevelGuard()
+                    self._screens = screen_guard.ScreenGuard()
                     self._was_question = self._own_question = False
                     return _result(False, msg)
                 if cancel.is_set():
@@ -1241,14 +1250,35 @@ class WarmAgentEngine:
                 if self._last_execute is not None and self._last_execute != execute:
                     # Results from a dry run would mislead the model about what is real now, and the reverse.
                     self.messages = self.messages[:1]
-                    self._levels, self._closing = LevelGuard(), CloseGuard()  # an old question must not get a real yes
+                    self._levels, self._closing, self._screens = LevelGuard(), CloseGuard(), screen_guard.ScreenGuard()  # an old question must not get a real yes
                     self._was_action = self._was_question = self._own_question = False
                     log_lines.append("  history cleared: dry run was switched")
                 self._last_execute = execute
                 self._levels.new_request(goal, from_voice)
                 self._closing.new_request(goal)
+                self._screens.new_request(goal)
                 self._level_reports = []
-                direct = self._answer_directly(goal, log_lines)
+                direct = None
+                if (earlier := self._screens.confirmed_request()) and action_check.is_bare_yes(goal):
+                    res = switch_monitor("other")
+                    log_lines.append(f"  -> switch_monitor(other), confirmed by {goal!r}\n  <- {json.dumps(res)[:220]}")
+                    if self._before_question is not None:
+                        self.messages = list(self._before_question)
+                    if res.get("ok"):
+                        # Now do what was asked for before the question, on the other screen.
+                        goal = earlier
+                        self._was_action = self._was_question = False
+                        self._levels.new_request(goal, from_voice)
+                        self._closing.new_request(goal)
+                        self._screens.new_request(goal)
+                        self._screens.record_switch()
+                    else:
+                        failures = action_check.Failures()
+                        failures.add_result("switch_monitor", json.dumps(res))
+                        self._was_question = self._own_question = False
+                        direct = failures.correct("")
+                else:
+                    direct = self._answer_directly(goal, log_lines)
                 if direct is not None:
                     log_lines[:0] = [f"[Waypilot] goal={goal!r} execute={execute} from_voice={from_voice} (without the model)"]
                     log_lines.append(f"FINAL: {direct}")
@@ -1338,7 +1368,11 @@ class WarmAgentEngine:
                         tools_used += 1
                         tool = tc["function"]["name"]
                         asks = {"set_level": self._levels, "hold_key": self._closing, "run_reflex_procedure": self._closing}.get(tool)
-                        failures.add_result(tool, result, asks.question if asks else "")
+                        if '"not_asked": true' in result:
+                            if wants_action:
+                                failures.add_result(tool, result, screen_guard.QUESTION)
+                        else:
+                            failures.add_result(tool, result, asks.question if asks else "")
                         if tool not in action_check.LOOKING:
                             acted = True
                             really_done = really_done or '"ok": true' in result and '"dry_run": true' not in result
@@ -1380,7 +1414,9 @@ class WarmAgentEngine:
                     if self.messages[-1]["role"] == "assistant":
                         self.messages[-1] = {"role": "assistant", "content": final_txt}
                 self._was_question = final_txt.endswith("?")
-                self._own_question = final_txt == action_check.WHICH_ONE or final_txt.startswith("Nothing was c")
+                if final_txt == screen_guard.QUESTION:
+                    self._screens.asked()
+                self._own_question = final_txt in (action_check.WHICH_ONE, screen_guard.QUESTION) or final_txt.startswith("Nothing was c")
                 self._before_question = history_before if self._was_question else None
                 log_lines.append(f"FINAL: {final_txt}")
                 self._tell(final_txt, from_voice, ok=finished)
