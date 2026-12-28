@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -388,3 +389,29 @@ def test_first_action_waits_until_kwin_has_the_devices(monkeypatch, answers, sle
     monkeypatch.setattr(input_ctrl, "qdbus", lambda *_a: next(replies))
     ctrl._wait_for_kwin([SimpleNamespace(device=SimpleNamespace(path=f"/dev/input/event{n}")) for n in (7, 8)])
     assert len(slept) == sleeps
+
+
+@pytest.mark.parametrize("key,resumed", [(e.KEY_U, True), (e.KEY_R, False)])  # Spectacle records the screen with R
+def test_resume_key(monkeypatch, key, resumed):
+    control_bus.set_emergency_stop(True, "test")
+    daemon = hotkey_daemon.SkydiveHotkeyDaemon()
+    readable, writable = os.pipe()
+    os.write(writable, b"x")
+
+    def read():
+        os.read(readable, 1)
+        daemon.stop_event.set()  # ends the loop after this batch
+        return [SimpleNamespace(type=e.EV_KEY, code=code, value=1) for code in (e.KEY_LEFTMETA, e.KEY_LEFTALT, key)]
+
+    keyboard = SimpleNamespace(name="kbd", path="/dev/input/event1", fileno=lambda: readable, read=read,
+                               close=lambda: os.close(readable))
+    monkeypatch.setattr(hotkey_daemon.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(hotkey_daemon.evdev, "list_devices", lambda: [keyboard.path])
+    monkeypatch.setattr(hotkey_daemon, "notify", lambda *_a: None)
+    monkeypatch.setattr(daemon, "_open_keyboards", lambda new: [keyboard] if new else [])
+    monkeypatch.setattr(daemon, "_detect_npu_badge", lambda: "x")
+    monkeypatch.setattr(daemon, "_background_ring_worker", lambda: None)
+    monkeypatch.setattr(daemon.asr, "load", lambda: None)
+    daemon.run()
+    os.close(writable)
+    assert control_bus.is_emergency_stopped() is not resumed

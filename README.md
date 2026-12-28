@@ -76,7 +76,7 @@ Speech that is silent, unclear or impossibly long for the clip is not acted on. 
 - **Hold `⌃⌥V`** — Push-to-Talk Voice Control (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
 - **`⌃⌥D`** — Toggle **Developer Overlay Mode** (draws live cyan NPU icon boxes + green OCR text boxes + red click dots + X/Y rulers directly on screen, 100% click-through)
 - **`⌃⌥Esc`** — Instant Emergency Stop: interrupts drags, typing and held keys, and blocks app, link and Chrome actions. Stays on across a restart until you resume
-- **`⌃⌥R`** — Resume (`ARMED`)
+- **`⌃⌥U`** — Resume (`ARMED`)
 - **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames + keystrokes to `repro_bundles/`
 - **`⌃⌥N`** — Toggle NPU mode (Option B ↔ Option A)
 
