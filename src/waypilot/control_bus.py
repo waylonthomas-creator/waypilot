@@ -204,3 +204,27 @@ def publish_dev_boxes(
 def clear_dev_boxes() -> None:
     with _edit_overlay() as cur:
         cur.pop("dev_boxes", None)
+
+
+def microphone_status(session: str, message: str) -> None:
+    """A short lease prevents a dead listener leaving the indicator on indefinitely."""
+    with _edit_overlay() as cur:
+        current = cur.get("mic") or {}
+        if message:
+            if current.get("session") != session:
+                current = {"session": session}
+            current.update(message=message, expires_at=time.time() + 2.5)
+            cur["mic"] = current
+        elif current.get("session") == session:
+            del cur["mic"]
+
+
+def microphone_ack(session: str, *, mute: bool = False) -> None:
+    """Only the visible HUD can acknowledge the current listener. Mute stays latched."""
+    with _edit_overlay() as cur:
+        mic = cur.get("mic") or {}
+        if mic.get("session") == session:
+            if mute:
+                mic["mute"] = True
+            else:
+                mic["visible_at"] = time.time()

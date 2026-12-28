@@ -41,6 +41,7 @@ from waypilot.agent_daemon import send_daemon_request
 from waypilot.bar_view import LISTENING
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import live_execution_allowed, load_config
+from waypilot.continuous_voice import Listener
 from waypilot.control_bus import (
     clear_typing_request,
     is_dev_overlay_enabled,
@@ -110,6 +111,8 @@ class SkydiveHotkeyDaemon:
             cpu_threads=_CFG.voice.cpu_threads,
             vocabulary=_CFG.voice.vocabulary,
         )
+        self.listener: Listener | None = None
+        self._ptt_closing = threading.Event()
         self._ptt_active = False
         self._ptt_key = e.KEY_V  # the key being held, the keyboard it is on, and when it went down
         self._ptt_device: evdev.InputDevice | None = None
@@ -198,8 +201,24 @@ class SkydiveHotkeyDaemon:
             return
         spawn_ask(goal, execute)
 
+    def _listening(self) -> bool:
+        return self.listener is not None and self.listener.thread.is_alive()
+
+    def _stop_listening(self) -> None:
+        if self.listener is not None:
+            self.listener.stop.set()
+
+    def _toggle_listening(self) -> None:
+        if self._listening():
+            self._stop_listening()
+        elif self._ptt_active or self._ptt_closing.is_set():
+            publish_toast("Finish push-to-talk before starting voice preview.", duration_s=2.0)
+        elif not is_emergency_stopped():
+            self.listener = Listener(self.asr, _CFG.voice.mic_target)
+            self.listener.thread.start()
+
     def _start_ptt(self, key: int = e.KEY_V, device: evdev.InputDevice | None = None, pressed_at: float = 0.0) -> None:
-        if self._ptt_active:
+        if self._ptt_active or self._listening():
             return
         self._ptt_active = True
         self._ptt_key, self._ptt_device, self._ptt_pressed_at = key, device, pressed_at
@@ -258,6 +277,7 @@ class SkydiveHotkeyDaemon:
     def _take_recorder(self) -> PushToTalkRecorder:
         """End the current recording's turn, so that a new press starts a fresh one."""
         self._ptt_active = False
+        self._ptt_closing.set()
         recorder, self.recorder = self.recorder, PushToTalkRecorder(_CFG.voice.mic_target)
         return recorder
 
@@ -269,7 +289,10 @@ class SkydiveHotkeyDaemon:
 
         def _worker() -> None:
             send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
-            path, _dur = recorder.stop()
+            try:
+                path, _dur = recorder.stop()
+            finally:
+                self._ptt_closing.clear()
             if path is not None:
                 path.unlink(missing_ok=True)
 
@@ -315,7 +338,10 @@ class SkydiveHotkeyDaemon:
             path: Path | None = None
             try:
                 time.sleep(TAIL_S)  # people let go of the key while finishing the last word
-                path, dur = recorder.stop()
+                try:
+                    path, dur = recorder.stop()
+                finally:
+                    self._ptt_closing.clear()
                 if path is None or dur < 0.5:
                     publish_toast(f"Too short: hold {key_name} while you speak", level="ok", duration_s=4.0)
                     return
@@ -422,6 +448,7 @@ class SkydiveHotkeyDaemon:
         sel.unregister(dev)
         self._known_devices.discard(dev.path)
         self.pressed.clear()  # its key releases will never arrive
+        self._stop_listening()
         if self._ptt_device is dev:
             self._discard_ptt("The keyboard was interrupted.")
         dev.close()
@@ -449,7 +476,7 @@ class SkydiveHotkeyDaemon:
         self._rescan_keyboards(sel)
         next_scan = time.monotonic() + 2.0
         print("[hotkeys] Copilot key: hold=Voice, tap=Type", flush=True)
-        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | Hold ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥U=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
+        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥U=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
 
         try:
             while not self.stop_event.is_set():
@@ -465,18 +492,23 @@ class SkydiveHotkeyDaemon:
                             if ev.type != e.EV_KEY:
                                 continue
                             if ev.value == 1:  # key down
+                                was_down = ev.code in self.pressed
                                 self.pressed.add(ev.code)
                                 name = e.KEY.get(ev.code, str(ev.code))
                                 mac_ctrl = bool(self.pressed & MAC_CTRL_CODES)
                                 mac_opt = bool(self.pressed & MAC_OPT_CODES)
                                 mac_cmd = bool(self.pressed & MAC_CMD_CODES)
-                                if ev.code == COPILOT_KEY:
-                                    self._start_ptt(COPILOT_KEY, dev, ev.timestamp())
+                                if ev.code == COPILOT_KEY and not was_down:
+                                    if self._listening():
+                                        self._stop_listening()
+                                    else:
+                                        self._start_ptt(COPILOT_KEY, dev, ev.timestamp())
                                 elif mac_ctrl and mac_opt and not mac_cmd:
                                     if ev.code in (e.KEY_ESC, e.KEY_U, e.KEY_SPACE, e.KEY_V, e.KEY_B, e.KEY_N, e.KEY_D):
                                         print(f"[hotkeys] pressed Ctrl+Win+{name} on {dev.name}", flush=True)
                                     if ev.code == e.KEY_ESC and self._debounced("estop"):
                                         print("[hotkeys] EMERGENCY STOP TRIGGERED!", flush=True)
+                                        self._stop_listening()
                                         set_emergency_stop(True, reason="⌃⌥Esc")
                                         send_daemon_request({"cmd": "cancel"}, timeout_s=0.3, wait_reply=False)
                                         notify("Waypilot EMERGENCY STOP", "All agent input blocked. Press ⌃⌥U (Ctrl+Win+U) to resume.", "critical")
@@ -486,8 +518,11 @@ class SkydiveHotkeyDaemon:
                                         notify("Waypilot Resumed", "Agent input re-enabled (ARMED).")
                                     elif ev.code == e.KEY_SPACE and self._debounced("cmdbar", 0.5):
                                         self._launch_command_bar()
-                                    elif ev.code == e.KEY_V:
-                                        self._start_ptt(e.KEY_V, dev, ev.timestamp())
+                                    elif ev.code == e.KEY_V and not was_down:
+                                        if _CFG.voice.shortcut_mode == "toggle":
+                                            self._toggle_listening()
+                                        else:
+                                            self._start_ptt(e.KEY_V, dev, ev.timestamp())
                                     elif ev.code == e.KEY_B and self._debounced("bookmark", 1.5):
                                         threading.Thread(target=self._handle_bookmark, daemon=True).start()
                                     elif ev.code == e.KEY_N and self._debounced("npu_toggle", 2.0):
@@ -503,6 +538,9 @@ class SkydiveHotkeyDaemon:
                     except OSError:
                         self._drop_keyboard(sel, dev)
         finally:
+            self._stop_listening()
+            if self.listener is not None:
+                self.listener.thread.join(timeout=1.0)
             if self._ptt_active and (path := self.recorder.stop()[0]) is not None:
                 path.unlink(missing_ok=True)
             for key in list(sel.get_map().values()):

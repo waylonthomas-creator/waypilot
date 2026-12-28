@@ -38,7 +38,7 @@ from waypilot.bar_view import (  # noqa: E402
     IDLE, LISTENING, PROBLEM, QUESTION, REDRAW_MS, STOPPED, TYPING, WORKING, Ring, View, VoiceMeter, look, ring,
 )
 from waypilot.click_effect import HOP_S, TOTAL_S, ClickEffect  # noqa: E402
-from waypilot.control_bus import clear_typing_request, is_emergency_stopped  # noqa: E402
+from waypilot.control_bus import clear_typing_request, is_emergency_stopped, microphone_ack  # noqa: E402
 from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
@@ -215,12 +215,18 @@ class Bar:
         self.key.set_valign(Gtk.Align.CENTER)
         self.key_does = Gtk.Label()
         self.key_does.add_css_class("small")
+        self.mute = Gtk.Button(label="Mute mic")
+        self.mute.add_css_class("mode")
+        self.mute.set_focusable(False)
+        self.mute.set_valign(Gtk.Align.CENTER)
+        self.mute.set_tooltip_text("Stop continuous listening")
+        self.mute.connect("clicked", lambda _b: microphone_ack(self.view.mic_session, mute=True))
         self.close = Gtk.Button(label="\u00d7")
         self.close.add_css_class("dismiss")
         self.close.set_valign(Gtk.Align.CENTER)
         self.close.set_tooltip_text("Dismiss")
         self.close.connect("clicked", lambda _b: self._dismiss())
-        for part in (self.orb, self.label, self.entry, self.dry, self.mode, self.key, self.key_does, self.close):
+        for part in (self.orb, self.label, self.entry, self.dry, self.mode, self.key, self.key_does, self.mute, self.close):
             row.append(part)
         self.panel.append(row)
 
@@ -265,6 +271,7 @@ class Bar:
         self.key.set_visible(bool(key))
         self.key_does.set_text(does)
         self.key_does.set_visible(bool(does))
+        self.mute.set_visible(bool(view.mic_session))
         self.close.set_visible(state == PROBLEM or (state == QUESTION and not view.yes_label))
         self.choices.set_visible(bool(view.yes_label))
         self.yes.set_label(view.yes_label or "Yes")
@@ -276,11 +283,12 @@ class Bar:
     def usable_parts(self) -> list:
         """The widgets that take the mouse. Nothing does while Waypilot works, so that its own clicks get through."""
         state = self.view.state
+        mute = [self.mute] if self.view.mic_session else []
         if state in (IDLE, WORKING):
-            return []
+            return mute
         if state == TYPING or self.view.yes_label:
             return [self.logo, self.panel]
-        return [self.logo, self.close] if self.close.get_visible() else [self.logo]
+        return mute + ([self.logo, self.close] if self.close.get_visible() else [self.logo])
 
     def _start_moving(self) -> None:
         """Draw the ring, and keep drawing it for as long as it moves. While it is still this costs nothing."""
@@ -568,6 +576,7 @@ class SkydiveOverlayApp(Gtk.Application):
         self.area: Gtk.DrawingArea | None = None
         self._state: dict = {}
         self._connector: str | None = None
+        self._next_mic_check = 0.0
         self._drawn: str | None = None  # what is on screen now
         self.bar: Bar | None = None
         self.clicks: ClickLayer | None = None
@@ -695,11 +704,32 @@ class SkydiveOverlayApp(Gtk.Application):
                 self.bar.start_typing()
         if self.bar.update(ov, self._state["estop"], now):
             self._set_keyboard(self.bar.typing)
+        if self.bar.view.mic_session and self.bar.mute.get_mapped() and now >= self._next_mic_check:
+            self._next_mic_check = now + 0.45
+            self._check_mic(self.bar.view.mic_session)
         self.bar.place(self.win.get_width(), self.win.get_height())
         self._set_input_region()
         self._show_click(ov.get("reticle") or {}, pw_meta)
         if self._state["asking"]:
             self._point_out(ov.get("dev_boxes") or {}, now)
+
+    def _check_mic(self, session: str) -> None:
+        """Only renew listening while the indicator is mapped and KDE reports an unlocked screen."""
+        from gi.repository import Gio
+
+        def checked(bus, result):
+            try:
+                locked, = bus.call_finish(result).unpack()
+            except GLib.Error:
+                locked = True
+            if self.bar and session == self.bar.view.mic_session:
+                microphone_ack(session, mute=locked or not self.bar.mute.get_mapped())
+
+        bus = self.get_dbus_connection()
+        if bus is not None:
+            bus.call("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver",
+                     "GetActive", None, GLib.VariantType.new("(b)"), Gio.DBusCallFlags.NONE,
+                     350, None, checked)
 
     def _show_click(self, click: dict, picture: dict) -> None:
         if float(click.get("ts", 0.0)) <= self._last_click:
