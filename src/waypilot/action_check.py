@@ -107,6 +107,25 @@ class Failures:
         return " ".join(self._open.values())
 
 
+_NEEDS_CONTEXT = re.compile(r"\b(it|that|them|same|undo|repeat|more|less|back|another|continue)\b", re.I)
+_DROPPED = re.compile(r"^(no|ok|okay)?[\s,.]*(never ?mind|forget (it|that|about it)|cancel( that| it)?|nothing)\b[\s\w]{0,12}[.!]*$", re.I)
+
+
+def stands_alone(request: str) -> bool:
+    """True for an action that can be carried out without knowing what was said before."""
+    return asks_for_action(request) and not _NEEDS_CONTEXT.search(request)
+
+
+def is_never_mind(request: str) -> bool:
+    return bool(_DROPPED.match(request.strip()))
+
+
+def without_done(reply: str) -> str:
+    """For a dry run: "Done, it would be 90 percent" without the "Done"."""
+    rest = re.sub(r"^(done|all set|okay|ok)\b[\s.,!:;–—-]*", "", reply, flags=re.I)
+    return rest[:1].upper() + rest[1:] if rest and rest != reply else reply
+
+
 def is_only_a_question(reply: str) -> bool:
     return reply.rstrip().endswith("?") and len(re.findall(r"[.!?](?:\s|$)", reply)) == 1
 
