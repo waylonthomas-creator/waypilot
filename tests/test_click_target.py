@@ -11,6 +11,8 @@ from PIL import Image, ImageDraw
 from waypilot import action_check, agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
 from waypilot.click_target import find, page_items, parse, screen_items
 from waypilot.cross_finder import find_crosses
+from waypilot.frame_finder import is_framed
+from waypilot.reflex_engine import changed_around
 from waypilot.xdna_vision_client import ScreenElement
 
 
@@ -386,7 +388,31 @@ def test_title_is_clicked_and_the_text_below_it_is_not(engine):
 @pytest.mark.parametrize("words,want", [("sort by dropdown", 2), ("sort by", 1), ("email field", 4), ("country dropdown", 5)])
 def test_label_beside_a_box(words, want):
     form = [text(1, "Sort by", 100, 10), text(2, "Newest", 190, 10), text(3, "Email", 100, 100), text(4, "you@example.com", 100, 130), text(5, "Country: Spain", 400, 100)]
-    assert [i.id for i in find(parse(f"click the {words}"), screen_items(form)).items] == [want]
+    boxes = {form[1].bbox, form[3].bbox, form[4].bbox}
+    assert [i.id for i in find(parse(f"click the {words}"), screen_items(form), boxes.__contains__).items] == [want]
+
+
+@pytest.mark.parametrize("words,label", [("email field", "Email"), ("sort by dropdown", "Sort by")])
+@pytest.mark.parametrize("beside", ["Subscribe", "Send", "Delete", "Go", "Later"])
+@pytest.mark.parametrize("inside", [True, False])
+def test_button_beside_a_box_is_never_taken_for_it(words, label, beside, inside):
+    row = [text(1, label, 100, 10), text(2, beside, 190, 10)]
+    if not inside and beside == "Later":
+        return  # words without a box beside a boxed text: that is a label and its choice
+    boxes = {row[1].bbox} | ({row[0].bbox} if inside else set())
+    assert [i.id for i in find(parse(f"click the {words}"), screen_items(row), boxes.__contains__).items] == [1]
+    assert [i.id for i in find(parse(f"click the {words}"), screen_items(row)).items] == [1]  # no picture to check
+
+
+def test_words_in_a_drawn_box():
+    pytest.importorskip("cv2")
+    image = Image.new("RGB", (600, 200), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle([50, 50, 250, 90], 6, outline="#bbbbbb")
+    draw.rectangle([300, 50, 400, 90], fill="#0066cc")
+    for x, y in ((62, 63), (320, 63), (62, 140)):
+        draw.text((x, y), "Email", fill="black" if x < 300 else "white")
+    assert [is_framed(image, (x, y, x + 32, y + 14)) for x, y in ((62, 63), (320, 63), (62, 140))] == [True, True, False]
 
 
 def test_choices_and_names_without_a_kind():
@@ -580,3 +606,18 @@ def test_slow_answer_needs_the_same_screen(engine, monkeypatch, color, clicked):
     engine.script(("see_screen", {}), ("click_element", {"element_id": 3}), "Done.")
     engine.run_goal("start the login for me", False)
     assert engine.op.click_element.called is clicked
+
+
+def test_small_changes_after_a_click():
+    before = Image.new("RGB", (900, 600), "white")
+    pointer, opened = before.copy(), before.copy()
+    ImageDraw.Draw(pointer).polygon([(300, 300), (300, 330), (320, 322)], fill="black")
+    ImageDraw.Draw(opened).rectangle([280, 380, 400, 460], outline="black")
+    assert not changed_around(before, pointer, (300, 300))
+    assert changed_around(before, opened, (300, 300))
+
+
+def test_answer_uses_the_users_words_and_no_false_alarm(engine):
+    engine.op.verify_visual_change.return_value = {"screen_changed": "unclear"}
+    engine.op.click_element.side_effect = lambda *_a, **_k: {"clicked": "Pullrequests", "x": 1, "y": 1, "dry_run": False}
+    assert engine.run_goal("click pull requests", False)["final"] == 'I clicked "Pull requests".'
