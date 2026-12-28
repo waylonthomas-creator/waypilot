@@ -1,11 +1,13 @@
-"""Read-only facts about this computer: processes, CPU, memory, disk and battery.
+"""Read-only facts about this computer: processes, CPU, memory, disk, battery and power profile.
 
-Reads /proc and /sys directly, so no command is ever run on behalf of the model.
+Nothing from the model reaches this code. It reads /proc and /sys, and runs one fixed command
+that asks the power profile service which profile is active.
 """
 from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -13,6 +15,10 @@ from typing import Any
 
 PROC = Path("/proc")
 POWER = Path("/sys/class/power_supply")
+PLATFORM_PROFILE = Path("/sys/firmware/acpi/platform_profile")
+PROFILE_SERVICES = ("org.freedesktop.UPower.PowerProfiles", "net.hadess.PowerProfiles")  # new and old name
+# The names in KDE's battery menu, for the service's names and the firmware's.
+PROFILE_NAMES = {"power-saver": "power save", "low-power": "power save", "quiet": "power save"}
 KERNEL_THREAD = 0x00200000  # PF_KTHREAD
 PAGE = os.sysconf("SC_PAGE_SIZE")
 GB = 1e9
@@ -95,6 +101,23 @@ def _batteries() -> list[dict[str, Any]]:
     return out
 
 
+def _power_profile() -> str:
+    """The profile that KDE shows, or the firmware's own setting if the service is not there."""
+    for service in PROFILE_SERVICES:
+        cmd = ["busctl", "--system", "get-property", service, "/" + service.replace(".", "/"), service, "ActiveProfile"]
+        try:
+            run = subprocess.run(cmd, capture_output=True, text=True, timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
+            break
+        if run.returncode == 0 and (name := run.stdout.partition('"')[2].partition('"')[0]):  # s "balanced"
+            return PROFILE_NAMES.get(name, name)
+    try:
+        name = PLATFORM_PROFILE.read_text().strip()
+    except OSError:
+        name = ""
+    return PROFILE_NAMES.get(name, name) or "unknown"
+
+
 def _top(amounts: dict[str, float], digits: int) -> dict[str, float]:
     top = sorted(amounts.items(), key=lambda kv: -kv[1])[:5]
     return {name: rounded for name, value in top if (rounded := round(value, digits)) > 0}
@@ -124,4 +147,5 @@ def system_info(sample_s: float = 0.5) -> dict[str, Any]:
         "memory": {**_memory(), "largest_gb": _top(memory, 1)},
         "disk": _disks(),
         "battery": _batteries() or "none found",
+        "power_profile": _power_profile(),
     }

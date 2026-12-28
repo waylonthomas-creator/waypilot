@@ -247,7 +247,7 @@ def switch_monitor(monitor: str = "other") -> str:
 
 @tool
 def system_info() -> str:
-    """Read process count, CPU, memory, disk space and battery, with the busiest and largest programs."""
+    """Read process count, CPU, memory, disk space, battery and power profile, with the busiest and largest programs."""
     return json.dumps(_system_info())
 
 
