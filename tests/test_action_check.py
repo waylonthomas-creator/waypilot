@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from waypilot import action_check, agent_daemon
+from waypilot import action_check, agent_daemon, control_bus
 from waypilot.agent_daemon import DAEMON_TOOLS_SCHEMA
 from waypilot.close_guard import CloseGuard, front_window_keys
 
@@ -332,3 +332,39 @@ def test_reflex_steps_cannot_close_a_window_either(engine, front):
     engine.script({"tool": "run_reflex_procedure", "args": {"steps": [{"op": "hold_key", "key": "alt+f4"}]}}, "Closed.")
     assert engine.run_goal("I am finished with this", False)["final"] == ASKED
     engine.op.run_reflex_procedure.assert_not_called()
+
+
+@pytest.mark.parametrize("request_,reply,looked,claims", [
+    ("Separateness to 60 percent", "I'd set the volume to 60 percent.", False, True),
+    ("the brightness", "I would set the brightness to 60 percent.", False, True), ("hm", "Done.", False, True),
+    ("hm", "I’ve opened Dolphin.", False, True), ("hm", "I'll open Dolphin.", True, True),
+    ("find my downloads", "I've found three files.", True, False), ("hello", "I'd be happy to help.", False, False),
+    ("what did you do?", "I've set the brightness to 60 percent.", False, False), ("hm", "I have no tool for that.", False, False),
+    ("hm", "I would not do that.", False, False), ("Battery level", "It is at 85 percent.", True, False),
+])
+def test_claims(request_, reply, looked, claims):
+    assert action_check.claims_action(request_, reply, looked) is claims
+
+
+def test_claim_after_an_unclear_request_is_checked(engine):
+    call = {"tool": "set_level", "args": {"setting": "volume", "percent": 60}}
+    engine.script("I'd set the volume to 60 percent.", call, "I'd set the volume to 60 percent.")
+    assert "Did you mean the screen brightness" in engine.run_goal("Separateness to 60 percent", False)["final"]
+    assert engine.left == []
+    engine.script("I'd do this.", "I'd do this.")
+    assert engine.run_goal("Separateness to 60 percent", False)["final"] == action_check.NOT_DONE
+    engine.script("I'd do this.", "Which setting do you mean?")
+    assert engine.run_goal("Separateness to 60 percent", False)["final"] == "Which setting do you mean?"
+
+
+def test_yes_to_closing_is_blocked_by_emergency_stop(engine, front, set_live):
+    set_live("true")
+    engine.script()
+    assert engine.run_goal("Close this window", True)["final"] == ASKED
+    control_bus.set_emergency_stop(True, "test")
+    res = engine.run_goal("yes", True)
+    assert res["ok"] is False and "Emergency Stop is active" in res["final"]
+    engine.op.input.hold_key.assert_not_called()
+    control_bus.set_emergency_stop(False, "test")
+    assert engine.run_goal("yes", True)["final"] == action_check.NOT_ASKED
+    engine.op.input.hold_key.assert_not_called()
