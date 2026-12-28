@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Transparent Click-Through KDE Plasma Wayland Skydive HUD Overlay.
+"""Waypilot's overlay on KDE Plasma Wayland: one small bar, the click marker and the detection boxes.
 
-Uses GTK4 + Gtk4LayerShell (wlr-layer-shell OVERLAY layer, empty Cairo input
-region so mouse/keyboard events pass straight through to desktop & games).
+Uses GTK4 + Gtk4LayerShell (wlr-layer-shell OVERLAY layer). The surface covers the whole
+monitor, but its input region holds only the parts of the bar that can be used, so all
+other mouse events pass straight through to desktop & games. The surface always stays
+mapped, because KDE forgets that it is hidden from screen capture when it is unmapped.
 
 Must be launched with:
   LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so /usr/bin/python3 src/overlay_hud.py
@@ -11,8 +13,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import signal
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -22,16 +28,53 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell, Pango  # noqa: E402
 
 # Runs under the system python (for GTK), where the waypilot package is not installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from waypilot import typed_command  # noqa: E402
+from waypilot.bar_view import IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, View, look  # noqa: E402
+from waypilot.control_bus import clear_typing_request, is_emergency_stopped  # noqa: E402
 from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
-CONTROL_PATH = Path("/dev/shm/waypilot-control.json")
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
 SHM_FRAME_META = Path("/dev/shm/waypilot-frame.json")
-STOP_NOTICE_BOTTOM = 72  # px kept free below the Emergency Stop notice, for the KDE panel
+POSITION_FILE = Path.home() / ".cache" / "waypilot" / "bar_position.json"
+
+BAR_WIDTH = 480
+BAR_BOTTOM = 72  # px kept free below the bar, for the KDE panel
+ORB = 30
+MINT, RED, AMBER = (0.455, 0.890, 0.769), (1.0, 0.420, 0.369), (1.0, 0.769, 0.420)
+
+CSS = """
+window, window.background { background-color: transparent; }
+.bar { background-color: #17191e; border: 1px solid #3a3f48; border-radius: 26px; padding: 10px 16px 10px 11px; color: #ffffff; font-size: 15px; }
+.bar.stopped { background-color: #b3261e; border-color: #e0675e; }
+.bar label { color: #ffffff; }
+.bar label.key { border: 1px solid #5b626d; border-radius: 5px; padding: 1px 6px; font-size: 12px; color: #d5dae1; }
+.bar.stopped label.key { border-color: #ffffff; color: #ffffff; }
+.bar label.small { font-size: 13px; color: #d5dae1; }
+.bar.stopped label.small { color: #ffffff; }
+.bar label.dry { font-size: 12px; font-weight: 600; color: #ffc46b; }
+.bar entry, .bar entry:focus-within { background: none; border: none; box-shadow: none; outline: none; color: #ffffff; caret-color: #74e3c4; font-size: 15px; padding: 0; min-height: 30px; }
+.bar button { background: none; border: 1px solid #5b626d; box-shadow: none; text-shadow: none; color: #ffffff; border-radius: 10px; min-height: 34px; padding: 4px 16px; font-size: 14px; font-weight: 600; }
+.bar button:hover { background-color: #2a2e36; }
+.bar button.yes { background-color: #74e3c4; border-color: #74e3c4; }
+.bar button.yes label { color: #17191e; }
+.bar button.mode { min-height: 22px; padding: 1px 8px; font-size: 12px; }
+.bar button.mode.dry label { color: #ffc46b; }
+.bar button.dismiss { background-color: #343943; border: none; border-radius: 14px; min-width: 28px; min-height: 28px; padding: 0; }
+"""
+
+# Strokes on a 24 x 24 grid, one icon for each state.
+ICONS = {
+    LISTENING: [[(7, 10), (7, 14)], [(10, 7), (10, 17)], [(14, 5), (14, 19)], [(17, 9), (17, 15)]],
+    TYPING: [[(6, 7), (18, 7)], [(12, 7), (12, 18)]],
+    WORKING: [[(6.5, 12), (6.5, 12)], [(12, 12), (12, 12)], [(17.5, 12), (17.5, 12)]],
+    "answer": [[(6, 12.5), (10, 16.5), (18, 7.5)]],
+    PROBLEM: [[(12, 6), (12, 13)], [(12, 17.5), (12, 17.5)]],
+    QUESTION: [[(9, 9), (9.6, 7), (12, 6), (14.6, 7), (15, 9), (14, 11), (12, 12.4), (12, 14)], [(12, 17.7), (12, 17.7)]],
+}
 
 
 def _read_json(path: Path) -> dict:
@@ -43,6 +86,266 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
+def hide_from_capture() -> None:
+    """Ask KWin (Plasma 6.6 or newer) to leave this process's windows out of screen recordings.
+
+    Otherwise Waypilot reads its own bar in the pictures it takes, and it would hide what is below.
+    Older versions ignore the property, and the bar then shows in the pictures.
+    """
+    js = f"for (const w of workspace.windowList()) if (w.pid === {os.getpid()}) w.excludeFromCapture = true;"
+    name = f"waypilot_overlay_{os.getpid()}"
+    kwin = ["qdbus6", "org.kde.KWin"]
+    env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
+
+    def call(*args: str) -> str:
+        return subprocess.run([*kwin, *args], env=env, capture_output=True, text=True, timeout=2.0, check=True).stdout.strip()
+
+    try:
+        with tempfile.NamedTemporaryFile("w", prefix="waypilot-kwin-", suffix=".js") as script:
+            script.write(js)
+            script.flush()
+            number = call("/Scripting", "org.kde.kwin.Scripting.loadScript", script.name, name)
+            call(f"/Scripting/Script{number}", "org.kde.kwin.Script.run")
+            time.sleep(0.06)
+            call("/Scripting", "org.kde.kwin.Scripting.unloadScript", name)
+        print("[overlay] asked KWin to hide the overlay from screen capture", flush=True)
+    except (OSError, subprocess.SubprocessError) as ex:
+        print(f"[overlay] could not hide the overlay from screen capture: {ex}", flush=True)
+
+
+class Bar:
+    """The bar: status, answers, questions and the type box in one place."""
+
+    def __init__(self, on_change) -> None:
+        self.on_change = on_change  # called when the bar must be drawn again at once
+        self.typing = False
+        self.dismissed = time.time()  # an old problem is not shown again after a restart
+        self.view = View()
+        self._shown_at = 0.0
+        self._waypilot_clicks = False  # Waypilot is clicking somewhere right now
+        self._x: float | None = None  # center of the bar as a share of the screen width, None = middle
+        self._bottom = BAR_BOTTOM
+        self._drag_from = (0.0, 0.0)
+        self._load_position()
+
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.box.add_css_class("bar")
+        self.box.set_size_request(BAR_WIDTH, -1)
+        self.box.set_halign(Gtk.Align.START)
+        self.box.set_valign(Gtk.Align.END)
+        self.box.set_visible(False)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=11)
+        self.orb = Gtk.DrawingArea()
+        self.orb.set_content_width(ORB)
+        self.orb.set_content_height(ORB)
+        self.orb.set_valign(Gtk.Align.CENTER)
+        self.orb.set_cursor(Gdk.Cursor.new_from_name("grab", None))
+        self.orb.set_draw_func(self._draw_orb)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self._on_drag_begin)
+        drag.connect("drag-update", self._on_drag_update)
+        drag.connect("drag-end", lambda *_a: self._save_position())
+        self.orb.add_controller(drag)
+
+        self.label = Gtk.Label(xalign=0.0)
+        self.label.set_wrap(True)
+        self.label.set_max_width_chars(1)  # wrap at the width of the bar, not at the text's own width
+        self.label.set_lines(6)
+        self.label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.label.set_hexpand(True)
+
+        self.entry = Gtk.Entry()
+        self.entry.set_has_frame(False)
+        self.entry.set_hexpand(True)
+        self.entry.set_placeholder_text("Type a command")
+        self.entry.connect("activate", self._on_submit)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key)
+        self.entry.add_controller(keys)
+
+        self.dry = Gtk.Label(label="Dry run")
+        self.dry.add_css_class("dry")
+        self.mode = Gtk.Button()
+        self.mode.add_css_class("mode")
+        self.mode.set_valign(Gtk.Align.CENTER)
+        self.mode.set_focusable(False)
+        self.mode.connect("clicked", lambda _b: self._show_mode(typed_command.toggle_live()))
+        self.key = Gtk.Label()
+        self.key.add_css_class("key")
+        self.key.set_valign(Gtk.Align.CENTER)
+        self.key_does = Gtk.Label()
+        self.key_does.add_css_class("small")
+        self.close = Gtk.Button(label="\u00d7")
+        self.close.add_css_class("dismiss")
+        self.close.set_valign(Gtk.Align.CENTER)
+        self.close.set_tooltip_text("Dismiss")
+        self.close.connect("clicked", lambda _b: self._dismiss())
+        for part in (self.orb, self.label, self.entry, self.dry, self.mode, self.key, self.key_does, self.close):
+            row.append(part)
+        self.box.append(row)
+
+        self.choices = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.choices.set_margin_start(ORB + 11)
+        self.yes = Gtk.Button(label="Yes")
+        self.yes.add_css_class("yes")
+        self.yes.connect("clicked", lambda _b: self._answer("yes"))
+        no = Gtk.Button(label="No")
+        no.connect("clicked", lambda _b: self._answer("no"))
+        self.choices.append(self.yes)
+        self.choices.append(no)
+        self.box.append(self.choices)
+
+    # --- what it shows -------------------------------------------------------------
+
+    def update(self, overlay: dict, stopped: bool, now: float) -> bool:
+        """Show the current state. Returns True if the bar changed."""
+        self._waypilot_clicks = now < float((overlay.get("reticle") or {}).get("expires_at", 0.0))
+        view = look(overlay, stopped, self.typing, now, self.dismissed)
+        if view == self.view:
+            return False
+        self.view, self._shown_at = view, time.monotonic()
+        state = view.state
+        self.box.set_visible(state != IDLE)
+        (self.box.add_css_class if view.stopped else self.box.remove_css_class)("stopped")
+        self.label.set_visible(state != TYPING)
+        self.label.set_text(view.text)
+        self.entry.set_visible(state == TYPING)
+        self.mode.set_visible(state == TYPING and not view.stopped)
+        self.dry.set_visible(view.dry_run and state in (LISTENING, WORKING))
+        key, does = ("Ctrl Win U", "resumes") if view.stopped else {
+            TYPING: ("Enter", ""), WORKING: ("Ctrl Win Esc", "stops")
+        }.get(state, ("", ""))
+        self.key.set_text(key)
+        self.key.set_visible(bool(key))
+        self.key_does.set_text(does)
+        self.key_does.set_visible(bool(does))
+        self.close.set_visible(state == PROBLEM or (state == QUESTION and not view.yes_label))
+        self.choices.set_visible(bool(view.yes_label))
+        self.yes.set_label(view.yes_label or "Yes")
+        self.orb.queue_draw()
+        return True
+
+    def usable_parts(self) -> list:
+        """The widgets that take the mouse. Nothing does while Waypilot works, so that its own clicks get through."""
+        state = self.view.state
+        if state in (IDLE, WORKING):
+            return []
+        if state == TYPING or self.view.yes_label:
+            return [self.box]
+        return [self.orb, self.close] if self.close.get_visible() else [self.orb]
+
+    def _draw_orb(self, _area, cr: cairo.Context, width: int, height: int) -> None:
+        state = self.view.state
+        stopped = self.view.stopped
+        color = (1.0, 1.0, 1.0) if stopped else {PROBLEM: RED, QUESTION: AMBER}.get(state, MINT)
+        cr.set_source_rgb(*color)
+        cr.arc(width / 2, height / 2, min(width, height) / 2, 0, 2 * math.pi)
+        cr.fill()
+        size = min(width, height) - 8
+        cr.translate((width - size) / 2, (height - size) / 2)
+        cr.scale(size / 24, size / 24)
+        if state == STOPPED:
+            cr.set_source_rgb(0.702, 0.149, 0.118)
+            cr.rectangle(7, 7, 10, 10)
+            cr.fill()
+            return
+        cr.set_source_rgb(0.09, 0.098, 0.118)
+        cr.set_line_width(2.6)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        for stroke in ICONS.get(state, []):
+            cr.move_to(*stroke[0])
+            for point in stroke[1:]:
+                cr.line_to(*point)
+            cr.stroke()
+
+    # --- what the user does ----------------------------------------------------------
+
+    def start_typing(self) -> None:
+        self.typing = True
+        self.entry.set_text("")
+        self._show_mode(typed_command.wants_live())
+
+    def stop_typing(self) -> None:
+        self.typing = False
+        self.on_change()
+
+    def _show_mode(self, live: bool) -> None:
+        self.mode.set_label("Live" if live else "Dry run")
+        (self.mode.remove_css_class if live else self.mode.add_css_class)("dry")
+
+    def _on_key(self, _keys, keyval, _code, _state) -> bool:
+        if keyval != Gdk.KEY_Escape:
+            return False
+        self.stop_typing()
+        return True
+
+    def _on_submit(self, _entry) -> None:
+        text = self.entry.get_text()
+        typed_command.submit(text)
+        self.stop_typing()
+
+    def _click_is_the_users(self) -> bool:
+        """False for a click that Waypilot made itself, or one meant for what was there a moment ago."""
+        return not self._waypilot_clicks and time.monotonic() - self._shown_at > 0.4
+
+    def _dismiss(self) -> None:
+        if self._click_is_the_users():
+            self.dismissed = self.view.message_id
+            self.on_change()
+
+    def _answer(self, word: str) -> None:
+        if self._click_is_the_users():
+            live = not self.view.dry_run
+            self.dismissed = self.view.message_id
+            typed_command.ask(word, live)
+            self.on_change()
+
+    # --- where it is -------------------------------------------------------------------
+
+    def place(self, width: int, height: int) -> None:
+        """Keep the bar at the user's spot, and inside the screen."""
+        center = width * (0.5 if self._x is None else self._x)
+        left = round(max(8, min(width - BAR_WIDTH - 8, center - BAR_WIDTH / 2)))
+        bottom = round(max(8, min(height - 160, self._bottom)))
+        if self.box.get_margin_start() != left or self.box.get_margin_bottom() != bottom:
+            self.box.set_margin_start(left)
+            self.box.set_margin_bottom(bottom)
+
+    def _on_drag_begin(self, _drag, _x, _y) -> None:
+        self._drag_from = (self.box.get_margin_start(), self.box.get_margin_bottom())
+        self._drag_at = self._pointer(_drag)
+
+    def _pointer(self, drag) -> tuple[float, float]:
+        """The pointer on the screen. Offsets from the moving orb would make the bar jump."""
+        event = drag.get_last_event(None)
+        found, x, y = event.get_position() if event is not None else (False, 0.0, 0.0)
+        return (x, y) if found else (0.0, 0.0)
+
+    def _on_drag_update(self, drag, _dx, _dy) -> None:
+        x, y = self._pointer(drag)
+        root = self.box.get_root()
+        left = self._drag_from[0] + x - self._drag_at[0]
+        self._x = (left + BAR_WIDTH / 2) / max(1, root.get_width())
+        self._bottom = self._drag_from[1] - (y - self._drag_at[1])
+        self.place(root.get_width(), root.get_height())
+
+    def _load_position(self) -> None:
+        saved = _read_json(POSITION_FILE)
+        try:
+            self._x, self._bottom = float(saved["x"]), float(saved["bottom"])
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    def _save_position(self) -> None:
+        if self._x is None:
+            return
+        POSITION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        POSITION_FILE.write_text(json.dumps({"x": round(self._x, 4), "bottom": round(self._bottom)}), encoding="utf-8")
+
+
 class SkydiveOverlayApp(Gtk.Application):
     def __init__(self) -> None:
         super().__init__(application_id="dev.waypilot.overlay")
@@ -51,21 +354,21 @@ class SkydiveOverlayApp(Gtk.Application):
         self._state: dict = {}
         self._connector: str | None = None
         self._drawn: str | None = None  # what is on screen now
+        self.bar: Bar | None = None
+        self._input_parts: list | None = None  # rectangles that take the mouse now
 
     def do_activate(self) -> None:
         if self.win is not None:
             return
 
         css = Gtk.CssProvider()
-        css.load_from_string("window, window.background { background-color: transparent; }")
+        css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
         win = Gtk.ApplicationWindow(application=self)
         win.set_decorated(False)
-        win.set_can_target(False)
-        win.set_focusable(False)
 
         LayerShell.init_for_window(win)
         LayerShell.set_namespace(win, "waypilot-hud")
@@ -80,26 +383,50 @@ class SkydiveOverlayApp(Gtk.Application):
         area.set_vexpand(True)
         area.set_can_target(False)
         area.set_draw_func(self._on_draw)
-        win.set_child(area)
-
-        win.connect("map", self._make_click_through)
-        win.connect("realize", self._make_click_through)
+        self.bar = Bar(on_change=self._tick)
+        layers = Gtk.Overlay()
+        layers.set_child(area)
+        layers.add_overlay(self.bar.box)
+        win.set_child(layers)
 
         self.win = win
         self.area = area
+        win.connect("map", self._on_map)
         self._follow_watched_monitor()
         win.present()
 
-        # Re-apply empty input region once surface is mapped, and poll /dev/shm at 20 Hz
-        GLib.timeout_add(150, lambda: (self._make_click_through(win), False)[1])
-        GLib.timeout_add(50, self._tick)
+        # Poll /dev/shm at 20 Hz
+        GLib.timeout_add(50, self._poll)
         GLib.timeout_add(1000, self._follow_watched_monitor)
 
-    @staticmethod
-    def _make_click_through(widget) -> None:
-        surf = widget.get_native().get_surface() if widget.get_native() else None
-        if surf is not None:
-            surf.set_input_region(cairo.Region())
+    def _on_map(self, _win) -> None:
+        self._input_parts = None
+        self._set_input_region()
+        # KWin makes a new window for each mapped surface, a moment after GTK maps it.
+        GLib.timeout_add(400, lambda: threading.Thread(target=hide_from_capture, daemon=True).start())
+
+    def _set_input_region(self) -> None:
+        """Let every click through, except on the parts of the bar that can be used now."""
+        surf = self.win.get_surface()
+        if surf is None:
+            return
+        parts = []
+        for widget in self.bar.usable_parts():
+            ok, b = widget.compute_bounds(self.win)
+            if ok and b.get_width() > 0:
+                parts.append((math.floor(b.get_x()), math.floor(b.get_y()), math.ceil(b.get_width()), math.ceil(b.get_height())))
+        if parts != self._input_parts:
+            self._input_parts = parts
+            surf.set_input_region(cairo.Region([cairo.RectangleInt(*p) for p in parts]))
+            self.area.queue_draw()  # the new region takes effect with the next frame
+
+    def _set_keyboard(self, wanted: bool) -> None:
+        mode = LayerShell.KeyboardMode.EXCLUSIVE if wanted else LayerShell.KeyboardMode.NONE
+        if LayerShell.get_keyboard_mode(self.win) != mode:
+            LayerShell.set_keyboard_mode(self.win, mode)
+            self.area.queue_draw()
+        if wanted:
+            self.bar.entry.grab_focus_without_selecting()
 
     def _follow_watched_monitor(self) -> bool:
         """Draw on the monitor being captured, so that boxes and the click marker line up."""
@@ -107,32 +434,44 @@ class SkydiveOverlayApp(Gtk.Application):
         if mon is not None and self.win is not None and mon.get_connector() != self._connector:
             self._connector = mon.get_connector()
             LayerShell.set_monitor(self.win, mon)
-            # The surface is recreated on the new monitor; it must stay click-through there.
-            GLib.timeout_add(150, lambda: (self._make_click_through(self.win), False)[1])
+            self._input_parts = None  # the surface is recreated on the new monitor
             self._drawn = None
             print(f"[overlay] drawing on {self._connector}", flush=True)
         return True
 
-    def _tick(self) -> bool:
-        ctrl = _read_json(CONTROL_PATH)
+    def _poll(self) -> bool:
+        self._tick()
+        return True
+
+    def _tick(self) -> None:
         ov = _read_json(OVERLAY_PATH)
         pw_meta = _read_json(SHM_FRAME_META)
         now = time.time()
 
         self._state = {
             "now": now,
-            "estop": bool(ctrl.get("emergency_stop", False)),
+            "estop": is_emergency_stopped(),
             "pw_w": int(pw_meta.get("width", 2560)) if pw_meta else 2560,
             "pw_h": int(pw_meta.get("height", 1600)) if pw_meta else 1600,
             "reticle": ov.get("reticle"),
-            "toast": ov.get("toast"),
             "dev_mode": bool(ov.get("dev_mode", False)),
             "dev_boxes": ov.get("dev_boxes"),
             "dev_boxes_hidden_until": float(ov.get("dev_boxes_hidden_until", 0.0) or 0.0),
         }
         if self.area is not None and self._needs_redraw():
             self.area.queue_draw()
-        return True
+        if self.bar is None:
+            return
+        if ov.get("typing_at"):
+            clear_typing_request()
+            if self.bar.typing:
+                self.bar.typing = False  # a second tap closes the type box
+            else:
+                self.bar.start_typing()
+        if self.bar.update(ov, self._state["estop"], now):
+            self._set_keyboard(self.bar.typing)
+        self.bar.place(self.win.get_width(), self.win.get_height())
+        self._set_input_region()
 
     def _needs_redraw(self) -> bool:
         """Redraw only when the picture changes. Constant redraws cost power and make KDE resend the whole screen."""
@@ -144,8 +483,8 @@ class SkydiveOverlayApp(Gtk.Application):
 
         boxes_hidden = now < st["dev_boxes_hidden_until"]
         looks = json.dumps([
-            {k: v for k, v in st.items() if k not in ("now", "dev_boxes_hidden_until")},
-            boxes_hidden, left(st["toast"]) > 0, left(st["reticle"]) > 0, left(st["dev_boxes"]) > 0,
+            {k: v for k, v in st.items() if k not in ("now", "estop", "dev_boxes_hidden_until")},
+            boxes_hidden, left(st["reticle"]) > 0, left(st["dev_boxes"]) > 0,
         ])
         changed = looks != self._drawn
         self._drawn = looks
@@ -160,24 +499,6 @@ class SkydiveOverlayApp(Gtk.Application):
         cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
         cr.close_path()
 
-    def _draw_stop_notice(self, cr: cairo.Context, width: int, height: int) -> None:
-        text = "Waypilot is stopped. Press Left Ctrl + Left Win + U to resume"
-        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        cr.set_font_size(13.5)
-        w, h = cr.text_extents(text).width + 48, 36
-        x, y = (width - w) / 2, height - h - STOP_NOTICE_BOTTOM
-        self._rounded_rect(cr, x, y, w, h, h / 2)
-        cr.set_source_rgba(0.65, 0.08, 0.10, 0.94)
-        cr.fill_preserve()
-        cr.set_source_rgba(1.0, 0.45, 0.45, 0.95)
-        cr.set_line_width(1.2)
-        cr.stroke()
-        cr.rectangle(x + 16, y + h / 2 - 5, 10, 10)
-        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0)
-        cr.fill()
-        cr.move_to(x + 34, y + 23)
-        cr.show_text(text)
-
     def _on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, width: int, height: int) -> None:
         # Clear fully transparent
         cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -187,12 +508,11 @@ class SkydiveOverlayApp(Gtk.Application):
 
         st = self._state
         now = st.get("now", time.time())
-        estop = st.get("estop", False)
         dev_mode = bool(st.get("dev_mode", False))
         dev_boxes = st.get("dev_boxes")
         hidden_until = float(st.get("dev_boxes_hidden_until", 0.0) or 0.0)
 
-        # 0. Developer / Test Mode Live Virtual Clicking Boxes (drawn underneath notices, 100% click-through)
+        # 0. Developer / Test Mode Live Virtual Clicking Boxes (drawn underneath the click marker, 100% click-through)
         if now >= hidden_until:
             if dev_mode:
                 # Subtle physical-pixel coordinate edge ticks along top and left edges
@@ -290,58 +610,7 @@ class SkydiveOverlayApp(Gtk.Application):
                     cr.move_to(bx + 3.5, by + 10.2)
                     cr.show_text(tag)
 
-        # 1. Emergency Stop notice (bottom-center). Nothing is drawn while Waypilot is idle.
-        if estop:
-            self._draw_stop_notice(cr, width, height)
-
-        # 2. Multi-line HUD Response / Status Card (top-center, word-wrapped up to 4 lines)
-        toast = st.get("toast")
-        if toast and now < float(toast.get("expires_at", 0.0)):
-            msg = str(toast.get("message", "")).replace("\n", " ").strip()
-            lvl = toast.get("level", "info")
-            cr.set_font_size(13.5)
-            max_line_w = min(680.0, width - 80.0)
-            words = msg.split()
-            lines: list[str] = []
-            cur_line = ""
-            for w in words:
-                cand = f"{cur_line} {w}".strip()
-                if cr.text_extents(cand).width <= max_line_w or not cur_line:
-                    cur_line = cand
-                else:
-                    lines.append(cur_line)
-                    cur_line = w
-                    if len(lines) >= 3:
-                        break
-            if cur_line and len(lines) < 4:
-                lines.append(cur_line)
-            if not lines:
-                lines = [msg[:80]]
-
-            line_h = 20.0
-            content_w = max(cr.text_extents(ln).width for ln in lines)
-            tw = content_w + 34.0
-            th = len(lines) * line_h + 18.0
-            tx = (width - tw) / 2.0
-            ty = 54.0
-            self._rounded_rect(cr, tx, ty, tw, th, 12)
-            if lvl == "danger":
-                cr.set_source_rgba(0.75, 0.10, 0.12, 0.92)
-            elif lvl == "ok":
-                cr.set_source_rgba(0.08, 0.36, 0.22, 0.90)
-            else:
-                cr.set_source_rgba(0.08, 0.14, 0.24, 0.90)
-            cr.fill_preserve()
-            cr.set_source_rgba(0.35, 0.85, 1.0, 0.45)
-            cr.set_line_width(1.0)
-            cr.stroke()
-
-            cr.set_source_rgba(0.97, 0.99, 1.0, 0.98)
-            for idx, ln in enumerate(lines):
-                cr.move_to(tx + 17.0, ty + 23.0 + idx * line_h)
-                cr.show_text(ln)
-
-        # 3. Animated Click Target Reticle
+        # 1. Animated Click Target Reticle
         ret = st.get("reticle")
         if ret and now < float(ret.get("expires_at", 0.0)):
             # Scale from physical framebuffer coordinates (e.g. 2560x1600) to logical GTK surface coords
