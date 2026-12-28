@@ -9,14 +9,13 @@ Both agents may work on Waypilot. Before starting, read this file on the latest 
 - **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-28 UTC · Claude · PR 7, `claude/project-thread-hj6xng` · based on `bb9ff34`
+### Current handoff · 2026-12-28 UTC · Claude · `claude/project-thread-48e8ms`, on top of PR 7 · based on `e2da2dc`
 
-- **Added** — Spoken "type ... and press enter" is read back in a countdown before it is sent (`sending.py`, `_count_down()`, overlay key `countdown`). A terminal asks first, for typed requests and the model too (`_enter_in_terminal()`). `waypilot trace on` writes the full trace that `d7605cd` took out of the logs (`trace.py`, off by default). Fields and dropdowns are clicked instead of their labels.
-- **Fixed** — Toshy's virtual keyboard no longer counts as a mouse, text is not typed letter by letter, "go to YouTube" works when Chrome installed YouTube as an app, "open a new tab" works inside a sentence, parts of a screen are read at the same size as the whole.
-- **Codex's work** — Reviewed `3f5400a`, `d7605cd`, `0e80eaa`, `6ff996f`: nothing undone. The tab title check now ignores a leading unread count. Continuous preview still never acts; keep that boundary.
-- **After the second machine test** — The countdown starts when the microphone delivers sound, any short phrase cancels (base.en writes "stop" as "top"), and without a working microphone, or when it hears any words that are neither a cancel nor a yes, it asks "Shall I send it?". Dropdowns: 214 of 216 on rendered test pages hit the box, none hit a wrong one.
-- **Checks** — Whole test suite, real OCR on a rendered test page, the bar drawn with GTK under Xvfb. **Not tested:** a spoken "cancel" into the real microphone, and this last change on the machine.
-- **Next decision** — Try the countdown by voice with the owner in dry run, then integrate.
+- **Added** — Waiting for words on the screen (`waiting.py`, tool `wait_for_text`): "wait until Uploading is gone and click Publish", "when Save appears, click it". No model for an exact sentence. The time limit of a command stands still during a wait. Keys and typing after a wait need the same window in front.
+- **Fixed** — `screen_map.py` read a changing line of text again and again without room around it, so it lost letters ("Uploading" became "ploading"). This is in PR 7 too.
+- **Checks** — Whole test suite, and a wait on rendered pages with real OCR. **Not tested:** anything on the machine.
+- **Open** — `scripts/measure_first_step.py` measures what acting on Qwen's first tool call could save, before anything of that is built. It only talks to the model server; do not run it during a voice try.
+- **PR 7** — `e2da2dc` waits for the owner's voice try, then it is merged first. Its own notes are in the Git history of this file.
 
 ## The goal
 
@@ -41,6 +40,7 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 | PR | Branch | State |
 |---|---|---|
 | 1 to 6 | | Merged into `main` (`618039f`): reliability, clicking by name, the one-bar overlay |
+| 8 | `claude/project-thread-48e8ms` | On top of PR 7: waiting for words on the screen |
 | 7 | `claude/project-thread-hj6xng` | Open against `main`. Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
 
 The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. PR 7 was tested there only in a separate worktree. Check the running version before assuming that a checkout change is active.
