@@ -43,8 +43,10 @@ VOCABULARY = (
 )
 COMMAND_EXAMPLES = (
     "Open Dolphin. Scroll down. Click Search. Switch to Chrome. Close this window. "
-    "Open a new tab. Type hello and press Enter."
+    "Open a new tab. Type hello and press Enter. "
+    "Set the brightness to 50 percent. Turn the volume down by 10 percent."
 )
+_EXAMPLE_SENTENCES = {" ".join(re.findall(r"\w+", s.lower())) for s in COMMAND_EXAMPLES.split(".")}
 
 
 @dataclass
@@ -81,6 +83,8 @@ def is_repetitive(text: str) -> bool:
 
 def min_confidence(text: str) -> float:
     words = re.findall(r"\w+", text.lower())
+    if " ".join(words) in _EXAMPLE_SENTENCES:
+        return MIN_CONFIDENCE  # Whisper may repeat its own prompt when it hears only noise
     is_command = bool(words) and words[0] in COMMAND_WORDS and 2 <= len(words) <= 8
     return MIN_COMMAND_CONFIDENCE if is_command else MIN_CONFIDENCE
 
