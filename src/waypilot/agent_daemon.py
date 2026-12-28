@@ -1177,6 +1177,9 @@ class WarmAgentEngine:
                 if is_emergency_stopped() and execute:
                     msg = "Blocked: Emergency Stop is active (press ⌃⌥U to resume)."
                     publish_toast(msg, level="danger", duration_s=4.0)
+                    self._closing = CloseGuard()  # a later yes must not answer a question from before the stop
+                    self._levels = LevelGuard()
+                    self._was_question = self._own_question = False
                     return _result(False, msg)
                 if cancel.is_set():
                     raise Cancelled  # replaced while waiting for the previous request to end
@@ -1242,6 +1245,8 @@ class WarmAgentEngine:
                         if not final_txt:
                             log_lines.append(f"[Turn {turn} | {llm_ms} ms] empty reply")
                             raise RuntimeError("the model gave no answer. Please try again.")
+                        if not acted and not wants_action and action_check.claims_action(goal, final_txt, tools_used > 0):
+                            self._was_action = wants_action = True
                         if wants_action and not acted:
                             if action_check.is_vague(goal) and not final_txt.endswith("?"):
                                 final_txt = action_check.WHICH_ONE
