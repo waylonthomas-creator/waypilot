@@ -37,7 +37,8 @@ Workloads are split across your three compute engines to avoid GPU/NPU contentio
                                         ▼
 [NPU — XDNA 2 (`/dev/accel/accel0`, exclusive mode switched via `npu_mode.sh`)]
    ├── Option B (Default, :5555 ZMQ): Podman FlexMLRT sidecar (`ghcr.io/mitchins/frigate-xdna:0.1.2`)
-   │     • `omniparser-icon-320` (Microsoft OmniParser v2 UI icon detector, 4× tiled for taskbar/bars)
+   │     • `omniparser-icon-640` (default model: Microsoft OmniParser v2 UI icon detector)
+   │     • `omniparser-icon-320` (faster, lower-resolution OmniParser v2 variant, 4× tiled for taskbar/bars)
    │     • `yolov8n-320` (fast 80-class object/game detector)
    ├── Option A (:52625 HTTP): FastFlowLM v1.0.17 (`waypilot-flm.service`, `minicpm-v-4.7:1b` NPU VLM)
    └── Native Loom NPU (:8003 HTTP): `loom-serve v0.3.0 --device='xdna://0?columns=8'`
@@ -77,11 +78,13 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 
 | Physical Keys | macOS Label | Action |
 |---|---|---|
+| **Hold the Copilot key** | (`F23`) | **Push-to-Talk Voice Control**, same as `⌃⌥V` |
+| **Tap the Copilot key** (under 0.3 s) | (`F23`) | **Type-to-Control** command bar, same as `⌃⌥Space` |
 | **`Left Ctrl` + `Left Win` + `Space`** | **`⌃⌥Space`** | **Type-to-Control** floating command bar (`LIVE EXEC` / `DRY-RUN`, `/dev`, `/scan`, `/run <macro>`, `/reset`) |
 | **Hold `Left Ctrl` + `Left Win` + `V`** | **Hold `⌃⌥V`** | **Push-to-Talk Voice Control** (release `V` to transcribe & send to Qwen4; replies spoken via Piper TTS) |
 | **`Left Ctrl` + `Left Win` + `D`** | **`⌃⌥D`** | **Developer Overlay Mode** (draws live click-through cyan NPU + green OCR boxes, red click dots & X/Y edge rulers on screen) |
-| **`Left Ctrl` + `Left Win` + `Esc`** | **`⌃⌥Esc`** | **Instant Emergency Stop** (blocks all `/dev/uinput` output in <1 ms) |
-| **`Left Ctrl` + `Left Win` + `R`** | **`⌃⌥R`** | **Resume** (`ARMED`) |
+| **`Left Ctrl` + `Left Win` + `Esc`** | **`⌃⌥Esc`** | **Instant Emergency Stop** (blocks input, app, link and Chrome actions; stays on until Resume, also across a restart) |
+| **`Left Ctrl` + `Left Win` + `U`** | **`⌃⌥U`** | **Resume** (`ARMED`) |
 | **`Left Ctrl` + `Left Win` + `B`** | **`⌃⌥B`** | **Bookmark Last 45 s** (dumps frames + keystrokes to `repro_bundles/`) |
 | **`Left Ctrl` + `Left Win` + `N`** | **`⌃⌥N`** | **Toggle NPU Mode** (Option B OmniParser v2 ↔ Option A FastFlowLM) |
 
@@ -108,9 +111,9 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 
 Registered globally for Antigravity in `~/.gemini/config/mcp_config.json` (portable copy in `waypilot/mcp_config.example.json`) under server name **`waypilot`**, pointing at `Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom` (`http://127.0.0.1:13305/api/v1/chat/completions`).
 
-**33 exposed MCP tools:**
-- **Perception & Visual Control:** `npu_status`, `get_screen_state`, `click_element`, `click_xy`, `hold_key`, `move_mouse_rel`, `scroll`, `paste_text`, `type_text`, `inspect_crop`, `analyze_screen_flm`, `run_reflex_procedure`, `get_debug_history`, `save_repro_bundle`
-- **OS-Native Desktop:** `list_windows`, `launch_app`, `focus_window`, `open_url`
+**39 exposed MCP tools:**
+- **Perception & Visual Control:** `npu_status`, `see_screen`, `zoom_region`, `get_screen_state`, `click_element`, `click_xy`, `hold_key`, `move_mouse_rel`, `scroll`, `drag`, `paste_text`, `type_text`, `inspect_crop`, `analyze_screen_flm`, `run_reflex_procedure`, `get_debug_history`, `save_repro_bundle`
+- **OS-Native Desktop:** `list_windows`, `launch_app`, `focus_window`, `open_url`, `switch_monitor`, `set_level`, `system_info`
 - **Chrome CDP Bridge (`127.0.0.1:9222`):** `browser_list_tabs`, `browser_switch_tab`, `browser_navigate`, `browser_get_elements`, `browser_click`, `browser_fill`, `browser_read_page`
 - **Context & Memory:** `read_clipboard`, `find_recent_files`, `remember_fact`, `forget_fact`
 - **Saved Reflex Workflows:** `save_workflow`, `list_workflows`, `run_workflow`, `delete_workflow`
@@ -142,7 +145,7 @@ Registered globally for Antigravity in `~/.gemini/config/mcp_config.json` (porta
   - `voice_asr.py` & `voice_tts.py` — Zen 5 CPU `faster-whisper` PTT ASR + `piper-tts` (`pw-play`) spoken replies (0% GPU/NPU).
   - `desktop_ops.py` — KDE Plasma 6 KWin scripting (`list_windows`, `focus_window`, `is_terminal_active`), `launch_app`, `open_url`, Klipper clipboard.
   - `qwen4_agent.py` — One-shot Qwen4 agent + `see_screen` Set-of-Marks & `zoom_region` precision NPU renderer.
-  - `desktop_game_mcp.py` — MCP 2.x stdio server (33 tools).
+  - `desktop_game_mcp.py` — MCP 2.x stdio server (39 tools).
   - `reflex_engine.py`, `xdna_vision_client.py`, `flm_vision_client.py` — 3-speed controller, auto-sizing XDNA 2 ZMQ client (`320`/`640`), FastFlowLM VLM client.
   - `capture.py`, `pipewire_capture_daemon.py`, `atspi_helper.py`, `input_ctrl.py`, `control_bus.py`, `ring_buffer.py`, `hotkey_daemon.py`, `command_bar.py`, `overlay_hud.py` — PipeWire capture, AT-SPI2, `/dev/uinput`, E-stop/reticle bus, 45 s ring buffer, Toshy hotkeys, command bar, and transparent HUD.
 
