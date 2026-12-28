@@ -118,7 +118,7 @@ def start_countdown(text: str, seconds: float, dry_run: bool = False) -> str:
 def answer_countdown(token: str, what: str, by: str = "", until: float = 0.0, talked_over: bool = False) -> None:
     """what: "hearing" (the microphone works, so the time starts), "deaf" (it does not), "speaking",
     "quiet" (that was no cancel), "talking" (no cancel until this time, and it goes on) or "cancel", which is final.
-    talked_over: somebody spoke for so long that a cancel may have been lost in it.
+    talked_over: somebody said something else, in which a cancel may have been lost.
     """
     with _edit_overlay() as cur:
         count = cur.get("countdown") or {}
