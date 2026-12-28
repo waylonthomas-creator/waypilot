@@ -186,6 +186,7 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
         "hold_key": ("press {}", "key"), "browser_navigate": ("open {} in Chrome", "url"),
         "browser_switch_tab": ("switch to the Chrome tab {}", "query"), "browser_click": ("click item {} in Chrome", "wp_id"),
         "browser_fill": ("fill in field {} in Chrome", "wp_id"), "run_workflow": ("run the saved workflow {}", "name"),
+        "save_workflow": ("save the workflow {}", "name"), "delete_workflow": ("delete the workflow {}", "name"),
         "click_element": ("click item {} on the screen", "element_id"),
     }
     if tool in ("click_element", "browser_click") and a("label"):
@@ -217,6 +218,12 @@ def step_text(tool: str, args: dict[str, Any]) -> str:
 def dry_run_answer(steps: list[str], reply: str = "") -> str:
     """Written by Waypilot itself, because the model tends to claim that a simulated action happened."""
     return f"Dry run: I would {', then '.join(dict.fromkeys(steps))}. {without_done(reply)}".rstrip()
+
+
+def names_a_workflow(request: str) -> bool:
+    """Saving and deleting workflows needs more than the word "save", which is also the name of many buttons."""
+    return bool(re.search(r"\b(workflows?|macros?|routines?|shortcuts?|automations?|steps|sequence)\b|\b(save|remember|store) (this|that|it|these|what)\b.*\bas\b"
+                          r"|\b(delete|remove|forget) the saved\b", request, re.I))
 
 
 def says_it_is_not_there(reply: str) -> bool:

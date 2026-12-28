@@ -17,7 +17,11 @@ _CLICK = re.compile(r"(?:(?P<how>double|right|middle|left)[- ]?)?(?:click|tap)\b
 _PRESS = re.compile(rf"(?:press|hit|push|select|choose)(?: on)?(?: the)? (?P<name>.+ {_KIND}\b.*)", re.I)
 _OPEN = re.compile(r"(?:open|go to|take me to|follow)(?: up)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b).+ (?:link|tab|folder|file|page|section|menu|drop-?down)\b.*)", re.I)
 # Without a word such as "link", the name must be exactly that of something on the page.
-_CHOOSE = re.compile(r"(?P<verb>choose|select|pick|open|go to|take me to|follow)(?: up)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b|all\b|every\w*\b).+)", re.I)
+_CHOOSE = re.compile(r"(?P<verb>choose|select|pick|open|go to|take me to|follow|hit|press|push)(?: up| on)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b|all\b|every\w*\b).+)", re.I)
+_KEYS = re.compile(
+    r"^(press|hit|push)( the)? (.*\b(enter|return|esc|escape|space|space ?bar|tab|backspace|delete|insert|home|end|page (up|down)|arrow|up|down|left|right|"
+    r"ctrl|control|alt|shift|super|meta|win|windows|caps lock|print screen|key|f\d{1,2})\b.*|\S)$", re.I
+)
 _HOME_NAME = re.compile(r"^(downloads?|documents?|desktop|music|pictures?|videos?|home|trash|projects?)$", re.I)
 _CLOSE = re.compile(r"(?:close|dismiss|hide|get rid of)(?: the| this| that)? (?P<name>.*\b(?:notice|banner|pop-?up|message|dialog|overlay|warning|ad)s?)", re.I)
 _CLOSES = {"close", "dismiss", "nothanks", "notnow", "closethis", "closebanner", "closedialog", "closepopup", "closemessage"}
@@ -177,7 +181,7 @@ def parse(request: str) -> Target | None:
         return Target((), closing=True, on_page=True, words=m["name"])
     if (m := _CLICK.fullmatch(text)) is None and (m := _PRESS.fullmatch(text)) is None:
         if (m := _OPEN.fullmatch(text)) is None:
-            if (m := _CHOOSE.fullmatch(text)) is None or _HOME_NAME.match(m["name"]):
+            if (m := _CHOOSE.fullmatch(text)) is None or _KEYS.match(text) or _HOME_NAME.match(m["name"]):
                 return None
             exact = True
         if _HOME.match(m["name"]):
@@ -221,6 +225,14 @@ def _anchor(t: Try, items: list[Item]) -> Item | None:
     return found[0] if len(found) == 1 else None
 
 
+def _counted(t: Try, items: list[Item]) -> Item | None:
+    """For "the comments for the second story": the second of several items such as "42 comments"."""
+    m = re.match(rf"({_ORDINAL}) \w+(?: \w+)?$", t.anchor, re.I)
+    rows = _distinct(i for i in items if re.match(rf"\W*\d[\d.,]*k?\W*{re.escape(t.name)}\b", i.label, re.I)) if m else []
+    n = _ORDER.get(m[1].lower(), 99) if m else 99
+    return rows[n] if len(rows) >= 3 and n < len(rows) else None
+
+
 def _choose(t: Try, found: list[Item], items: list[Item]) -> list[Item]:
     """Narrow equal matches down by "first", "at the bottom" or "next to Beta report"."""
     if len(found) < 2:
@@ -260,6 +272,11 @@ def _joined(name: str, items: list[Item]) -> list[Item]:
     return out
 
 
+def notice_boxes(target: Target, items: list[Item]) -> list[tuple[int, int, int, int]]:
+    """Where the notice that must be closed says what it is about."""
+    return [i.bbox for i in items if i.bbox and any(_contains(w, i.label) for w in content_words(target.words))]
+
+
 def find(target: Target, items: list[Item]) -> Found:
     """The best match for the target among these items."""
     if target.closing:
@@ -267,11 +284,13 @@ def find(target: Target, items: list[Item]) -> Found:
         if shut:
             return Found("one" if len(shut) == 1 else "many", shut, shut[0].label)
         # A cross can also close a tab, or be a link to X. It must stand beside the notice, and needs a yes.
-        near = [i.bbox for i in items if i.bbox and any(_contains(w, i.label) for w in content_words(target.words))]
+        near = notice_boxes(target, items)
         cross = _distinct(
             i for i in items if i.bbox and i.label.strip().lower() in _CROSS
-            and any(b[1] - 80 <= (i.bbox[1] + i.bbox[3]) // 2 <= b[3] + 80 and b[0] - 80 <= i.bbox[0] <= b[2] + 800 for b in near)
+            and any(b[1] - 80 <= (i.bbox[1] + i.bbox[3]) // 2 <= b[3] + 80 and b[0] - 80 <= i.bbox[0] for b in near)
         )
+        if len(cross) > 1:  # tabs have crosses too, so the one in the same line wins
+            cross = [i for i in cross if i.bbox and any(b[1] - 8 <= (i.bbox[1] + i.bbox[3]) // 2 <= b[3] + 8 for b in near)]
         if not cross and near:  # a drawn cross is often seen only as a small icon to the right of the words
             cross = _distinct(
                 i for i in items if i.bbox and not i.label and max(i.bbox[2] - i.bbox[0], i.bbox[3] - i.bbox[1]) <= 80
@@ -285,6 +304,8 @@ def find(target: Target, items: list[Item]) -> Found:
         exact = _distinct(i for i in items if key(i.label) == key(t.name)) or _distinct(_joined(t.name, items))
         if len(exact) > 1 and not t.where:
             exact = [i for i in exact if i.in_view] or exact
+        if t.anchor and (counted := _counted(t, items)):
+            return Found("close", [counted], t.name)  # a row without the word would shift the count, so ask
         if exact and t.anchor and _anchor(t, items) is None:
             return Found("some", exact, t.name)  # "comments for the first story" is not just any "comments"
         if exact:
@@ -325,6 +346,14 @@ def where_on_screen(spot: tuple[int, int], size: tuple[int, int]) -> str:
     row = ("top", "middle", "bottom")[min(2, max(0, 3 * spot[1] // max(1, size[1])))]
     column = ("left", "middle", "right")[min(2, max(0, 3 * spot[0] // max(1, size[0])))]
     return "in the middle" if row == column else f"at the {row} {column}" if "middle" not in (row, column) else f"at the {row if column == 'middle' else column}"
+
+
+def looks_like_a_title(element: Any, elements: Iterable[Any]) -> bool:
+    """Several words, and no larger text right above that it would belong to."""
+    x1, y1, _x2, y2 = element.bbox
+    height = y2 - y1
+    above = [e for e in elements if e is not element and e.kind == "text" and 0 < y1 - e.bbox[1] <= 3.5 * height and abs(e.bbox[0] - x1) <= 2 * height]
+    return element.kind == "text" and len(element.label.split()) >= 3 and all(e.bbox[3] - e.bbox[1] <= 1.12 * height for e in above)
 
 
 def screen_items(elements: Iterable[Any], request: str = "", icons: bool = False) -> list[Item]:
@@ -460,19 +489,21 @@ class ClickGuard:
         if not self._screen:
             return "Not done: the screen was not looked at just now, so the position is a guess. Call see_screen first, then use what it shows."
         if tool == "click_element":
+            elements = list(elements)
             hit = [e for e in elements if e.id == int(args["element_id"])]
             if not hit:
                 return None  # click_element says so itself
             spot = (hit[0].cx, hit[0].cy)
         elif tool == "click_xy":
+            elements = list(elements)
             spot = x, y = int(args["x"]), int(args["y"])
             hit = [e for e in elements if e.bbox[0] <= x <= e.bbox[2] and e.bbox[1] <= y <= e.bbox[3] and visible_text(e)]
             hit = sorted(hit, key=lambda e: (e.bbox[2] - e.bbox[0]) * (e.bbox[3] - e.bbox[1]))[:1]
         else:
             return None
-        return self._wrong(visible_text(hit[0]) if hit else "", spot, size)
+        return self._wrong(visible_text(hit[0]) if hit else "", spot, size, bool(hit) and looks_like_a_title(hit[0], elements))
 
-    def _wrong(self, label: str, spot: tuple[int, int] | None, size: tuple[int, int]) -> str | None:
+    def _wrong(self, label: str, spot: tuple[int, int] | None, size: tuple[int, int], title: bool = False) -> str | None:
         """Check what the model wants to click against the user's words."""
         target = self.target
         if target and target.spot:
@@ -492,10 +523,10 @@ class ClickGuard:
         if target is None or not target.tries:
             return None
         if len(key(label)) < 2 and label.strip().lower() not in _CROSS:
-            if spot is None or not any(content_words(t.name) for t in target.tries):
+            if spot is None:
                 return None
             return self._ask("", spot, size)
-        if spot and not any(content_words(t.name) for t in target.tries):
+        if spot and not title and not any(content_words(t.name) for t in target.tries):
             return self._ask(label, None, size)  # "the second result": the model often miscounts in a picture
         fits = {fit(t.name, label) for t in target.tries}
         if "yes" in fits:
