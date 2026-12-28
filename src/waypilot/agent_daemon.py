@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
+from PIL import Image
 
 from waypilot import action_check, click_target, quick_commands, screen_guard
 from waypilot.browser_cdp import (
@@ -734,7 +736,7 @@ class WarmAgentEngine:
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> tuple[str, str | None]:
         if name in ("click_element", "click_xy", "drag", "browser_click", "browser_fill", "run_reflex_procedure"):
-            if (why := self._clicks.refusal(name, args, self.op.last_elements)) is not None:
+            if (why := self._clicks.refusal(name, args, self.op.last_elements, getattr(self.op.last_image, "size", (1, 1)))) is not None:
                 return json.dumps({"ok": False, "error": why}), None
             if name.startswith("browser_") and not args.get("tab_query"):
                 args["tab_query"] = self._clicks.page_tab  # the numbers belong to the page that was looked at
@@ -1198,16 +1200,21 @@ class WarmAgentEngine:
         ]
         return final
 
+    @staticmethod
+    def _front_window(windows: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The window that the user most likely means on the watched screen."""
+        outputs = get_outputs()
+        frame = read_stream_frame() if len(outputs) > 1 else None
+        watched = find_output(frame, outputs) if frame else None
+        here = [w for w in windows if watched is None or w.get("monitor") in ("", None, watched.name)]
+        return next((w for w in here if w.get("active")), here[0] if len(here) == 1 else None)
+
     def _chrome_tab(self) -> str | None:
         """The controllable page that a click request is about, if Chrome is what the user is looking at."""
         target = self._clicks.target
         windows = [w for w in list_windows() if not w.get("minimized")]
         chrome = [w for w in windows if re.search("chrom(e|ium)", str(w.get("cls", "")), re.I)]
-        outputs = get_outputs()
-        frame = read_stream_frame() if len(outputs) > 1 else None
-        watched = find_output(frame, outputs) if frame else None
-        here = [w for w in windows if watched is None or w.get("monitor") in ("", None, watched.name)]
-        front = next((w for w in here if w.get("active")), here[0] if len(here) == 1 else None)
+        front = self._front_window(windows)
         window = front if front in chrome else chrome[0] if len(chrome) == 1 and target and target.on_page else None
         return tab_in_window(str(window.get("caption", "")), self.cfg.browser.cdp_url) if window else None
 
@@ -1232,8 +1239,15 @@ class WarmAgentEngine:
                 failures.add_result("switch_monitor", result)
                 return failures.correct("")
             self._clicks.target = target
-        if target.opening and not any(re.search("chrom|firefox|browser|edge", str(w.get("cls", "")), re.I) for w in list_windows() if not w.get("minimized")):
-            return None
+        if target.spot:
+            return self._click_confirmed(target, goal, log_lines)
+        if target.opening or target.closing:
+            windows = [w for w in list_windows() if not w.get("minimized")]
+            if target.exact:  # "open settings" mostly means an app
+                front = self._front_window(windows)
+                windows = [front] if front else []
+            if not any(re.search("chrom|firefox|browser|edge", str(w.get("cls", "")), re.I) for w in windows):
+                return None
 
         found, tool, look = click_target.Found("none"), "", []
         plain = target.button == "left" and not target.double and not any(t.anchor for t in target.tries)
@@ -1270,6 +1284,8 @@ class WarmAgentEngine:
                 answer += f" {screen_guard.OFFER}"
                 self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": answer}]
             return answer
+        if found.kind == "none" and (keys := self._browser_button(target)):
+            return self._finish(goal, self._tool_call("hold_key", {"key": keys}), log_lines, f"I pressed {keys} for that.")
         if found.kind != "one":
             if not target.opening:
                 self._look = look
@@ -1282,16 +1298,52 @@ class WarmAgentEngine:
         if tool == "click_element" and target.double:
             args["double"] = True
         tc = self._tool_call(tool, args)
-        self._clicks.target = click_target.Target((click_target.Try(found.name),), words=found.name)  # aim at the words that were found
+        # Aim at the words that were found. The label counts too: it was matched in code, by another name of the same symbol perhaps.
+        self._clicks.target = click_target.Target((click_target.Try(found.name), click_target.Try(item.label)), words=found.name)
+        label = (item.label if item.aim(found.name) is None else found.name)[:60]
+        return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
+
+    def _click_confirmed(self, target: click_target.Target, goal: str, log_lines: list[str]) -> str:
+        """Click the place that the user said yes to, if it still looks the same."""
+        x, y = target.spot or (0, 0)
+        before = self._picture_at(x, y)
+        result, img = self._run_tool_call(self._tool_call("see_screen", {"region": "full"}), log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        after = self._picture_at(x, y)
+        if self._stopped(not self.op.input.dry_run):
+            raise Cancelled
+        if not img or before is None or after is None or before.shape != after.shape or np.abs(before - after).mean() > 12:
+            return "The screen has changed since I asked, so nothing was clicked. Please ask again."
+        args: dict[str, Any] = {"x": x, "y": y, "label": target.words}
+        if target.button != "left":
+            args["button"] = target.button
+        if target.double:
+            args["double"] = True
+        return self._finish(goal, self._tool_call("click_xy", args), log_lines, "I clicked it.")
+
+    def _picture_at(self, x: int, y: int) -> np.ndarray | None:
+        image = self.op.last_image
+        if not isinstance(image, Image.Image):
+            return None
+        return np.asarray(image.crop((x - 30, y - 30, x + 30, y + 30)).convert("L"), dtype=np.float32)
+
+    @staticmethod
+    def _browser_button(target: click_target.Target) -> str:
+        """The keys for "click the back button", if the keyboard goes to a browser."""
+        keys = {"back": "alt+left", "forward": "alt+right", "reload": "f5", "refresh": "f5"}.get(" ".join(click_target.content_words(target.words)), "")
+        return keys if keys and re.search("chrom|firefox|browser|edge", get_active_window().get("cls", ""), re.I) else ""
+
+    def _finish(self, goal: str, tc: dict[str, Any], log_lines: list[str], done: str, label: str = "") -> str:
+        """Carry out the one action of a click request and word the answer."""
+        tool, args = tc["function"]["name"], json.loads(tc["function"]["arguments"])
         result, _img = self._run_tool_call(tc, log_lines)
         log_lines.append(f"  <- {result[:220]}")
-        label = item.label if item.aim(found.name) is None else found.name
         failures = action_check.Failures()
         failures.add_result(tool, result)
         if '"dry_run": true' in result:
-            final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label[:60]})])
+            final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label or args.get("label")})])
         else:
-            final = failures.correct(f'I clicked "{label[:60]}"' + (", but the screen did not change." if '"screen_changed": false' in result else "."))
+            final = failures.correct(done[:-1] + ", but the screen did not change." if '"screen_changed": false' in result else done)
         self.messages += [
             {"role": "user", "content": goal},
             {"role": "assistant", "content": "", "tool_calls": [tc]},
@@ -1531,6 +1583,11 @@ class WarmAgentEngine:
                         if img_b64:
                             pending_images.append(img_b64)
 
+                    if self._clicks.question:
+                        final_txt = self._clicks.question
+                        self.messages.append({"role": "assistant", "content": final_txt})
+                        log_lines.append(f"  asked first: {final_txt}")
+                        break
                     if pending_images:
                         self.messages.append(self._image_message(pending_images))
 
@@ -1539,7 +1596,7 @@ class WarmAgentEngine:
                     final_txt = f"I stopped after {turns_used} steps without finishing. Say \"continue\" to let me go on."
                     self.messages.append({"role": "assistant", "content": final_txt})
                     log_lines.append(f"[Turn limit] {final_txt}")
-                if finished and (corrected := failures.correct(final_txt)) != final_txt:
+                if finished and not self._clicks.question and (corrected := failures.correct(final_txt)) != final_txt:
                     final_txt = corrected
                     if self.messages[-1]["role"] == "assistant":
                         self.messages[-1] = {"role": "assistant", "content": final_txt}
@@ -1561,7 +1618,8 @@ class WarmAgentEngine:
                 self._was_question = final_txt.endswith("?")
                 if final_txt.endswith(screen_guard.QUESTION):
                     self._screens.asked()
-                self._own_question = final_txt.endswith((action_check.WHICH_ONE, screen_guard.QUESTION)) or final_txt.startswith("Nothing was c")
+                own = tuple(q for q in (action_check.WHICH_ONE, screen_guard.QUESTION, self._clicks.question) if q)
+                self._own_question = final_txt.endswith(own) or final_txt.startswith("Nothing was c")
                 self._before_question = history_before if self._was_question else None
                 log_lines.append(f"FINAL: {final_txt}")
                 self._tell(final_txt, from_voice, ok=finished)
