@@ -63,6 +63,8 @@ Say or type "switch to the other screen" to change it. The first time, KDE asks 
 
 One small bar shows what Waypilot is doing, its answers and questions, and the type box. It sits above the KDE panel, and nothing is on screen while Waypilot is idle. Drag it by the logo to move it; the place is remembered. Clicks pass through the rest of the bar, except while you type or answer a yes or no question. Problems and questions stay until you dismiss them, answer them or give a new command. While Emergency Stop is on, the bar is red.
 
+The ring around the logo moves with your voice while Waypilot listens, a light travels around it while Waypilot works, and it glows once when an answer arrives. Otherwise it is still. It also stays still if animations are off in KDE, or if the bar could not be hidden from screen recordings.
+
 On Plasma 6.6 or newer, the overlay asks KWin to leave it out of screen recordings, so Waypilot does not read its own bar.
 
 ## Limits per command
