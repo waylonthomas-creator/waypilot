@@ -20,7 +20,8 @@ def is_framed(image: Image.Image, words: tuple[int, int, int, int]) -> bool:
         left, top = x1 + x, y1 + y
         around = left <= words[0] + 2 and top <= words[1] + height // 4 and left + w >= words[2] - 2 and top + h >= words[3] - height // 4
         # The outline of the letters themselves is no box: it fills little of its own rectangle.
-        if around and 1.1 * height <= h <= 4 * height and cv2.contourArea(contour) >= 0.8 * w * h:
+        # The words' own box is often read too tall, up to the height of the box around them.
+        if around and 0.8 * height <= h <= 4 * height and cv2.contourArea(contour) >= 0.8 * w * h:
             return True
     return False
 
