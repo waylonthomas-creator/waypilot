@@ -11,7 +11,7 @@ fi
 
 notify() {
   if command -v notify-send >/dev/null 2>&1; then
-    notify-send -t 4000 "$1" "$2" || true
+    notify-send -a Waypilot -i "${ROOT_DIR}/assets/waypilot-icon.png" -t 4000 "$1" "$2" || true
   fi
 }
 
