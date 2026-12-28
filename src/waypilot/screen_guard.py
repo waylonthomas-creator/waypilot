@@ -64,9 +64,9 @@ class ScreenGuard:
         self._request, self._switched = request, False
         self._last_asked_for, self._asked_for = self._asked_for, ""
 
-    def asked(self) -> None:
-        """QUESTION was put to the user at the end of this request."""
-        self._asked_for = self._request
+    def asked(self, request: str = "") -> None:
+        """QUESTION was put to the user at the end of this request, or of an earlier one that it continues."""
+        self._asked_for = request or self._request
 
     def confirmed_request(self) -> str:
         """The request to carry out on the other screen if the user now says yes, or ''."""
