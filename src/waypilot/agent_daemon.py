@@ -81,7 +81,9 @@ HISTORY_LOG_MAX_BYTES = 1_000_000
 NOT_ON_SCREEN = {"set_level", "remember_fact", "forget_fact", "save_workflow", "delete_workflow"}
 
 LLM_ATTEMPTS = 3
+LLM_RESTART_SECONDS = 15.0  # how long to wait for a model server that crashed or restarts
 RETRY_STATUS = {500, 502, 503}  # Lemonade answers 500 when the model writes a malformed tool call
+SERVER_CRASHED = re.compile(r"data_loss|page fault|gpu|terminated|connection|disconnected|not (ready|loaded|running)|loading", re.I)
 
 DRY_RUN_NOTE = (
     "[Mode] DRY RUN: tools only report what they would do. Nothing opens, clicks or types. "
@@ -1123,11 +1125,39 @@ class WarmAgentEngine:
             raise box["error"]
         return box["resp"]
 
+    def _post_llm_patiently(self, temperature: float, execute: bool, log_lines: list[str]) -> httpx.Response:
+        """Like _post_llm, but if the server crashed, wait for it to come back and ask the same again."""
+        give_up, wait = time.monotonic() + LLM_RESTART_SECONDS, 1.0
+        while True:
+            resp, problem = None, ""
+            try:
+                resp = self._post_llm(temperature, execute)
+                if resp.status_code in (502, 503) or (resp.status_code == 500 and SERVER_CRASHED.search(resp.text)):
+                    problem = f"{resp.status_code} {resp.text[:200]}"
+            except httpx.TimeoutException:
+                raise
+            except httpx.TransportError as ex:
+                problem = f"{type(ex).__name__} {ex}"
+                if time.monotonic() + wait > give_up:
+                    raise
+            if resp is not None and (not problem or time.monotonic() + wait > give_up):
+                return resp
+            log_lines.append(f"  model server is not answering, trying again in {wait:.0f} s: {problem}")
+            publish_toast("The AI model is restarting. One moment.", level="info", duration_s=wait + 2.0)
+            until = min(time.monotonic() + wait, self._deadline)
+            while time.monotonic() < until:
+                if self._stopped(execute):
+                    raise Cancelled
+                time.sleep(0.05)
+            if time.monotonic() >= self._deadline:
+                raise OutOfTime
+            wait = min(wait * 2, 4.0)
+
     def _ask_llm(self, execute: bool, log_lines: list[str]) -> dict[str, Any]:
         """Return the model's next message, retrying replies that the server could not parse."""
         for attempt in range(1, LLM_ATTEMPTS + 1):
             # The same request at the same low temperature tends to fail the same way again.
-            resp = self._post_llm(self.cfg.llm.temperature + 0.25 * (attempt - 1), execute)
+            resp = self._post_llm_patiently(self.cfg.llm.temperature + 0.25 * (attempt - 1), execute, log_lines)
             if attempt < LLM_ATTEMPTS and resp.status_code in RETRY_STATUS:
                 log_lines.append(f"  model server returned {resp.status_code}, retrying: {resp.text[:200]}")
                 continue
