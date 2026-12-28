@@ -294,6 +294,22 @@ def browser_navigate(
         return {"ok": False, "error": str(ex)}
 
 
+def tab_in_window(caption: str, cdp_url: str | None = None) -> str | None:
+    """The id of the page that a Chrome window with this caption shows, or None.
+
+    Chrome with debugging is a separate profile, so the window in front can belong to a Chrome that
+    cannot be controlled this way. A click must not go to a page the user is not looking at.
+    """
+    def plain(text: Any) -> str:
+        return " ".join(str(text).split())
+
+    shown = plain(caption)
+    pages = _fetch_raw_pages(_cdp_base(cdp_url)) or []
+    # Captions are cut to 90 characters, and other titles can begin with the same words.
+    fits = [p for p in pages if (t := plain(p.get("title", ""))) and (shown == t[:len(shown)] if len(shown) >= 88 else shown == t or shown.startswith(f"{t} - "))]
+    return str(fits[0]["id"]) if len(fits) == 1 and fits[0].get("id") else None
+
+
 def browser_get_elements(
     filter_text: str = "",
     limit: int = 60,
@@ -318,6 +334,7 @@ def browser_get_elements(
       const nodes = Array.from(document.querySelectorAll(sel));
       const out = [];
       let nextId = 1;
+      const texts = new Map();
       for (const el of nodes) {{
         el.removeAttribute('data-waypilot-id');
       }}
@@ -335,6 +352,10 @@ def browser_get_elements(
         const hay = (text + ' ' + role + ' ' + type + ' ' + href).toLowerCase();
         if (filt && !hay.includes(filt)) continue;
         if (!text && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
+        let inside = false;  // a button within a link of the same text is one thing to click
+        for (let p = el.parentElement; p && !inside; p = p.parentElement) inside = !!text && texts.get(p) === text;
+        if (inside) continue;
+        texts.set(el, text);
         const id = nextId++;
         el.setAttribute('data-waypilot-id', String(id));
         const item = {{
@@ -346,6 +367,7 @@ def browser_get_elements(
         if (type && tag === 'input') item.type = type;
         if (el.getAttribute('placeholder')) item.placeholder = el.getAttribute('placeholder').slice(0, 50);
         if (href) item.href = href;
+        if (r.top >= window.innerHeight) item.below = true;  // only visible after scrolling
         out.push(item);
         if (out.length >= limit) break;
       }}
