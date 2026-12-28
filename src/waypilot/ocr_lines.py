@@ -66,6 +66,9 @@ def split_line(image: np.ndarray, line: Any) -> list[TextItem]:
     parts: list[list[int]] = []
     in_run = before = None
     for i, x in enumerate(middles):
+        if chars[i] in "|•":  # separators between links
+            in_run = None
+            continue
         if chars[i].isspace():
             if parts:
                 parts[-1].append(i)
@@ -76,7 +79,9 @@ def split_line(image: np.ndarray, line: Any) -> list[TextItem]:
             parts.append([])
         parts[-1].append(i)
         in_run, before = run, i
-    if len(parts) < 2:
+    if not parts:
+        return []
+    if len(parts) < 2 and not set(text) & set("|•"):
         return [_item(text, middles, (x1, y1, x2, y2), score)]
     out = []
     for part in parts:

@@ -45,8 +45,8 @@ def test_parse(request_, name, extra):
 
 
 @pytest.mark.parametrize("request_", [
-    "press enter", "open Dolphin", "open the Downloads folder", "open a new tab", "how do I click Save?", "scroll down",
-    "select all", "press control s", "don't click Save", "what did you click?",
+    "press enter", "open the Downloads folder", "open a new tab", "how do I click Save?", "scroll down",
+    "select all", "open downloads", "open my mail", "press control s", "don't click Save", "what did you click?",
 ])
 def test_not_a_click(request_):
     assert parse(request_) is None
@@ -161,8 +161,11 @@ def test_risky_near_match_needs_a_yes(engine):
 
 
 def test_unclear_target_goes_to_the_model_with_a_fresh_look(engine):
-    engine.script(("click_element", {"element_id": 4}), "Done.")
-    assert engine.run_goal("click the gear icon", False)["final"].startswith("Dry run: I would click")
+    engine.op.last_image = Image.new("RGB", (900, 600))
+    engine.script(("click_element", {"element_id": 4}), "not reached")
+    want = 'I can\'t read a name on it, but "heart icon" may be the item at the top middle of the screen. Shall I click it?'
+    assert engine.run_goal("click the heart icon", False)["final"].replace("at the top of", "at the top middle of") == want
+    engine.op.click_element.assert_not_called()
     assert [m["role"] for m in engine.seen[0]] == ["system", "user", "assistant", "tool", "user"] and engine.looks == 1
 
 
@@ -186,6 +189,78 @@ def test_other_text_than_the_user_named_is_refused(engine):
     assert engine.run_goal("click the cart button", False)["final"] == "I can't find a cart button here."
     engine.op.click_element.assert_not_called()
     engine.op.input.click_abs.assert_not_called()
+
+
+def test_confirmed_icon_is_clicked_only_if_the_place_looks_the_same(engine, monkeypatch):
+    engine.op.last_image = Image.new("RGB", (900, 600))
+    engine.op.input.click_abs.return_value = MagicMock(action="click", params={}, dry_run=True)
+
+    def ask():
+        engine.script(("click_element", {"element_id": 4}))
+        engine.run_goal("click the heart icon", False)
+
+    ask()
+    assert engine.run_goal("yes", False)["final"] == 'Dry run: I would click "heart icon" at 515, 20.'
+    assert engine.op.input.click_abs.call_args.args == (515, 20)
+    engine.op.input.click_abs.reset_mock()
+    ask()
+    assert engine.run_goal("no", False)["final"] == "Okay, nothing was done."
+    ask()
+    look = agent_daemon._render_som_image
+
+    def changed(op, region, **k):
+        op.last_image = Image.new("RGB", (900, 600), "white")
+        return look(op, region, **k)
+
+    monkeypatch.setattr(agent_daemon, "_render_som_image", changed)
+    assert engine.run_goal("yes", False)["final"].startswith("The screen has changed")
+    engine.op.input.click_abs.assert_not_called()
+
+
+@pytest.mark.parametrize("name,label,want", [
+    ("play video button", "[video]", "partly"), ("live chat button", "Alex", "no"), ("module index", "modules", "partly"),
+    ("shopping cart", "Basket", "yes"), ("login button", "Log in", "yes"), ("second result", "How cats sleep", "yes"),
+    ("video about cats", "Why cats purr", "partly"), ("Log in and type hello", "Log in", "yes"), ("large", "Medium", "no"),
+])
+def test_fit(name, label, want):
+    assert click_target.fit(name, label) == want
+
+
+COOKIES = [text(1, "We use cookies", 100, 10), text(2, "Accept all", 300, 10), text(3, "Reject all", 450, 10)]
+
+
+def test_closing_a_notice_never_accepts(engine, monkeypatch):
+    shown = list(COOKIES)
+
+    def look(op, _region, **_k):
+        op.last_elements = shown
+        return "Annotated", "aW1n"
+
+    monkeypatch.setattr(agent_daemon, "_render_som_image", look)
+    assert engine.run_goal("Close the cookie notice", False)["final"] == 'The closest I can find is "Reject all". Shall I click that?'
+    shown.pop()
+    engine.script(("click_element", {"element_id": 2}))
+    assert engine.run_goal("Close the cookie notice", False)["final"] == 'The closest I can find is "Accept all". Shall I click that?'
+    engine.op.click_element.assert_not_called()
+    shown.append(text(4, "Close", 450, 10))
+    engine.op.click_element.side_effect = lambda *_a, **_k: {"clicked": "Close", "x": 475, "y": 20, "dry_run": True}
+    assert engine.run_goal("Close the cookie notice", False)["final"] == 'Dry run: I would click "Close".'
+
+
+def test_choices_and_names_without_a_kind():
+    sizes = [text(1, "Small", 10, 10), text(2, "Medium", 100, 10), text(3, "Large", 200, 10), text(4, "Index of Dolphin species", 10, 90)]
+    assert [i.id for i in find(parse("choose large"), screen_items(sizes)).items] == [3]
+    assert find(parse("open Dolphin"), screen_items(sizes)).kind == "none"  # only an exact name counts
+
+
+def test_browser_back_button_uses_the_keyboard(engine, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "get_active_window", lambda: {"cls": "google-chrome", "caption": "x"})
+    engine.op.input.hold_key.return_value = MagicMock(action="hold_key", params={}, dry_run=True)
+    assert engine.run_goal("click the back button", False)["final"] == "Dry run: I would press alt+left."
+    monkeypatch.setattr(agent_daemon, "get_active_window", lambda: {"cls": "org.kde.konsole", "caption": "x"})
+    engine.script("I can't see one.", "I can't see one.")
+    engine.run_goal("click the back button", False)
+    engine.op.input.hold_key.assert_called_once()
 
 
 def test_missing_name_is_told_without_the_model(engine):
@@ -264,6 +339,14 @@ def ocr_line(chars, start, step=10, y=(0, 20)):
     boxes = [[[x, y[0]], [x + step - 2, y[0]], [x + step - 2, y[1]], [x, y[1]]] for x in start]
     x2 = start[-1] + step
     return [[[start[0], y[0]], [x2, y[0]], [x2, y[1]], [start[0], y[1]]], chars, 0.9, boxes, list(chars), [0.9] * len(chars)]
+
+
+def test_line_is_split_at_separators():
+    image = np.full((20, 200, 3), 255, np.uint8)
+    line = ocr_line("next|index", [10 * i for i in range(10)])
+    image[5:15, :100] = 0
+    items = ocr_lines.split_line(image, line)
+    assert [i.text for i in items] == ["next", "index"] and items[1].bbox[0] == 50
 
 
 def test_line_is_split_at_wide_gaps_only():
