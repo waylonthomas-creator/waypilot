@@ -277,7 +277,10 @@ class SkydiveHotkeyDaemon:
             publish_toast(f"{why} Nothing was sent.", level="danger", duration_s=5.0)
 
     def _release_talk_key(self, released_at: float) -> None:
-        if self._ptt_key == COPILOT_KEY and released_at - self._ptt_pressed_at < TAP_MAX_S:
+        held_s = released_at - self._ptt_pressed_at
+        is_tap = self._ptt_key == COPILOT_KEY and held_s < TAP_MAX_S
+        print(f"[hotkeys] {TALK_KEY_NAMES[self._ptt_key]} held for {held_s:.2f} s: {'tap' if is_tap else 'talk'}", flush=True)
+        if is_tap:
             self._discard_ptt()
             if self._debounced("cmdbar", 0.5):
                 self._launch_command_bar()

@@ -473,7 +473,7 @@ def copilot_up(t):
 
 
 @pytest.mark.parametrize("stopped", [False, True])  # like Ctrl+Win+Space, typing opens during Emergency Stop
-def test_copilot_tap_opens_the_command_bar(hotkeys, tmp_path, stopped):
+def test_copilot_tap_opens_the_command_bar(hotkeys, tmp_path, capsys, stopped):
     control_bus.set_emergency_stop(stopped, "test")
     first = hotkeys.recorder
     wav = make_wav(tmp_path / "tap.wav", 0.3)
@@ -486,6 +486,7 @@ def test_copilot_tap_opens_the_command_bar(hotkeys, tmp_path, stopped):
     wait_until(lambda: not wav.exists())
     time.sleep(0.4)  # past the moment when a hold would show LISTENING
     hotkeys.asr.transcribe_wav.assert_not_called()
+    assert "the Copilot key held for 0.05 s: tap" in capsys.readouterr().out
     if not stopped:
         assert control_bus.read_overlay()["toast"]["message"] == "before"
 
