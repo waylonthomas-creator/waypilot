@@ -32,6 +32,7 @@ from waypilot.browser_cdp import (
     browser_read_page,
     browser_switch_tab,
 )
+from waypilot.close_guard import CloseGuard
 from waypilot.config import live_execution_allowed, load_config
 from waypilot.control_bus import (
     is_dev_overlay_enabled,
@@ -41,6 +42,7 @@ from waypilot.control_bus import (
 )
 from waypilot.desktop_ops import (
     focus_window,
+    get_active_window,
     get_volume,
     get_window_context_line,
     launch_app,
@@ -631,6 +633,7 @@ class WarmAgentEngine:
         self._send_thinking_switch = not self.cfg.llm.thinking
         self._busy = False
         self._levels = LevelGuard()
+        self._closing = CloseGuard()
         self._was_action = False  # the previous request asked for an action
         self._was_question = False  # and Waypilot answered it with a question
         self._before_question: list[dict[str, Any]] | None = None  # the history before that request
@@ -828,6 +831,12 @@ class WarmAgentEngine:
         if name == "type_text":
             rec = self.op.input.type_text(str(args["text"]))
             return json.dumps({"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}), None
+
+        if name in ("hold_key", "run_reflex_procedure"):
+            # Reflex steps are checked before any of them runs.
+            combos = [args.get("key")] if name == "hold_key" else [st.get("key") for st in args.get("steps") or [] if isinstance(st, dict)]
+            if (why := self._closing.refusal([str(c) for c in combos if c], get_active_window)) is not None:
+                return json.dumps({"ok": False, "error": why}), None
 
         if name == "hold_key":
             before = self.op.capturer._try_pipewire_shm()
@@ -1141,6 +1150,7 @@ class WarmAgentEngine:
 
                 self.op.input.dry_run = not execute
                 self._levels.new_request(goal, from_voice)
+                self._closing.new_request(goal)
                 self._level_reports = []
                 tools_used = 0
                 if self._last_execute is not None and self._last_execute != execute:
@@ -1149,10 +1159,11 @@ class WarmAgentEngine:
                     log_lines.append("  history cleared: dry run was switched")
                 self._last_execute = execute
                 wants_action = action_check.asks_for_action(goal, self._was_action, self._was_question)
-                note = action_check.note_for(goal, wants_action, self._was_action)
+                note = action_check.note_for(goal, wants_action)
                 self._was_action, self._was_question = wants_action, False
                 failures = action_check.Failures()
-                really_done = False
+                really_done = informed = False
+                simulated: list[str] = []
                 acted = False
                 turns_limit = max_turns or self.cfg.llm.max_turns
                 self._prune_history()
@@ -1173,7 +1184,6 @@ class WarmAgentEngine:
                     log_lines.append(f"  {cp}")
 
                 final_txt = ""
-                pretended = False  # an action was only simulated
                 for turn in range(1, turns_limit + 1):
                     if self._stopped(execute):
                         raise Cancelled
@@ -1192,6 +1202,10 @@ class WarmAgentEngine:
                             log_lines.append(f"[Turn {turn} | {llm_ms} ms] empty reply")
                             raise RuntimeError("the model gave no answer. Please try again.")
                         if wants_action and not acted:
+                            if action_check.is_vague(goal) and not final_txt.endswith("?"):
+                                final_txt = action_check.WHICH_ONE
+                                self.messages[-1] = {"role": "assistant", "content": final_txt}
+                                break
                             question = action_check.is_only_a_question(final_txt)
                             if not retried and turn < turns_limit and not question:
                                 retried = True
@@ -1224,12 +1238,17 @@ class WarmAgentEngine:
                         result, img_b64 = self._run_tool_call(tc, log_lines)
                         tools_used += 1
                         tool = tc["function"]["name"]
-                        failures.add_result(tool, result, self._levels.question if tool == "set_level" else "")
+                        asks = {"set_level": self._levels, "hold_key": self._closing, "run_reflex_procedure": self._closing}.get(tool)
+                        failures.add_result(tool, result, asks.question if asks else "")
                         if tool not in action_check.LOOKING:
                             acted = True
                             really_done = really_done or '"ok": true' in result and '"dry_run": true' not in result
+                        elif tool not in ("see_screen", "zoom_region", "get_screen_state", "list_windows", "browser_get_elements"):
+                            informed = True
                         log_lines.append(f"  <- {result[:220]}{'...' if len(result) > 220 else ''}")
-                        pretended = pretended or '"dry_run": true' in result
+                        if '"dry_run": true' in result:
+                            raw = tc["function"].get("arguments") or {}
+                            simulated.append(action_check.would_do(tool, json.loads(raw) if isinstance(raw, str) else raw))
                         self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
                         if img_b64:
                             pending_images.append(img_b64)
@@ -1259,9 +1278,12 @@ class WarmAgentEngine:
                     # Old and new values from KDE itself, so that a misheard number is noticed.
                     report = " ".join(self._level_reports)
                     final_txt = report if finished and tools_used == len(self._level_reports) else f"{report} {final_txt}"
-                if pretended:
-                    # Stated by Waypilot itself, because the model may still claim that it acted.
-                    final_txt = f"Dry run, {'not everything' if really_done else 'nothing'} was done. {action_check.without_done(final_txt)}"
+                if simulated:
+                    # The model's own words are only needed for what else it did or found out.
+                    keep = really_done or informed or not finished or final_txt.endswith("?")
+                    final_txt = action_check.dry_run_answer(simulated, final_txt if keep else "")
+                    if self.messages[-1]["role"] == "assistant":
+                        self.messages[-1] = {"role": "assistant", "content": final_txt}
                 self._was_question = final_txt.endswith("?")
                 self._before_question = history_before if self._was_question else None
                 log_lines.append(f"FINAL: {final_txt}")

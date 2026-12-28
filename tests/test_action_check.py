@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from waypilot import action_check, agent_daemon
 from waypilot.agent_daemon import DAEMON_TOOLS_SCHEMA
+from waypilot.close_guard import CloseGuard
 
 
 @pytest.mark.parametrize("request_", [
@@ -83,7 +85,8 @@ def test_repeated_answer_is_sent_back_and_then_acts(engine):
     res = engine.run_goal("Set brightness to 60%.", False)
     assert engine.left == [] and "would_set" in res["log"]
     assert [m["role"] for m in engine.seen[-2]] == ["system", "user"]  # afresh, without the earlier answer
-    assert "Would set it to 60." in engine.messages[-1]["content"] and len(engine.messages) == 5
+    assert res["final"] == engine.messages[-1]["content"] == "Dry run: I would set the brightness to 60 percent."
+    assert len(engine.messages) == 5
 
 
 def test_claim_without_action_is_never_shown(engine):
@@ -111,7 +114,7 @@ def test_commands_work_again_after_a_vague_exchange(engine):
     engine.messages.append({"role": "assistant", "content": action_check.NOT_DONE})
     engine.script(action_check.NOT_DONE, SET_60, "Done — it would be 60 percent.")
     res = engine.run_goal("Set brightness to 60%", False)
-    assert res["final"] == "Dry run, nothing was done. It would be 60 percent."
+    assert res["final"] == "Dry run: I would set the brightness to 60 percent."
     assert action_check.NOT_DONE not in json.dumps(engine.messages)
 
 
@@ -174,7 +177,7 @@ def test_refused_level_always_ends_in_waypilots_own_question(engine):
     assert f"FINAL: {asked}" in res["log"]
     engine.script(SET_60, "I would set it to 60.")  # "the brightness" now answers that question
     res = engine.run_goal("the brightness", False)
-    assert res["final"] == "Dry run, nothing was done. I would set it to 60."
+    assert res["final"] == "Dry run: I would set the brightness to 60 percent."
     assert f"FINAL: {res['final']}" in res["log"]
 
 
@@ -211,7 +214,7 @@ def test_hidden_failures_are_told(results, reply, shown):
     ("how much disk space is left?", action_check.LIVE_VALUE_NOTE),
 ])
 def test_notes(request_, note):
-    assert action_check.note_for(request_, action_check.asks_for_action(request_), False) == note
+    assert action_check.note_for(request_, action_check.asks_for_action(request_)) == note
 
 
 def test_real_steps_in_a_dry_run_are_not_denied(engine, monkeypatch):
@@ -220,4 +223,72 @@ def test_real_steps_in_a_dry_run_are_not_denied(engine, monkeypatch):
     engine.script(switch, "Now watching eDP-1.")
     assert engine.run_goal("switch screens", False)["final"] == "Now watching eDP-1."
     engine.script(switch, SET_60, "Switched, and would dim.")
-    assert engine.run_goal("switch screens and set brightness to 60", False)["final"].startswith("Dry run, not everything was done.")
+    assert engine.run_goal("switch screens and set brightness to 60", False)["final"] == (
+        "Dry run: I would set the brightness to 60 percent. Switched, and would dim.")
+
+
+def test_vague_request_ends_in_a_question(engine, monkeypatch):
+    engine.script(SET_60, "ok")
+    engine.run_goal("Set brightness to 60%", False)
+    monkeypatch.setattr(agent_daemon, "list_windows", lambda: [])
+    engine.script({"tool": "list_windows", "args": {}}, "I would open the Files app.")
+    assert engine.run_goal("open the thing", False)["final"] == action_check.WHICH_ONE
+    assert action_check.UNCLEAR_NOTE in json.dumps(engine.seen[-1][-3]) and engine.left == []
+    engine.script({"tool": "launch_app", "args": {"query": "dolphin"}}, "I have opened Dolphin.")
+    assert engine.run_goal("Dolphin", False)["final"] == "Dry run: I would open dolphin."
+
+
+CLAUDE = {"cls": "claude-desktop", "caption": "Claude", "id": "{1}"}
+DOLPHIN = {"cls": "org.kde.dolphin", "caption": "Downloads", "id": "{2}"}
+ALT_F4 = {"tool": "hold_key", "args": {"key": "alt+f4"}}
+
+
+@pytest.fixture
+def front(engine, monkeypatch):
+    window = dict(CLAUDE)
+    monkeypatch.setattr(agent_daemon, "get_active_window", lambda: window)
+    engine.op.input.hold_key.side_effect = lambda key, **_k: SimpleNamespace(action="hold_key", params={"key": key}, dry_run=True)
+    engine.op.verify_visual_change.return_value = {}
+    engine.op.capturer._try_pipewire_shm.return_value = None
+    engine.op.last_image = None
+    return window
+
+
+ASKED = 'Nothing was closed. The window in front is Claude Desktop, "Claude". Shall I close it?'
+
+
+def test_closing_an_unnamed_window_is_asked_first(engine, front):
+    engine.script(ALT_F4, "I closed the window.")
+    assert engine.run_goal("Close this window", False, from_voice=True)["final"] == ASKED
+    engine.op.input.hold_key.assert_not_called()
+    engine.script(ALT_F4, ALT_F4, "Closed.")  # one yes closes one window
+    engine.run_goal("Yes, close it.", False)
+    engine.op.input.hold_key.assert_called_once()
+
+
+@pytest.mark.parametrize("answer,then", [("no", CLAUDE), ("yes", DOLPHIN), ("what time is it", CLAUDE)])
+def test_a_yes_counts_only_for_the_window_that_was_named(engine, front, answer, then):
+    engine.script(ALT_F4, "Closed.")
+    engine.run_goal("Close this window", False)
+    front.update(then)
+    engine.script(ALT_F4, "Closed.")
+    assert "Nothing was closed." in engine.run_goal(answer, False)["final"]
+    engine.op.input.hold_key.assert_not_called()
+
+
+@pytest.mark.parametrize("request_,window,keys,asks", [
+    ("close Dolphin", DOLPHIN, ["alt+f4"], False), ("close the files window", DOLPHIN, ["Alt+F4"], False),
+    ("close Dolphin", CLAUDE, ["alt+f4"], True), ("close the tab", CLAUDE, ["ctrl+w"], True),
+    ("close the window", DOLPHIN, ["control+q"], True), ("close Dolphin", DOLPHIN, ["alt+f4", "alt+f4"], True),
+    ("close this", {"cls": "", "caption": ""}, ["alt+f4"], True), ("go to the address bar", CLAUDE, ["ctrl+l"], False),
+])
+def test_close_guard(request_, window, keys, asks):
+    guard = CloseGuard()
+    guard.new_request(request_)
+    assert (guard.refusal(keys, lambda: window) is not None) is asks
+
+
+def test_reflex_steps_cannot_close_a_window_either(engine, front):
+    engine.script({"tool": "run_reflex_procedure", "args": {"steps": [{"op": "hold_key", "key": "alt+f4"}]}}, "Closed.")
+    assert engine.run_goal("close this window", False)["final"] == ASKED
+    engine.op.run_reflex_procedure.assert_not_called()

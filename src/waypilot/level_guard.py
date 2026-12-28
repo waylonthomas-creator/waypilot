@@ -23,7 +23,7 @@ FOLLOW_UP = _FILLER | set(
 YES = _FILLER | set("yes yeah yep yup sure ok okay do ahead confirm confirmed correct right fine i mean meant".split())
 
 
-def _only(text: str, allowed: set[str]) -> bool:
+def only_words(text: str, allowed: set[str]) -> bool:
     words = re.findall(r"[a-z]+", text.lower())
     return bool(words) and all(w in allowed for w in words)
 
@@ -52,8 +52,8 @@ class LevelGuard:
         named = {s for s, words in NAMES.items() if words.search(self.request)}
         if "volume" in named and not re.search(r"\b(bright|dim|dark|backlight)", self.request, re.I):
             named.discard("brightness")  # "the sound of the other screen"
-        continues = not named and self._last_changed is not None and self._last_changed[0] == setting and _only(self.request, FOLLOW_UP)
-        confirms = not named and setting == "volume" and self._last_asked is not None and _only(self.request, YES)
+        continues = not named and self._last_changed is not None and self._last_changed[0] == setting and only_words(self.request, FOLLOW_UP)
+        confirms = not named and setting == "volume" and self._last_asked is not None and only_words(self.request, YES)
         if not (setting in named or continues or confirms):
             self.question = "Nothing was changed. Did you mean the screen brightness or the sound volume?"
             return (

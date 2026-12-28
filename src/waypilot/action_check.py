@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 # Tools that only look. A request to do something needs at least one call to any other tool.
 LOOKING = {
@@ -20,6 +21,7 @@ TYPING = {"paste_text", "type_text"}
 UNCLEAR_NOTE = "[Unclear] The request does not say what to act on. Do not guess: ask the user one short question."
 LIVE_VALUE_NOTE = "[Live value] Call system_info now. Values from earlier answers are out of date."
 ACTION_NOTE = "[Action] This needs a tool call now, even if you did the same before. Earlier results do not count."
+WHICH_ONE = "Nothing was done. Which one do you mean?"
 NOT_DONE = "I did not do that, and nothing was changed. Please try again."
 
 _POLITE = re.compile(
@@ -63,10 +65,15 @@ _VAGUE = re.compile(r"\b(thing|things|stuff|something|whatever|thingy)\b", re.I)
 _LIVE_VALUE = re.compile(r"\b(battery|charging|cpu|processor|processes|ram|memory (use|usage|left|free)|free memory|disk|storage|power (profile|mode))\b", re.I)
 
 
-def note_for(request: str, wants_action: bool, after_action: bool) -> str:
+def is_vague(request: str) -> bool:
+    """True for "open the thing": there is nothing to act on."""
+    return bool(_VAGUE.search(request)) and len(request.split()) <= 5
+
+
+def note_for(request: str, wants_action: bool) -> str:
     """What to tell the model beside the request itself."""
     if wants_action:
-        return UNCLEAR_NOTE if _VAGUE.search(request) and len(request.split()) <= 5 and not after_action else ACTION_NOTE
+        return UNCLEAR_NOTE if is_vague(request) else ACTION_NOTE
     return LIVE_VALUE_NOTE if _LIVE_VALUE.search(request) else ""
 
 
@@ -75,7 +82,7 @@ class Failures:
 
     def __init__(self) -> None:
         self._open: dict[str, str] = {}
-        self._question = ""
+        self._questions: dict[str, str] = {}
 
     def add_result(self, tool: str, result: str, question: str = "") -> None:
         """question: what Waypilot itself should ask the user if this call failed."""
@@ -91,17 +98,19 @@ class Failures:
             why = re.sub(r"\s*(Call|Use|Try) (\w+_\w+|the tool).*$", "", str(data.get("error") or "No reason was given."), flags=re.S)
             why = why.replace("Tell the user this, then stop: ", "Please ")
             self._open[kind] = question or f"That did not work. {why}"
-            self._question = question
+            if question:
+                self._questions[kind] = question
         else:
             # Another way may have worked, such as focus_window after launch_app. But nothing
             # stands in for typing or for a level that was refused.
-            self._question = "" if kind == "set_level" else self._question
+            if kind == "set_level":
+                self._questions.pop(kind, None)
             self._open = {k: v for k, v in self._open.items() if k in ("typing", "set_level") and k != kind}
 
     def correct(self, reply: str) -> str:
         """The reply, or the truth if the reply hides a failure."""
-        if self._question:
-            return self._question
+        if self._questions:
+            return " ".join(self._questions.values())
         if not self._open or is_only_a_question(reply) or _ADMITS.search(reply):
             return reply
         return " ".join(self._open.values())
@@ -124,6 +133,46 @@ def without_done(reply: str) -> str:
     """For a dry run: "Done, it would be 90 percent" without the "Done"."""
     rest = re.sub(r"^(done|all set|okay|ok)\b[\s.,!:;–—-]*", "", reply, flags=re.I)
     return rest[:1].upper() + rest[1:] if rest and rest != reply else reply
+
+
+def would_do(tool: str, args: dict[str, Any]) -> str:
+    """What a simulated call would have done, to follow "I would"."""
+    a = args.get
+    if tool == "set_level":
+        setting = a("setting")
+        where = f" on {a('monitor')}" if a("monitor") else ""
+        if a("percent") is not None:
+            return f"set the {setting} to {a('percent')} percent{where}"
+        change = int(a("change") or 0)
+        return f"{'raise' if change >= 0 else 'lower'} the {setting} by {abs(change)} percent{where}"
+    if tool in TYPING:
+        text = str(a("text") or "")
+        shown = text if len(text) <= 60 else text[:60] + "..."
+        return f'type "{shown}" in {a("window")}' + (" and press Enter" if a("press_enter") else "")
+    if tool == "scroll":
+        return f"scroll {'up' if int(a('clicks') or 0) > 0 else 'down'}"
+    if tool == "drag":
+        return f"drag from {a('x1')}, {a('y1')} to {a('x2')}, {a('y2')}"
+    if tool == "run_reflex_procedure":
+        return f"carry out {len(a('steps') or [])} quick steps"
+    simple = {
+        "launch_app": ("open {}", "query"), "focus_window": ("switch to {}", "query"), "open_url": ("open {}", "url"),
+        "hold_key": ("press {}", "key"), "browser_navigate": ("open {} in Chrome", "url"),
+        "browser_switch_tab": ("switch to the Chrome tab {}", "query"), "browser_click": ("click item {} in Chrome", "wp_id"),
+        "browser_fill": ("fill in field {} in Chrome", "wp_id"), "run_workflow": ("run the saved workflow {}", "name"),
+        "click_element": ("click item {} on the screen", "element_id"),
+    }
+    if tool == "click_xy":
+        return f"{a('button') or 'left'}-click at {a('x')}, {a('y')}"
+    if tool in simple:
+        phrase, key = simple[tool]
+        return phrase.format(a(key))
+    return f"use {tool}"
+
+
+def dry_run_answer(steps: list[str], reply: str = "") -> str:
+    """Written by Waypilot itself, because the model tends to claim that a simulated action happened."""
+    return f"Dry run: I would {', then '.join(dict.fromkeys(steps))}. {without_done(reply)}".rstrip()
 
 
 def is_only_a_question(reply: str) -> bool:

@@ -190,7 +190,8 @@ def test_daemon_goal(engine, real_actions, set_live, live, tool):
         {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
     ]
     res = engine.run_goal("do it with the volume", execute=True)
-    assert res["ok"] and res["final"] == ("done" if live else "Dry run, nothing was done. done"), res
+    assert res["ok"] and (res["final"] == "done" if live else res["final"].startswith("Dry run: I would ")), res
+    assert "use " not in res["final"], "action_check.would_do() does not know this tool"
     assert '"error"' not in res["log"], res["log"]
     check(real_actions, live)
 
