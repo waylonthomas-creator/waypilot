@@ -1,0 +1,113 @@
+# Waypilot: guide for coding agents
+
+Written 2026-12-28 for an agent that has only this repository. Check open pull requests and `git log` first, because this file ages.
+
+## The goal
+
+Waypilot is a voice and text assistant for one Linux PC. It turns "open Chrome and search for cats" into real clicks, keys and app switches. Everything runs locally. The owner wants something like ChatGPT Skydive, but private and tuned to this hardware, and in the end **faster than a person with mouse and keyboard**. The parts they care about most: it acts while they talk, they can steer it mid-task, and it already knows what is on the screen. Drawing (on the screen, then in apps such as Krita) comes later.
+
+Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU), 64 GB, CachyOS, KDE Plasma 6 on Wayland, Toshy key remapping, built-in screen plus an HDMI TV. More in `SETUP_SUMMARY.md` (dated 2026-12-23, partly outdated).
+
+## Rules that must not be broken
+
+1. **Dry run stays on until the owner says otherwise.** `live_execute = false` in `~/.config/waypilot/config.toml` is the master switch. **A missing config file means live**, because the default is `true`; an unreadable one means dry run. Never turn real actions on yourself. A yes covers one run, not later ones.
+2. **Ask before every test that shows on, photographs or takes over either screen, even for seconds**, and before every microphone recording. Tests have interrupted the owner before. Say which screen, how long, and what will happen.
+3. **If you have Waypilot's MCP tools, they control the owner's real desktop.** Do not use them to click, type or look at the screen without asking. Dry run still looks at the screen, clipboard and browser tabs, and switching monitors and remembering facts still really happen in it.
+4. **Emergency Stop (Left Ctrl + Left Win + Esc) must always work** and survive restarts. Only the user resumes (Left Ctrl + Left Win + U). New actions must go through `not_allowed()` in `desktop_ops.py` or `InputController._guard()`.
+5. **A needless question is better than a wrong click.** Do not loosen a guard to raise a score.
+6. **Never give the language model a tool that runs shell commands it wrote.**
+7. On an unfinished spoken sentence, only opening or switching to a known app may start. Everything else waits for the final text.
+8. Logs, screenshots and test scores on the machine hold window titles. Do not commit or upload them.
+9. Do not merge, force-push, change system settings (Toshy, Lemonade, KDE, microphone level) or delete branches without the owner's OK.
+
+## State of the work
+
+| PR | Branch | Base | What it is |
+|---|---|---|---|
+| 5 | `claude/project-thread-ktgxq4` | `main` | Reliability: two-monitor clicks, Emergency Stop, voice guards, clicking by name. Contains PRs 1 to 4 |
+| 6 | `claude/project-thread-0ywj6l` | PR 5 | One small bar as the overlay, logo, click light, amber ring for questions |
+| 7 | `claude/project-thread-hj6xng` | PR 6 | Speed: acts while talking, several steps per sentence, corrections, live screen map, this file |
+
+All are open. **Merge in the order 5, 6, 7**, then close 1 to 4 as contained in 5. If a base branch is squash-merged, merge `main` into the next one before continuing. PR 7 has the newest code, so start new work from it.
+
+The machine last ran PR 6 at `ce2fe91` in dry run. An update to `be5d2b9` was planned. **PR 7 has never run on the machine.**
+
+## How it fits together
+
+Three user services plus a capture daemon, started by `waypilot start`:
+
+- `waypilot-hotkeys` (`hotkey_daemon.py`): Copilot key (hold to talk, tap to type), Emergency Stop, speech to text (`voice_asr.py`, `listen_ahead.py`).
+- `waypilot-agentd` (`agent_daemon.py`): receives requests over a Unix socket, decides and acts.
+- `waypilot-overlay` (`overlay_hud.py`, `bar_view.py`, `click_effect.py`): the bar and marks. Runs under the system Python with GTK 4.
+- `waypilot-pipewire` (`pipewire_capture_daemon.py`): puts screen frames in `/dev/shm`.
+
+Outside Waypilot: Qwen4-35B-A3B in Lemonade/Loom on the GPU (port 13305), and the icon detector on the NPU (ZMQ port 5555).
+
+A request goes through `run_goal()` in this order:
+
+1. `corrections.py`: "no, I meant Firefox" becomes the corrected command.
+2. `_take_steps()` with `steps.py`: splits a sentence, but only after parts that are complete, exact commands.
+3. `_quick_command()` with `quick_commands.py`: apps, websites, searches, levels, scrolling, keys, typing. No model.
+4. `_click()` with `click_target.py`: reads the screen (OCR on the CPU, icons on the NPU, via `screen_map.py`), clicks a single clear match, asks when several match. No model.
+5. Only what is left goes to Qwen, with tools. `_dispatch()` runs every tool call, whoever made it.
+
+Guards: `level_guard` (volume, brightness), `close_guard` (closing windows), `screen_guard` (changing monitor), `ClickGuard` in `click_target.py`, `action_check` (claims without action), `hands.py` (the user has the mouse). The first four judge the words of the request, so call `_new_request(step)` for each step of a sentence.
+
+Coordinates: KWin stretches an absolute pointer over the whole workspace, so a position in a captured frame must be converted with `screen_layout.py`.
+
+## Set up and test
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -e ".[test]"   # a fresh install failed on Python 3.13
+.venv/bin/python -m pytest -q                                      # about 40 s
+```
+
+The tests need no NPU, desktop, microphone or model, and `tests/conftest.py` blocks real actions. They do not prove that something works on KDE. There is no CI, so run them before each push. Add a test for each bug you fix.
+
+On the machine, `.venv` already exists and works (Python 3.13); do not rebuild it. `waypilot stop` and `waypilot start` load new code; ask first, since the bar appears. Restart Antigravity after changing branch or dry run, because its own `waypilot mcp` keeps the old code. For a check without touching the running services, use a separate `git worktree` with `PYTHONPATH=<worktree>/src`.
+
+Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agentd` (or `-hotkeys`, `-overlay`, `-pipewire`).
+
+## What is measured on the machine
+
+- Real clicks: one per monitor within half a pixel; later 10 of 10 requests right on local practice pages in a test Chrome (`ce2fe91`).
+- 56 click requests in dry run (`0c0b1af`): 3 wrong clicks by sight, 1 with Chrome's debugging tools, plus 8 and 5 needless questions.
+- Speech to text about 0.12 s with `base.en`. Exact commands 0.2 to 0.3 s. Clicks by name about 1.2 s, of which about 1 s is reading the screen. Icon detection about 0.06 s. Anything that needs Qwen 2 to 13 s.
+
+**Not measured or tested**
+
+- Everything new in PR 7, including how often an early start is right. Run `scripts/measure_listen_ahead.py` first: about a minute, silent, shows nothing. Six of its sentences must start nothing early.
+- Real typing, dragging, right-clicks, real websites and the owner's everyday apps.
+- Whether Waypilot beats a person. `waypilot race` times five tasks by hand and by voice, but needs real actions on and the owner present.
+
+## Open problems
+
+- One extra click of unknown origin stopped a real test run. Waypilot's log does not show it as its own. Find the source before wider real use.
+- The amber question ring was seen on a star icon but not on a bell. PR 5's `db3a590` changes where that mark goes; not checked on the machine.
+- Loom sometimes crashes with a GPU page fault and restarts. It looks like ROCm/hrx-system issue 4117. Turning off `--pool_backing=elastic` in Lemonade's options was offered; the owner has not decided. Waypilot waits up to 15 s and asks again.
+- Asking apps for their own buttons (AT-SPI): only 2 of 8 open windows answered, not Chrome or the KDE apps. Desktop accessibility is off, and turning it on is a system-wide change that needs the owner's OK.
+
+## Lessons that cost time
+
+- Qwen reuses element numbers from old pictures. Every click needs a fresh look in the same request, and any action makes a look out of date. `screen_map.py` may reuse a reading only for an identical picture.
+- Misheard text can score as well as correct text, so confidence alone cannot protect. Keep numbers and settings out of the speech prompt's example sentences: Whisper repeats them on poor audio.
+- Stay on `base.en`. Three other models were compared and none gave fewer wrong commands. The owner does not want a slower or backup model.
+- Never keep "I did not do that" answers in the model's history: Qwen copies them. A new tool that only looks must be added to `LOOKING` in `action_check.py`.
+- When closing a notice, never offer "Accept". Yes/no questions must end with "Shall I ...?", or the bar shows no buttons.
+- The owner dislikes anything lying over app controls. The bar hides while idle and must let clicks through while Waypilot works.
+- The hotkey daemon only listens, so KDE sees every key too. A new hotkey must be free in KDE as Meta+Alt+key.
+- Any overlay movement makes KDE send whole new frames, which costs processor time.
+- KDE sends frames only on change and has 2 to 4 buffers. Never hold more than one.
+- A test on the HDMI screen must block `switch_monitor`, or the bar jumps to the screen in use.
+- Chrome's debugging port works only with a separate profile, not the everyday one.
+
+## Next steps, in order
+
+1. Run the test suite and `scripts/measure_listen_ahead.py` on the machine. Fix any wrong early start.
+2. With the owner's OK, try PR 7 by voice in dry run.
+3. Find the source of the extra click.
+4. With the owner's OK, test real typing and scrolling in a harmless window, then run `waypilot race`.
+5. Merge 5, 6 and 7 when the owner agrees.
+6. Then drawing: marks on the overlay first, then simple shapes with `drag` in Krita.
+
+Write to the owner in plain language, lead with the result, and say clearly what was not tested.
