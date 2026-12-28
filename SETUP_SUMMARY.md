@@ -82,7 +82,7 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 | **Hold `Left Ctrl` + `Left Win` + `V`** | **Hold `⌃⌥V`** | **Push-to-Talk Voice Control** (release `V` to transcribe & send to Qwen4; replies spoken via Piper TTS) |
 | **`Left Ctrl` + `Left Win` + `D`** | **`⌃⌥D`** | **Developer Overlay Mode** (draws live click-through cyan NPU + green OCR boxes, red click dots & X/Y edge rulers on screen) |
 | **`Left Ctrl` + `Left Win` + `Esc`** | **`⌃⌥Esc`** | **Instant Emergency Stop** (blocks input, app, link and Chrome actions; stays on until Resume, also across a restart) |
-| **`Left Ctrl` + `Left Win` + `R`** | **`⌃⌥R`** | **Resume** (`ARMED`) |
+| **`Left Ctrl` + `Left Win` + `U`** | **`⌃⌥U`** | **Resume** (`ARMED`) |
 | **`Left Ctrl` + `Left Win` + `B`** | **`⌃⌥B`** | **Bookmark Last 45 s** (dumps frames + keystrokes to `repro_bundles/`) |
 | **`Left Ctrl` + `Left Win` + `N`** | **`⌃⌥N`** | **Toggle NPU Mode** (Option B OmniParser v2 ↔ Option A FastFlowLM) |
 

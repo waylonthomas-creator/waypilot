@@ -981,7 +981,7 @@ class WarmAgentEngine:
             self._busy = True
             try:
                 if execute and is_emergency_stopped():
-                    msg = "Blocked: Emergency Stop is active (press ⌃⌥R to resume)."
+                    msg = "Blocked: Emergency Stop is active (press ⌃⌥U to resume)."
                     publish_toast(msg, level="danger", duration_s=4.0)
                     return {"ok": False, "error": msg}
                 return run_workflow(
@@ -1111,7 +1111,7 @@ class WarmAgentEngine:
 
             try:
                 if is_emergency_stopped() and execute:
-                    msg = "Blocked: Emergency Stop is active (press ⌃⌥R to resume)."
+                    msg = "Blocked: Emergency Stop is active (press ⌃⌥U to resume)."
                     publish_toast(msg, level="danger", duration_s=4.0)
                     return _result(False, msg)
                 if cancel.is_set():

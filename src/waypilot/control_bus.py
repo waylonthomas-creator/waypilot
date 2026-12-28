@@ -45,7 +45,7 @@ def set_emergency_stop(stopped: bool, reason: str = "") -> dict[str, Any]:
     state = {"emergency_stop": bool(stopped), "reason": reason, "ts": time.time()}
     _atomic_write(CONTROL_PATH, state)
     publish_toast(
-        f"EMERGENCY STOP ACTIVE ({reason or 'hotkey'}) — Press ⌃⌥R (Ctrl+Win+R) to resume"
+        f"EMERGENCY STOP ACTIVE ({reason or 'hotkey'}) — Press ⌃⌥U (Ctrl+Win+U) to resume"
         if stopped
         else "Waypilot RESUMED (ARMED)",
         level="danger" if stopped else "ok",

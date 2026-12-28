@@ -168,7 +168,7 @@ class InputController:
 
     def _guard(self) -> None:
         if not self.dry_run and (self.emergency_stopped or is_emergency_stopped()):
-            raise RuntimeError("Emergency stop is active (press ⌃⌥R or clear /dev/shm/waypilot-control.json to resume)")
+            raise RuntimeError("Emergency stop is active (press ⌃⌥U or clear /dev/shm/waypilot-control.json to resume)")
 
     def _abs_point(self, x: int, y: int) -> tuple[int, int]:
         """Convert a pixel of the captured screen to absolute pointer units.
