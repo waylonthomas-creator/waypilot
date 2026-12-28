@@ -53,6 +53,7 @@ def engine(real_actions, set_live, monkeypatch):
     monkeypatch.setattr(agent_daemon, "ThreeSpeedOperator", op)
     monkeypatch.setattr(agent_daemon, "LocalVoiceTTS", MagicMock())
     monkeypatch.setattr(agent_daemon, "get_window_context_line", lambda: "")
+    monkeypatch.setattr(agent_daemon.WarmAgentEngine, "_quick_command", lambda *_a: None)  # these tests are about the model
     eng = agent_daemon.WarmAgentEngine()
     eng.seen = []
 

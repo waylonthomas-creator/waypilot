@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import sys
@@ -22,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from waypilot import action_check
+from waypilot import action_check, quick_commands
 from waypilot.browser_cdp import (
     browser_click,
     browser_fill,
@@ -41,6 +42,8 @@ from waypilot.control_bus import (
     set_dev_overlay,
 )
 from waypilot.desktop_ops import (
+    APP_ALIASES,
+    _scan_desktop_entries,
     focus_window,
     get_active_window,
     get_volume,
@@ -1118,10 +1121,59 @@ class WarmAgentEngine:
         except Exception as ex:
             return json.dumps({"error": str(ex) or type(ex).__name__}), None
 
+    def _quick_command(self, goal: str, log_lines: list[str]) -> str | None:
+        """Carry out an exact, unambiguous command without the model. The same tools, so the same checks apply."""
+        volume = self._levels.confirmed_volume()
+        if volume is not None and action_check.is_bare_yes(goal):
+            tool, args = "set_level", {"setting": "volume", "percent": volume}
+        elif (level := quick_commands.parse_level(goal)) is not None:
+            tool, args = "set_level", level
+        elif (parsed := quick_commands.parse_app(goal)) is not None:
+            if re.search(rf"\b{re.escape(parsed[0])}\b", format_memory_context(), re.I):
+                return None  # the user has told Waypilot something about this name
+            call = quick_commands.app_call(goal, APP_ALIASES, _scan_desktop_entries, list_windows)
+            if call is None:
+                return None
+            tool, args = call
+        else:
+            return None
+
+        tc = {"id": f"quick{time.monotonic_ns()}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+        result, _img = self._run_tool_call(tc, log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        failures = action_check.Failures()
+        failures.add_result(tool, result, self._levels.question if tool == "set_level" else "")
+        if '"dry_run": true' in result:
+            final = action_check.dry_run_answer([action_check.would_do(tool, args)])
+        elif self._level_reports:
+            final = " ".join(self._level_reports)
+        else:
+            done = {"launch_app": "Opening {}.", "focus_window": "Switched to {}."}.get(tool, "Done.").format(str(args.get("query", "")).title())
+            if '"verified": false' in result:
+                done = done.replace("Switched to", "I asked KDE to switch to")
+            final = failures.correct(done)
+            if final != done and tool != "set_level":
+                log_lines.append("  left to the model")
+                return None
+        # The model sees this like a call of its own, so that "a bit more" works afterwards.
+        self.messages += [
+            {"role": "user", "content": goal},
+            {"role": "assistant", "content": "", "tool_calls": [tc]},
+            {"role": "tool", "tool_call_id": tc["id"], "content": result},
+            {"role": "assistant", "content": final},
+        ]
+        return final
+
     def _answer_directly(self, goal: str, log_lines: list[str]) -> str | None:
         """Handle the few requests that must not depend on the model. Returns None for all others."""
         before, was_question, own = self._before_question, self._was_question, self._own_question
         history = list(self.messages)
+        if (final := self._quick_command(goal, log_lines)) is not None:
+            self._was_action = True
+            self._was_question = self._own_question = final.endswith("?")
+            self._before_question = history if self._was_question else None
+            self._prune_history()
+            return final
         final = ""
         keys = self._closing.confirmed_keys() or front_window_keys(goal)
         if keys:

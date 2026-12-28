@@ -43,6 +43,10 @@ class LevelGuard:
         self._last_changed, self._last_asked = self.changed, self.asked
         self.changed = self.asked = None
 
+    def confirmed_volume(self) -> int | None:
+        """The volume that the previous request wanted, for a yes that needs no model."""
+        return self._last_asked
+
     def refusal(self, setting: str, percent: int | None, change: int | None, volume_now: Callable[[], int | None]) -> str | None:
         """Why this change must not be made, or None if it may be."""
         self.question = ""
