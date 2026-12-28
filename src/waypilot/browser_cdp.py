@@ -199,6 +199,7 @@ def _cdp_eval(ws_url: str, expression: str, timeout_s: float = 4.0) -> Any:
             "expression": expression,
             "returnByValue": True,
             "awaitPromise": False,
+            "userGesture": True,  # some pages and lists only react to a person
         },
         timeout_s=timeout_s,
     )
@@ -330,7 +331,7 @@ def browser_get_elements(
     js = f"""(() => {{
       const filt = {filt_js};
       const limit = {limit};
-      const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[contenteditable="true"]';
+      const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="combobox"],[role="option"],[role="checkbox"],[role="radio"],[role="switch"],summary,[contenteditable="true"]';
       const nodes = Array.from(document.querySelectorAll(sel));
       const out = [];
       let nextId = 1;
@@ -402,7 +403,7 @@ def browser_click(wp_id: int, tab_query: str | int | None = None, cdp_url: str |
       if (!el) return {{ ok: false, error: 'Element id {int(wp_id)} not found. Call browser_get_elements() first.' }};
       el.scrollIntoView({{ block: 'center', inline: 'center' }});
       try {{ el.focus(); }} catch (e) {{}}
-      el.click();
+      if (el.tagName === 'SELECT' && el.showPicker) el.showPicker(); else el.click();  // click() does not open a list
       return {{
         ok: true,
         clicked_id: {int(wp_id)},
