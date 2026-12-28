@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from waypilot.private_files import private_stream, private_text
 
 SHM_DIR = Path("/dev/shm")
 CONTROL_PATH = SHM_DIR / "waypilot-control.json"
@@ -17,9 +17,7 @@ OVERLAY_PATH = SHM_DIR / "waypilot-overlay.json"
 
 
 def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, path)
+    private_text(path, json.dumps(data))
 
 
 def read_control() -> dict[str, Any]:
@@ -66,7 +64,7 @@ def read_overlay() -> dict[str, Any]:
 @contextmanager
 def _edit_overlay() -> Iterator[dict[str, Any]]:
     """Change the overlay state under a lock, so that services do not erase each other's messages."""
-    with open(OVERLAY_PATH.with_suffix(".lock"), "w") as lock:
+    with private_stream(OVERLAY_PATH.with_suffix(".lock"), append=True) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         cur = read_overlay()
         yield cur

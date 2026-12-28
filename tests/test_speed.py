@@ -302,3 +302,15 @@ def test_race_table_and_times(monkeypatch):
 def test_race_needs_real_actions(set_live, capsys):
     set_live("false")
     assert race.main() == 1 and "Real actions are off" in capsys.readouterr().out
+
+
+def test_reset_drops_early_app_and_previous_click(engine):
+    engine.run_goal("click the first Delete button", False)
+    assert engine._last_click is not None
+    assert engine.run_early("Open Dolphin", "u1", False)["ok"]
+    engine.reset_memory()
+    assert not engine._early and engine._last_click is None
+    engine.op.click_element.reset_mock()
+    answer = engine.run_goal("no, the other one", False)
+    assert "full command" in answer["final"]
+    engine.op.click_element.assert_not_called()

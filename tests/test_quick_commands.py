@@ -110,3 +110,24 @@ def test_remembered_names_are_left_to_the_model(engine, monkeypatch):
     engine._ask_llm = MagicMock(return_value={"role": "assistant", "content": "Which window do you mean?"})
     engine.run_goal("open the terminal", True)
     engine._ask_llm.assert_called()
+
+
+@pytest.mark.parametrize("boundary", ["reset", "mode", "cancel"])
+def test_stale_numeric_correction_cannot_adjust_mixer(engine, boundary):
+    engine.run_goal("set volume to 30", boundary != "mode")
+    agent_daemon.set_level.reset_mock()
+    if boundary == "reset":
+        engine.reset_memory()
+    elif boundary == "cancel":
+        engine.cancel()
+    result = engine.run_goal("no, I meant 40", True)
+    assert result["ok"] and "full command" in result["final"]
+    agent_daemon.set_level.assert_not_called()
+    engine._ask_llm.assert_not_called()
+
+
+def test_reset_invalidates_spoken_volume_confirmation(engine):
+    assert "Shall I" in engine.run_goal("set the volume to 90", True, from_voice=True)["final"]
+    engine.reset_memory()
+    engine.run_goal("yes", True, from_voice=True)
+    agent_daemon.set_level.assert_not_called()

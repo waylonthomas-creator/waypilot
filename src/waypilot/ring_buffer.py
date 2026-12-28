@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import time
+import tempfile
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,8 +74,8 @@ class DebugRingBuffer:
 
     def dump_repro_bundle(self, out_dir: Path, reason: str = "manual") -> Path:
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        bundle_dir = out_dir / f"repro-{stamp}"
-        bundle_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        bundle_dir = Path(tempfile.mkdtemp(prefix=f"repro-{stamp}-", dir=out_dir))
         timeline: list[dict[str, Any]] = []
         for idx, entry in enumerate(self._entries):
             frame_name = None

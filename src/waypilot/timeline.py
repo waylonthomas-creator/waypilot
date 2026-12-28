@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from waypilot.private_files import private_stream
+
 PATH = Path.home() / ".cache" / "waypilot" / "timeline.jsonl"
 MAX_BYTES = 500_000
 
@@ -21,8 +23,8 @@ def note(utterance: str, event: str, at: float | None = None, **more: Any) -> No
         PATH.parent.mkdir(parents=True, exist_ok=True)
         if PATH.is_file() and PATH.stat().st_size > MAX_BYTES:
             PATH.replace(PATH.with_suffix(".old"))
-        with open(PATH, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"id": utterance, "event": event, "at": round(at if at is not None else time.time(), 3), **more}) + "\n")
+        with private_stream(PATH, append=True) as fh:
+            fh.write((json.dumps({"id": utterance, "event": event, "at": round(at if at is not None else time.time(), 3), **more}) + "\n").encode("utf-8"))
     except OSError:
         pass
 
