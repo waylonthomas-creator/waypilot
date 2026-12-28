@@ -619,6 +619,22 @@ def test_spot_moves_to_the_middle_of_the_icon():
     assert icon_middle(image, (500, 250)) == (500, 250)
 
 
+def test_tick_and_untick(engine, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "tab_in_window", lambda *_a: "tab1")
+    box = {"id": 1, "tag": "input", "text": "Send me news", "type": "checkbox", "checked": True}
+    monkeypatch.setattr(agent_daemon, "browser_get_elements", lambda **_k: {"ok": True, "elements": [box]})
+    assert engine.run_goal("tick send me news", False)["final"] == '"Send me news" is already ticked.'
+    assert engine.run_goal("untick send me news", False)["final"] == 'Dry run: I would click "Send me news" in Chrome.'
+    assert find(parse("check the weather"), page_items([box])).kind == "none"
+
+
+def test_box_is_seen_although_the_words_were_read_too_tall():
+    pytest.importorskip("cv2")
+    image = Image.new("RGB", (600, 200), "white")
+    ImageDraw.Draw(image).rectangle([200, 60, 400, 124], outline="gray")
+    assert is_framed(image, (215, 60, 300, 126)) and not is_framed(image, (60, 60, 150, 126))
+
+
 def test_small_changes_after_a_click():
     before = Image.new("RGB", (900, 600), "white")
     pointer, opened = before.copy(), before.copy()
