@@ -41,6 +41,13 @@ _DESCRIBES = re.compile(
     r"newest|same|here|there|box|field|bar|arrow|cross|close|gear|avatar|profile|button that|link that|about|and|then|with)\b", re.I
 )
 
+# Buttons that often show a picture instead of the word, so that reading alone cannot rule them out.
+_OFTEN_AN_ICON = re.compile(
+    r"\b(settings|search|play|pause|stop|mute|unmute|volume|menu|home|back|forward|refresh|reload|share|like|heart|star|favou?rite|bookmark|"
+    r"download|upload|minimi[sz]e|maximi[sz]e|plus|add|new|edit|delete|trash|bin|bell|notifications?|user|account|more|options|help|info|filter|"
+    r"cart|basket|copy|print|attach|microphone|camera|calendar|map|full ?screen|x)\b", re.I
+)
+
 
 def key(text: str) -> str:
     """Letters and digits only: the OCR model often drops spaces, and speech has no punctuation."""
@@ -90,6 +97,15 @@ class Target:
     def literal(self) -> bool:
         """The name is probably the text of the item itself."""
         return bool(self.tries) and len(self.words.split()) <= 4 and not _DESCRIBES.search(self.words)
+
+
+    @property
+    def missing_name(self) -> str:
+        """The name to report as not found if no text on the screen matches, or '' if only the model can judge."""
+        if not self.literal or self.opening or _OFTEN_AN_ICON.search(self.words):
+            return ""
+        name = [t.name for t in self.tries if not t.where and not t.anchor][-1]
+        return "" if re.fullmatch(_KIND, name, re.I) else name
 
 
 @dataclass
