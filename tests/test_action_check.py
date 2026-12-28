@@ -131,3 +131,61 @@ def test_reminder_is_forgotten_when_time_runs_out(engine):
     engine._ask_llm = ask_until_late
     assert engine.run_goal("scroll down", False)["ok"] is False
     assert "[Check]" not in json.dumps(engine.messages)
+
+
+def test_refused_level_always_ends_in_waypilots_own_question(engine):
+    call = {"tool": "set_level", "args": {"setting": "volume", "percent": 60}}
+    engine.script(call, "I would set the volume to 60 percent.")
+    res = engine.run_goal("Separateness to 60 percent", False)
+    asked = "Nothing was changed. Did you mean the screen brightness or the sound volume?"
+    assert res["final"] == engine.messages[-1]["content"] == asked
+    assert f"FINAL: {asked}" in res["log"]
+    engine.script(SET_60, "I would set it to 60.")  # "the brightness" now answers that question
+    res = engine.run_goal("the brightness", False)
+    assert res["final"] == "Dry run, nothing was done. I would set it to 60."
+    assert f"FINAL: {res['final']}" in res["log"]
+
+
+def test_large_rise_asks_with_the_numbers(engine, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "get_volume", lambda: (40, False))
+    engine.script({"tool": "set_level", "args": {"setting": "volume", "percent": 90}}, "Volume set to 90.")
+    res = engine.run_goal("volume to 90", False, from_voice=True)
+    assert res["final"] == "Nothing was changed. Shall I raise the volume from 40 to 90 percent?"
+
+
+REFUSED = json.dumps({"error": "Nothing was typed: the active window is 'kate'. Call focus_window first."})
+OK = json.dumps({"ok": True})
+
+
+@pytest.mark.parametrize("results,reply,shown", [
+    ([("paste_text", REFUSED)], "Typed hello.", "That did not work. Nothing was typed: the active window is 'kate'."),
+    ([("paste_text", REFUSED), ("focus_window", OK)], "Typed hello.", "That did not work. Nothing was typed: the active window is 'kate'."),
+    ([("paste_text", REFUSED), ("focus_window", OK), ("type_text", OK)], "Typed hello.", "Typed hello."),
+    ([("paste_text", REFUSED)], "I could not type it.", "I could not type it."),
+    ([("launch_app", '{"ok": false, "error": "No app"}'), ("focus_window", OK)], "Kate is open.", "Kate is open."),
+    ([("launch_app", '{"ok": false, "error": "No app matches."}')], "Opened Foo.", "That did not work. No app matches."),
+    ([("list_windows", "[]"), ("browser_read_page", '{"ok": false, "error": "x"}')], "All fine.", "All fine."),
+])
+def test_hidden_failures_are_told(results, reply, shown):
+    failures = action_check.Failures()
+    for tool, result in results:
+        failures.add_result(tool, result)
+    assert failures.correct(reply) == shown
+
+
+@pytest.mark.parametrize("request_,note", [
+    ("open the thing", action_check.UNCLEAR_NOTE), ("open Dolphin", action_check.ACTION_NOTE),
+    ("Battery level", action_check.LIVE_VALUE_NOTE), ("what is the time", ""),
+    ("how much disk space is left?", action_check.LIVE_VALUE_NOTE),
+])
+def test_notes(request_, note):
+    assert action_check.note_for(request_, action_check.asks_for_action(request_), False) == note
+
+
+def test_real_steps_in_a_dry_run_are_not_denied(engine, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "switch_monitor", lambda _m: {"ok": True, "watching": "eDP-1"})
+    switch = {"tool": "switch_monitor", "args": {"monitor": "other"}}
+    engine.script(switch, "Now watching eDP-1.")
+    assert engine.run_goal("switch screens", False)["final"] == "Now watching eDP-1."
+    engine.script(switch, SET_60, "Switched, and would dim.")
+    assert engine.run_goal("switch screens and set brightness to 60", False)["final"].startswith("Dry run, not everything was done.")
