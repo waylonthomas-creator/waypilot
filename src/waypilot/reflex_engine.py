@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 from waypilot import click_target
@@ -64,6 +65,21 @@ def query_atspi_elements() -> tuple[list[dict[str, Any]], float]:
     except Exception:
         pass
     return [], 0.0
+
+
+def changed_around(before: Image.Image, after: Image.Image, at: tuple[int, int]) -> bool:
+    """Whether something changed near a click, apart from the mouse pointer itself."""
+    if before.size != after.size:
+        return True
+    x, y = at
+    box = (max(0, x - 400), max(0, y - 300), min(before.width, x + 400), min(before.height, y + 300))
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return False
+    a, b = (np.asarray(i.crop(box).convert("L"), dtype=np.int16) for i in (before, after))
+    changed = np.abs(a - b) > 25
+    left, top = x - box[0], y - box[1]
+    changed[max(0, top - 16):top + 64, max(0, left - 16):left + 64] = False  # the pointer
+    return int(changed.sum()) >= 60
 
 
 class ScreenDiffTracker:
@@ -232,7 +248,7 @@ class ThreeSpeedOperator:
         if det is not None and not (self.parser.npu_detector_connected and getattr(det, "is_ready", True)):
             self.parser.npu_detector_connected = self.parser.detector.connect()
 
-    def verify_visual_change(self, before_img: Image.Image | None) -> dict[str, Any]:
+    def verify_visual_change(self, before_img: Image.Image | None, at: tuple[int, int] | None = None) -> dict[str, Any]:
         """Quick 3 ms PipeWire check after an action to verify the screen actually reacted."""
         if self.input.dry_run or before_img is None:
             return {}
@@ -242,6 +258,13 @@ class ThreeSpeedOperator:
             return {}
         after_img, _ = after_pw
         delta = round(compute_frame_delta(before_img, after_img), 4)
+        if delta < 0.002 and at is not None:
+            # A tick or an opened list is too small for that comparison, and slower than the first look.
+            time.sleep(0.2)
+            later = self.capturer._try_pipewire_shm()
+            if later is None or not changed_around(before_img, later[0], at):
+                return {"screen_changed": "unclear", "note": "A small change under the pointer cannot be seen this way. Look before you click again: a second click can undo the first."}
+            return {"screen_changed": True, "frame_delta": delta}
         return {"screen_changed": delta >= 0.002, "frame_delta": delta}
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 260) -> dict[str, Any]:

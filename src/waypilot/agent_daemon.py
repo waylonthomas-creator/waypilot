@@ -136,7 +136,7 @@ Choose the fastest tool for each job:
    - Prefer `click_element(id)` whenever a cyan or green box's red dot sits on your target; otherwise read exact X from the top ruler and Y from the left ruler and call `click_xy(x, y)`.
    - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
-   - Actions return `screen_changed` (`frame_delta`). If a click had `screen_changed: false` when you expected a reaction, call `see_screen` once and retry accurately.
+   - Actions return `screen_changed` (`frame_delta`). If an action had `screen_changed: false` or "unclear" when you expected a reaction, call `see_screen` once. Click again only if the picture shows that the click did not work.
 7. DO ONLY WHAT WAS ASKED: decide quickly, and do not try unrelated tools. If no tool can do the request, say so at once.
 8. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
 
@@ -833,7 +833,7 @@ class WarmAgentEngine:
                 double=_to_bool(args.get("double"), False),
                 words=next((self._clicks.words_for(e) for e in self.op.last_elements if e.id == int(args["element_id"])), ""),
             )
-            res.update(self.op.verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img, (int(res["x"]), int(res["y"]))))
             return json.dumps(res), None
 
         if name == "click_xy":
@@ -847,7 +847,7 @@ class WarmAgentEngine:
                 label=str(args.get("label", "")) or f"({args['x']},{args['y']})",
             )
             res = {"action": rec.action, "params": rec.params, "dry_run": rec.dry_run}
-            res.update(self.op.verify_visual_change(before_img))
+            res.update(self.op.verify_visual_change(before_img, (int(args["x"]), int(args["y"]))))
             return json.dumps(res), None
 
         if name == "scroll":
@@ -1378,7 +1378,9 @@ class WarmAgentEngine:
         tc = self._tool_call(tool, args)
         # Aim at the words that were found. The label counts too: it was matched in code, by another name of the same symbol perhaps.
         self._clicks.target = click_target.Target((click_target.Try(found.name), click_target.Try(item.label)), words=found.name)
-        label = (item.label if item.aim(found.name) is None else found.name)[:60]
+        same = click_target.key(found.name) == click_target.key(item.label)  # the text that was read often lacks spaces
+        label = (found.name if same or item.aim(found.name) is not None else item.label)[:60]
+        label = label[:1].upper() + label[1:] if same and item.label[:1].isupper() else label
         return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
 
     def _crosses(self, target: click_target.Target, items: list[click_target.Item]) -> list[click_target.Item]:
@@ -1459,7 +1461,7 @@ class WarmAgentEngine:
         if '"dry_run": true' in result:
             final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label or args.get("label")})])
         else:
-            final = failures.correct(done[:-1] + ", but the screen did not change." if '"screen_changed": false' in result else done)
+            final = failures.correct(done)
         self.messages += [
             {"role": "user", "content": goal},
             {"role": "assistant", "content": "", "tool_calls": [tc]},
