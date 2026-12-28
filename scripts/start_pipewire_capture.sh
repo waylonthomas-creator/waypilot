@@ -9,7 +9,8 @@ systemctl --user stop waypilot-pipewire.service 2>/dev/null || true
 systemctl --user reset-failed waypilot-pipewire.service 2>/dev/null || true
 
 systemd-run --user --unit=waypilot-pipewire \
-  --setenv="PW_SOURCE_TYPE=${PW_SOURCE_TYPE:-3}" \
+  --property=Restart=on-failure --property=RestartSec=3 \
+  --setenv="PW_SOURCE_TYPE=${PW_SOURCE_TYPE:-1}" \
   --setenv="PW_MAX_FPS=${PW_MAX_FPS:-30}" \
   /usr/bin/python3 "${ROOT_DIR}/src/waypilot/pipewire_capture_daemon.py" >/dev/null
 

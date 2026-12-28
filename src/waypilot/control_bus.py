@@ -1,9 +1,13 @@
 """Shared low-latency IPC bus in /dev/shm for Emergency Stop & Skydive HUD overlay."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +17,7 @@ OVERLAY_PATH = SHM_DIR / "waypilot-overlay.json"
 
 
 def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -22,9 +26,15 @@ def read_control() -> dict[str, Any]:
     if not CONTROL_PATH.is_file():
         return {"emergency_stop": False, "reason": "", "ts": 0.0}
     try:
-        return json.loads(CONTROL_PATH.read_text(encoding="utf-8"))
-    except Exception:
+        state = json.loads(CONTROL_PATH.read_text(encoding="utf-8"))
+        if isinstance(state, dict):
+            return state
+    except FileNotFoundError:
         return {"emergency_stop": False, "reason": "", "ts": 0.0}
+    except Exception:
+        pass
+    # Damaged file: the user may have pressed stop, so never assume it is safe to act.
+    return {"emergency_stop": True, "reason": "unreadable control file", "ts": 0.0}
 
 
 def is_emergency_stopped() -> bool:
@@ -35,7 +45,7 @@ def set_emergency_stop(stopped: bool, reason: str = "") -> dict[str, Any]:
     state = {"emergency_stop": bool(stopped), "reason": reason, "ts": time.time()}
     _atomic_write(CONTROL_PATH, state)
     publish_toast(
-        f"EMERGENCY STOP ACTIVE ({reason or 'hotkey'}) — Press ⌃⌥R (Ctrl+Win+R) to resume"
+        f"EMERGENCY STOP ACTIVE ({reason or 'hotkey'}) — Press ⌃⌥U (Ctrl+Win+U) to resume"
         if stopped
         else "Waypilot RESUMED (ARMED)",
         level="danger" if stopped else "ok",
@@ -53,32 +63,39 @@ def read_overlay() -> dict[str, Any]:
         return {}
 
 
+@contextmanager
+def _edit_overlay() -> Iterator[dict[str, Any]]:
+    """Change the overlay state under a lock, so that services do not erase each other's messages."""
+    with open(OVERLAY_PATH.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        cur = read_overlay()
+        yield cur
+        _atomic_write(OVERLAY_PATH, cur)
+
+
 def publish_click_target(x: int, y: int, label: str = "", duration_s: float = 0.75) -> None:
-    cur = read_overlay()
-    cur["reticle"] = {
-        "x": int(x),
-        "y": int(y),
-        "label": label[:48],
-        "expires_at": time.time() + duration_s,
-    }
-    _atomic_write(OVERLAY_PATH, cur)
+    with _edit_overlay() as cur:
+        cur["reticle"] = {
+            "x": int(x),
+            "y": int(y),
+            "label": label[:48],
+            "expires_at": time.time() + duration_s,
+        }
 
 
 def publish_toast(message: str, level: str = "info", duration_s: float = 3.0) -> None:
-    cur = read_overlay()
-    cur["toast"] = {
-        "message": message[:320],
-        "level": level,
-        "expires_at": time.time() + duration_s,
-    }
-    _atomic_write(OVERLAY_PATH, cur)
+    with _edit_overlay() as cur:
+        cur["toast"] = {
+            "message": message[:320],
+            "level": level,
+            "expires_at": time.time() + duration_s,
+        }
 
 
 def publish_npu_badge(badge: str) -> None:
-    cur = read_overlay()
-    cur["npu_badge"] = badge[:48]
-    cur["badge_ts"] = time.time()
-    _atomic_write(OVERLAY_PATH, cur)
+    with _edit_overlay() as cur:
+        cur["npu_badge"] = badge[:48]
+        cur["badge_ts"] = time.time()
 
 
 def is_dev_overlay_enabled() -> bool:
@@ -93,11 +110,10 @@ def is_dev_overlay_enabled() -> bool:
 
 
 def set_dev_overlay(enabled: bool, clear_boxes: bool = True) -> bool:
-    cur = read_overlay()
-    cur["dev_mode"] = bool(enabled)
-    if not enabled and clear_boxes:
-        cur.pop("dev_boxes", None)
-    _atomic_write(OVERLAY_PATH, cur)
+    with _edit_overlay() as cur:
+        cur["dev_mode"] = bool(enabled)
+        if not enabled and clear_boxes:
+            cur.pop("dev_boxes", None)
     publish_toast(
         "Developer Overlay ON (cyan=NPU icons, green=OCR text, ⌃⌥D to toggle)"
         if enabled
@@ -121,9 +137,8 @@ def temporarily_hide_dev_boxes(hide_s: float = 0.25) -> bool:
     """Briefly hide live dev boxes during screenshot capture so NPU/OCR never see drawn boxes."""
     if not has_visible_dev_boxes():
         return False
-    cur = read_overlay()
-    cur["dev_boxes_hidden_until"] = time.time() + max(0.05, float(hide_s))
-    _atomic_write(OVERLAY_PATH, cur)
+    with _edit_overlay() as cur:
+        cur["dev_boxes_hidden_until"] = time.time() + max(0.05, float(hide_s))
     return True
 
 
@@ -137,7 +152,6 @@ def publish_dev_boxes(
     """Publish clickable NPU + OCR boxes to the live click-through Wayland HUD overlay."""
     if not force and not is_dev_overlay_enabled():
         return False
-    cur = read_overlay()
     items: list[dict[str, Any]] = []
     for el in elements[:120]:
         x1, y1, x2, y2 = el.bbox
@@ -153,20 +167,18 @@ def publish_dev_boxes(
             "cy": int(el.cy),
             "score": round(float(el.score), 2),
         })
-    cur["dev_boxes"] = {
-        "screen_w": int(screen_size[0]),
-        "screen_h": int(screen_size[1]),
-        "region": str(region),
-        "expires_at": time.time() + float(duration_s),
-        "items": items,
-    }
-    cur["dev_boxes_hidden_until"] = 0.0
-    _atomic_write(OVERLAY_PATH, cur)
+    with _edit_overlay() as cur:
+        cur["dev_boxes"] = {
+            "screen_w": int(screen_size[0]),
+            "screen_h": int(screen_size[1]),
+            "region": str(region),
+            "expires_at": time.time() + float(duration_s),
+            "items": items,
+        }
+        cur["dev_boxes_hidden_until"] = 0.0
     return True
 
 
 def clear_dev_boxes() -> None:
-    cur = read_overlay()
-    if "dev_boxes" in cur:
+    with _edit_overlay() as cur:
         cur.pop("dev_boxes", None)
-        _atomic_write(OVERLAY_PATH, cur)

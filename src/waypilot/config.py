@@ -1,6 +1,7 @@
 """Unified configuration loader for Waypilot (~/.config/waypilot/config.toml)."""
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -28,6 +29,9 @@ class LlmConfig:
     model: str = "Qwen4-35B-A3B-Uncensored-UD-Q4_K_XL-Loom"
     max_turns: int = 8
     temperature: float = 0.1
+    max_tokens: int = 1024  # per reply
+    max_seconds: float = 60.0  # per command
+    thinking: bool = False  # long reasoning before each step; slow
 
 
 @dataclass
@@ -49,6 +53,8 @@ class ControlConfig:
 @dataclass
 class VoiceConfig:
     whisper_model: str = "base.en"
+    mic_target: str = ""  # PipeWire source name; empty = the default microphone
+    vocabulary: str = ""  # extra names to listen for, comma separated
     cpu_threads: int = 8
     tts_on_voice: bool = True
     tts_always: bool = False
@@ -87,7 +93,10 @@ class WaypilotConfig:
             f'api_url = "{self.llm.api_url}"\n'
             f'model = "{self.llm.model}"\n'
             f"max_turns = {self.llm.max_turns}\n"
-            f"temperature = {self.llm.temperature}\n\n"
+            f"temperature = {self.llm.temperature}\n"
+            f"max_tokens = {self.llm.max_tokens}\n"
+            f"max_seconds = {self.llm.max_seconds}\n"
+            f"thinking = {'true' if self.llm.thinking else 'false'}\n\n"
             "[npu]\n"
             f'default_mode = "{self.npu.default_mode}"\n'
             f'option_b_model = "{self.npu.option_b_model}"\n'
@@ -95,11 +104,14 @@ class WaypilotConfig:
             f'option_a_model = "{self.npu.option_a_model}"\n'
             f'option_a_url = "{self.npu.option_a_url}"\n\n'
             "[control]\n"
+            "# Master switch: false forces dry-run everywhere (typed, voice, CLI, MCP, workflows)\n"
             f"live_execute = {'true' if self.control.live_execute else 'false'}\n"
             f"toshy_mac_shortcuts = {'true' if self.control.toshy_mac_shortcuts else 'false'}\n"
             f"dev_overlay = {'true' if self.control.dev_overlay else 'false'}\n\n"
             "[voice]\n"
             f'whisper_model = "{self.voice.whisper_model}"\n'
+            f"mic_target = {json.dumps(self.voice.mic_target)}\n"
+            f"vocabulary = {json.dumps(self.voice.vocabulary)}\n"
             f"cpu_threads = {self.voice.cpu_threads}\n"
             f"tts_on_voice = {'true' if self.voice.tts_on_voice else 'false'}\n"
             f"tts_always = {'true' if self.voice.tts_always else 'false'}\n"
@@ -128,7 +140,9 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         try:
             raw: dict[str, Any] = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
         except Exception:
+            # Unreadable config: the user may have asked for dry-run, so never assume live.
             raw = {}
+            cfg.control.live_execute = False
         p = raw.get("paths", {})
         if "project_root" in p:
             cfg.paths.project_root = _expand(p["project_root"])
@@ -143,6 +157,10 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.llm.max_turns = int(l.get("max_turns", cfg.llm.max_turns))
         cfg.llm.temperature = float(l.get("temperature", cfg.llm.temperature))
 
+        cfg.llm.max_tokens = int(l.get("max_tokens", cfg.llm.max_tokens))
+        cfg.llm.max_seconds = float(l.get("max_seconds", cfg.llm.max_seconds))
+        cfg.llm.thinking = bool(l.get("thinking", cfg.llm.thinking))
+
         n = raw.get("npu", {})
         cfg.npu.default_mode = str(n.get("default_mode", cfg.npu.default_mode))
         cfg.npu.option_b_model = str(n.get("option_b_model", cfg.npu.option_b_model))
@@ -151,12 +169,15 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.npu.option_a_url = str(n.get("option_a_url", cfg.npu.option_a_url))
 
         c = raw.get("control", {})
-        cfg.control.live_execute = bool(c.get("live_execute", cfg.control.live_execute))
+        # Only a real TOML `true` enables live actions (bool("false") would be True).
+        cfg.control.live_execute = c.get("live_execute", cfg.control.live_execute) is True
         cfg.control.toshy_mac_shortcuts = bool(c.get("toshy_mac_shortcuts", cfg.control.toshy_mac_shortcuts))
         cfg.control.dev_overlay = bool(c.get("dev_overlay", cfg.control.dev_overlay))
 
         v = raw.get("voice", {})
         cfg.voice.whisper_model = str(v.get("whisper_model", cfg.voice.whisper_model))
+        cfg.voice.mic_target = str(v.get("mic_target", cfg.voice.mic_target))
+        cfg.voice.vocabulary = str(v.get("vocabulary", cfg.voice.vocabulary))
         cfg.voice.cpu_threads = int(v.get("cpu_threads", cfg.voice.cpu_threads))
         cfg.voice.tts_on_voice = bool(v.get("tts_on_voice", cfg.voice.tts_on_voice))
         cfg.voice.tts_always = bool(v.get("tts_always", cfg.voice.tts_always))
@@ -181,3 +202,16 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.control.live_execute = False
 
     return cfg
+
+
+def live_execution_allowed() -> bool:
+    """Master switch: False means nothing in Waypilot may act for real.
+
+    Re-reads the config on every call so long-running daemons obey an edit without a
+    restart. ``--execute``, the command bar button, and the saved exec_mode preference
+    can only choose dry-run on top of this; they can never override it.
+    """
+    try:
+        return load_config().control.live_execute
+    except Exception:
+        return False
