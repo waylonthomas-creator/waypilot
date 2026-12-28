@@ -53,7 +53,7 @@ The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. PR 7 was tested ther
 - **Fixed** — `screen_map.py` read a changing line of text again and again without room around it, so it lost letters ("Uploading" became "ploading"). This is in PR 7 too.
 - **Checks** — Whole test suite, and a wait on rendered pages with real OCR. **Not tested:** anything on the machine.
 - **Not built, on purpose** — Acting on Qwen's first tool call before its reply is complete. Measured on the machine on 2026-12-28 (`scripts/measure_first_step.py`, 16 requests): it saves 0.00 s, because the calls arrived only when the reply ended, and 9 of 11 replies had one call anyway. Measure again if the model server changes.
-- **Why a branch of its own** — PR 7 is waiting for the owner's voice try (at `e2da2dc`), so new work stays out of it. Merge PR 7 first, then this one, then delete the branch with the owner's OK.
+- **Why a branch of its own** — PR 7 is waiting for the owner's voice try (at `ca3c658`), so new work stays out of it. Merge PR 7 first, then this one, then delete the branch with the owner's OK.
 
 ## How it fits together
 
