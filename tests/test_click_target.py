@@ -240,7 +240,8 @@ def test_closing_a_notice_never_accepts(engine, monkeypatch):
     assert engine.run_goal("Close the cookie notice", False)["final"] == 'The closest I can find is "Reject all". Shall I click that?'
     shown.pop()
     engine.script(("click_element", {"element_id": 2}))
-    assert engine.run_goal("Close the cookie notice", False)["final"] == 'The closest I can find is "Accept all". Shall I click that?'
+    assert engine.run_goal("Close the cookie notice", False)["final"] == click_target.NO_WAY_TO_CLOSE
+    assert engine.run_goal("yes", False)["final"] == action_check.NOT_ASKED
     engine.op.click_element.assert_not_called()
     shown.append(text(4, "Close", 450, 10))
     engine.op.click_element.side_effect = lambda *_a, **_k: {"clicked": "Close", "x": 475, "y": 20, "dry_run": True}
@@ -254,12 +255,41 @@ def test_a_cross_closes_only_the_notice_it_stands_beside():
     assert find(parse(request), screen_items([notice, far, tab])).kind == "none"
     found = find(parse(request), screen_items([notice, far, tab, beside]))
     assert (found.kind, found.spot) == ("close", (706, 500))
+    cross_icon = icon(5, 700, 485)
+    found = find(parse(request), screen_items([notice, far, tab, cross_icon, icon(6, 20, 485)], request, icons=True))
+    assert (found.kind, found.spot) == ("close", (715, 500))
     assert "may close the" in click_target.which_one(found, (1000, 1000), True)
     assert find(parse(request), page_items([{"id": 1, "text": "X", "href": "https://x.com"}])).kind == "none"
     guard = click_target.ClickGuard()
     guard.new_request(request, lambda _r: False)
     guard.saw_screen()
     assert guard.refusal("click_element", {"element_id": 4}, [notice, tab], (1000, 1000)) and guard.question.endswith("Shall I click it?")
+
+
+NEWS = [text(1, "comments", 300, 5), text(2, "42 comments", 100, 80), text(3, "7 comments", 100, 140), text(4, "Code", 500, 200), text(5, "Sort by: Newest", 600, 200),
+        text(6, "The os.path module works on any system", 100, 300)]
+
+
+@pytest.mark.parametrize("request_,kind,ids", [
+    ("open the comments for the first story", "some", [1]), ("click the comments for the first story", "some", [1]),
+    ("click the green Code button", "one", [4]), ("open the sort by dropdown", "one", [5]), ("take me to code", "one", [4]),
+    ("click the os.path link", "one", [6]),
+])
+def test_requests_that_went_wrong_on_the_machine(request_, kind, ids):
+    found = find(parse(request_), screen_items(NEWS))
+    assert (found.kind, [i.id for i in found.items]) == (kind, ids)
+
+
+def test_model_click_in_a_sentence_aims_at_the_words():
+    guard = click_target.ClickGuard()
+    guard.new_request("click the os.path link", lambda _r: False)
+    assert guard.words_for(NEWS[5]) == "os.path"
+
+
+def test_counted_items_are_confirmed_by_sight(engine):
+    engine.script(("click_element", {"element_id": 5}))
+    want = 'The closest I can find is "Cats live with human beings and other animals". Shall I click that?'
+    assert engine.run_goal("click the second result", False)["final"] == want
 
 
 def test_the_model_gets_a_short_list(engine):
@@ -286,16 +316,51 @@ def test_choices_and_names_without_a_kind():
 
 
 def test_browser_back_button_uses_the_keyboard(engine, monkeypatch):
-    monkeypatch.setattr(agent_daemon, "get_active_window", lambda: {"cls": "google-chrome", "caption": "x"})
     engine.op.input.hold_key.return_value = MagicMock(action="hold_key", params={}, dry_run=True)
     assert engine.run_goal("click the back button", False)["final"] == "Dry run: I would press alt+left."
-    monkeypatch.setattr(agent_daemon, "get_active_window", lambda: {"cls": "org.kde.konsole", "caption": "x"})
+    assert "focus_window" not in str(engine.messages[1:])
+    engine.windows[0]["active"] = False  # the user is working on the other monitor
+    log = engine.run_goal("click the back button", False)["log"]
+    assert log.index("would_focus") < log.index("hold_key") and engine.op.input.hold_key.call_count == 2
+    engine.windows = [{"cls": "org.kde.konsole", "caption": "~", "active": True}]
     engine.script("I can't see one.")
     engine.run_goal("click the back button", False)
-    engine.op.input.hold_key.assert_called_once()
+    assert engine.op.input.hold_key.call_count == 2
+
+
+def test_missing_name_on_a_page_offers_to_scroll(engine, monkeypatch):
+    engine.op.input.scroll.return_value = MagicMock(action="scroll", params={}, dry_run=True)
+    offer = 'I can\'t find "gift card" on this screen. Shall I scroll down and look again?'
+    assert engine.run_goal("click the gift card button", False)["final"] == offer
+    assert engine.run_goal("yes", False)["final"] == "Dry run: I would scroll down."
+    engine.run_goal("click the gift card button", False)
+    assert engine.run_goal("no", False)["final"] == "Okay, nothing was done."
+
+
+def test_scrolling_goes_on_to_the_end_of_the_page(engine, set_live, monkeypatch):
+    set_live("true")
+    monkeypatch.setattr(agent_daemon.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(agent_daemon, "get_outputs", lambda: ["HDMI-A-1", "eDP-1"])
+    monkeypatch.setattr(agent_daemon, "read_stream_frame", lambda: None)
+    engine.op.input.scroll.return_value = MagicMock(action="scroll", params={}, dry_run=False)
+    pictures = [Image.new("RGB", (900, 600), c) for c in ("white", "gray", "gray", "white")]
+
+    def look(op, _region, **_k):
+        op.last_elements, op.last_image = SCREEN, pictures.pop(0)
+        return "Annotated", "aW1n"
+
+    monkeypatch.setattr(agent_daemon, "_render_som_image", look)
+    first = engine.run_goal("click the gift card button", True)["final"]
+    assert first.endswith(click_target.SCROLL) and engine.run_goal("yes", True)["final"] == first
+    assert engine.run_goal("yes", True)["final"].endswith("Shall I look on the other one?")  # the end was reached
+    switch = MagicMock(return_value={"ok": True, "watching": "eDP-1"})
+    monkeypatch.setattr(agent_daemon, "switch_monitor", switch)
+    assert engine.run_goal("yes", True)["final"].startswith('I can\'t find "gift card"')  # the first request, not "yes"
+    switch.assert_called_once_with("other")
 
 
 def test_missing_name_is_told_without_the_model(engine):
+    engine.windows = [{"cls": "org.kde.kate", "caption": "x", "active": True}]
     assert engine.run_goal("click the gift card button", False)["final"] == 'I can\'t find "gift card" on this screen.'
     assert [m["role"] for m in engine.messages] == ["system"]
     for descriptive in ("click the search button", "click the second result", "click the video about cats"):
@@ -305,6 +370,7 @@ def test_missing_name_is_told_without_the_model(engine):
 
 @pytest.fixture
 def two_screens(engine, monkeypatch):
+    engine.windows = [{"cls": "org.kde.kate", "caption": "x", "active": True}]
     monkeypatch.setattr(agent_daemon, "get_outputs", lambda: ["HDMI-A-1", "eDP-1"])
     monkeypatch.setattr(agent_daemon, "read_stream_frame", lambda: None)
     monkeypatch.setattr(agent_daemon, "switch_monitor", MagicMock(return_value={"ok": True, "watching": "eDP-1"}))

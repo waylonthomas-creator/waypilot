@@ -11,13 +11,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-_KIND = r"(?:buttons?|links?|tabs?|icons?|folders?|files?|menus?|options?|items?|fields?|check ?box(?:es)?|pages?|sections?)"
+_KIND = r"(?:buttons?|links?|tabs?|icons?|folders?|files?|menus?|options?|items?|fields?|check ?box(?:es)?|pages?|sections?|drop-?downs?|toggles?|switch|size|colou?r)"
 _START = re.compile(r"^(?:(?:please|now|then|and|ok|okay|so|just|hey|waypilot|(?:can|could|would|will) you)\b[\s,]*)+", re.I)
 _CLICK = re.compile(r"(?:(?P<how>double|right|middle|left)[- ]?)?(?:click|tap)\b(?: on\b| at\b)?(?: (?:the|that|this)\b)?\s*(?P<name>.*)", re.I)
 _PRESS = re.compile(rf"(?:press|hit|push|select|choose)(?: on)?(?: the)? (?P<name>.+ {_KIND}\b.*)", re.I)
-_OPEN = re.compile(r"(?:open|go to|follow)(?: up)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b).+ (?:link|tab|folder|file|page|section|menu)\b.*)", re.I)
+_OPEN = re.compile(r"(?:open|go to|take me to|follow)(?: up)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b).+ (?:link|tab|folder|file|page|section|menu|drop-?down)\b.*)", re.I)
 # Without a word such as "link", the name must be exactly that of something on the page.
-_CHOOSE = re.compile(r"(?P<verb>choose|select|pick|open|go to|follow)(?: up)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b|all\b|every\w*\b).+)", re.I)
+_CHOOSE = re.compile(r"(?P<verb>choose|select|pick|open|go to|take me to|follow)(?: up)?(?: the)? (?P<name>(?!new\b|an?\b|my\b|another\b|all\b|every\w*\b).+)", re.I)
 _HOME_NAME = re.compile(r"^(downloads?|documents?|desktop|music|pictures?|videos?|home|trash|projects?)$", re.I)
 _CLOSE = re.compile(r"(?:close|dismiss|hide|get rid of)(?: the| this| that)? (?P<name>.*\b(?:notice|banner|pop-?up|message|dialog|overlay|warning|ad)s?)", re.I)
 _CLOSES = {"close", "dismiss", "nothanks", "notnow", "closethis", "closebanner", "closedialog", "closepopup", "closemessage"}
@@ -36,6 +36,7 @@ _ORDER = {
 _ORDINAL = r"first|1st|top|upper|second|2nd|third|3rd|fourth|4th|last|bottom|lower|left|right"
 _LEADING = re.compile(rf"^(?P<where>{_ORDINAL}) (?P<name>.+)$", re.I)
 _TRAILING = re.compile(r"^(?P<name>.+?) (?:at|in|on|near) (?:the )?(?:very )?(?P<where>top|bottom|left|right|header|footer)(?: of .*)?$", re.I)
+_LOOKS = re.compile(r"^(?:(?:red|green|blue|yellow|orange|purple|pink|black|white|gr[ae]y|dark|light|big|small|little|large|round)\s+)+(?=\w)", re.I)
 _BESIDE = r"(?:next to|beside|near|for|in the row (?:of|with|for)|in the|on the)"
 _ANCHOR = re.compile(rf"^(?P<name>.+?) {_BESIDE} (?:the )?(?P<anchor>.+?)(?: (?:row|line))?$", re.I)
 _PICKED = re.compile(rf"^(?:the )?(?:number )?(?P<where>{_ORDINAL}|one|two|three|four|[1-4])(?: one)?(?: please)?$", re.I)
@@ -51,7 +52,7 @@ _ALIKE = [
 _FILLER = set(
     "the a an of to on in at for from by is it this that these those here there any same one and then with about my your please result results item "
     "post article story entry headline icon logo image picture photo field box bar arrow symbol button buttons link links tab tabs folder folders file "
-    "files menu option options page pages section checkbox check next previous first second third fourth last top bottom left right upper lower".split()
+    "files menu option options page pages section checkbox check dropdown toggle switch size color colour next previous first second third fourth last top bottom left right upper lower".split()
 )
 _NTH = re.compile(rf"^(?:{_ORDINAL}|next|previous)\b", re.I)
 # Names with these words describe something rather than quote it.
@@ -126,6 +127,7 @@ class Target:
     exact: bool = False  # only an item with exactly this name will do
     closing: bool = False  # "close the cookie notice"
     spot: tuple[int, int] | None = None  # the user confirmed this place
+    scroll: bool = False  # the user agreed to look further down the page
 
     @property
     def literal(self) -> bool:
@@ -158,6 +160,7 @@ def _tries(name: str) -> tuple[Try, ...]:
         out.append(Try(m["name"], m["where"].lower()))
     if m := _ANCHOR.match(name):
         out.append(Try(m["name"], "", m["anchor"]))
+    out += [Try(_LOOKS.sub("", t.name), t.where, t.anchor) for t in out if _LOOKS.match(t.name)]
     for t in list(out):
         short = re.sub(rf"\s*\b{_KIND}$", "", t.name, flags=re.I)
         if short != t.name:
@@ -211,6 +214,13 @@ def _contains(name: str, label: str) -> bool:
     return len(key(name)) >= 6 and key(name) in key(label)
 
 
+def _anchor(t: Try, items: list[Item]) -> Item | None:
+    """The one thing on the screen that "next to ..." refers to."""
+    found = [i for i in items if i.bbox and key(i.label) == key(t.anchor)] or [i for i in items if i.bbox and _contains(t.anchor, i.label)]
+    found = _distinct(found)
+    return found[0] if len(found) == 1 else None
+
+
 def _choose(t: Try, found: list[Item], items: list[Item]) -> list[Item]:
     """Narrow equal matches down by "first", "at the bottom" or "next to Beta report"."""
     if len(found) < 2:
@@ -223,10 +233,9 @@ def _choose(t: Try, found: list[Item], items: list[Item]) -> list[Item]:
         n = _ORDER[t.where]
         return [found[n]] if n < len(found) else found
     if t.anchor:
-        anchors = [i for i in items if i.bbox and key(i.label) == key(t.anchor)] or [i for i in items if i.bbox and _contains(t.anchor, i.label)]
-        anchors = _distinct(anchors)
-        if len(anchors) == 1 and anchors[0].bbox and all(i.bbox for i in found):
-            _x1, y1, x2, y2 = anchors[0].bbox
+        anchor = _anchor(t, items)
+        if anchor and anchor.bbox and all(i.bbox for i in found):
+            _x1, y1, x2, y2 = anchor.bbox
             row = [i for i in found if i.bbox and y1 - 4 <= (i.bbox[1] + i.bbox[3]) // 2 <= y2 + 4]
             if row:
                 return [min(row, key=lambda i: abs(i.order[1] - x2))]
@@ -263,6 +272,11 @@ def find(target: Target, items: list[Item]) -> Found:
             i for i in items if i.bbox and i.label.strip().lower() in _CROSS
             and any(b[1] - 80 <= (i.bbox[1] + i.bbox[3]) // 2 <= b[3] + 80 and b[0] - 80 <= i.bbox[0] <= b[2] + 800 for b in near)
         )
+        if not cross and near:  # a drawn cross is often seen only as a small icon to the right of the words
+            cross = _distinct(
+                i for i in items if i.bbox and not i.label and max(i.bbox[2] - i.bbox[0], i.bbox[3] - i.bbox[1]) <= 80
+                and any(b[1] - 80 <= (i.bbox[1] + i.bbox[3]) // 2 <= b[3] + 30 and b[2] <= i.bbox[0] <= b[2] + 800 for b in near)
+            )
         if len(cross) == 1 and (b := cross[0].bbox):
             return Found("close", cross, target.words, ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2))
         refuse = _distinct(i for i in items if key(i.label) in _REJECTS)
@@ -271,6 +285,8 @@ def find(target: Target, items: list[Item]) -> Found:
         exact = _distinct(i for i in items if key(i.label) == key(t.name)) or _distinct(_joined(t.name, items))
         if len(exact) > 1 and not t.where:
             exact = [i for i in exact if i.in_view] or exact
+        if exact and t.anchor and _anchor(t, items) is None:
+            return Found("some", exact, t.name)  # "comments for the first story" is not just any "comments"
         if exact:
             exact = _choose(t, exact, items)
             return Found("one" if len(exact) == 1 else "many", exact, t.name)
@@ -289,7 +305,8 @@ def find(target: Target, items: list[Item]) -> Found:
             part = _distinct(i for i in items if difflib.SequenceMatcher(None, key(t.name), key(i.label)).ratio() >= 0.85)
         if part:
             risky = _RISKY.search(t.name) or (_RISKY.search(part[0].label) and len(part[0].label.split()) <= 4)
-            return Found("some" if len(part) > 1 else "close" if risky else "one", part, t.name)
+            lost = t.anchor and _anchor(t, items) is None
+            return Found("some" if len(part) > 1 or lost else "close" if risky else "one", part, t.name)
     return Found("none")
 
 
@@ -310,13 +327,16 @@ def where_on_screen(spot: tuple[int, int], size: tuple[int, int]) -> str:
     return "in the middle" if row == column else f"at the {row} {column}" if "middle" not in (row, column) else f"at the {row if column == 'middle' else column}"
 
 
-def screen_items(elements: Iterable[Any], request: str = "") -> list[Item]:
-    """The boxes of see_screen, without Waypilot's own words, which repeat the request on the screen."""
+def screen_items(elements: Iterable[Any], request: str = "", icons: bool = False) -> list[Item]:
+    """The boxes of see_screen, without Waypilot's own words, which repeat the request on the screen.
+
+    icons: include those without text.
+    """
     out = []
     for e in elements:
         label = visible_text(e)
         own = re.match(r"\W*(dry run|waypilot|heard|clicked|i clicked)\b", label, re.I)
-        if not e.clickable or not label or own or (request and key(request) in key(label)):
+        if not e.clickable or not (label or icons) or own or (request and key(request) in key(label)):
             continue
         out.append(Item(label, e.id, (e.cy // 24, e.cx), e.bbox, tuple(e.letters)))
     return out
@@ -358,11 +378,16 @@ def which_one(found: Found, size: tuple[int, int] = (1, 1), closing: bool = Fals
     return f'I see {len(found.items)} items called "{found.items[0].label[:40]}". Which one do you mean, counting from the top?'
 
 
+NO_WAY_TO_CLOSE = "I can't find a button that only closes it, so nothing was clicked."
+SCROLL = "Shall I scroll down and look again?"
+
+
 class ClickGuard:
     """Holds what was seen in the current request, and the question that is still open."""
 
     def __init__(self) -> None:
         self._request = ""
+        self.said = ""  # the request that the target comes from; after a "yes" that is an earlier one
         self.target: Target | None = None
         self._screen = False
         self.question = ""  # to put to the user instead of a click that the model wanted
@@ -375,12 +400,17 @@ class ClickGuard:
         self._request, self.question = request, ""
         self.changed()
         found, was, self._open, self._open_target = self._open, self._open_target, None, None
-        self.target = (self._answer(request, found, was, yes) if found and was else None) or parse(request)
+        answer = self._answer(request, found, was, yes) if found and was else None
+        self.target = answer or parse(request)
+        if answer is None:
+            self.said = request
 
     @staticmethod
     def _answer(request: str, found: Found, was: Target, yes: Callable[[str], bool]) -> Target | None:
         text = re.sub(r"^(click|tap)( on)? ", "", re.sub(r"[\s.!]+$", "", request.strip()), flags=re.I)
         t = None
+        if found.kind == "scroll":
+            return replace(was, scroll=True) if yes(request) else None
         if found.kind == "close":
             if yes(request) and found.spot:
                 return Target((Try(found.name),), was.button, was.double, words=found.name, spot=found.spot)
@@ -392,8 +422,17 @@ class ClickGuard:
             t = Try(found.name, "", m["anchor"])
         return Target((t,), was.button, was.double, False, was.on_page, t.name) if t else None
 
+    def words_for(self, element: Any) -> str:
+        """The user's words that stand on this element, to aim at them within a longer text."""
+        names = [t.name for t in self.target.tries] if self.target else []
+        return next((n for n in names if key(n) and key(n) in key(visible_text(element))), "")
+
     def asked(self, found: Found) -> None:
         self._open, self._open_target = found, self.target or Target(())
+
+    @property
+    def asked_spot(self) -> tuple[int, int] | None:
+        return self._open.spot if self._open else None
 
     def saw_screen(self) -> None:
         self._screen = True
@@ -439,20 +478,25 @@ class ClickGuard:
         if target and target.spot:
             near = spot is not None and max(abs(spot[0] - target.spot[0]), abs(spot[1] - target.spot[1])) <= 20
             return None if near else "Not clicked: the user confirmed another place."
-        said = self._request.lower()
-        for serious in (_AGREES, _RISKY):
-            if (m := serious.search(label)) and len(label.split()) <= 6 and m[0].lower() not in said and not (target and any(key(t.name) == key(label) for t in target.tries)):
-                return self._ask(label, None, size)
         if target and target.closing:
+            if _AGREES.search(label):  # a quick yes must not accept every cookie
+                self.question = NO_WAY_TO_CLOSE
+                return "Not clicked: that accepts something, and the user only wants it closed."
             if key(label) in _CLOSES:
                 return None
             return self._ask("" if spot and len(key(label)) < 2 else label or "an item without a name", spot if len(key(label)) < 2 else None, size)
+        said = self.said.lower()
+        for serious in (_AGREES, _RISKY):
+            if (m := serious.search(label)) and len(label.split()) <= 6 and m[0].lower() not in said and not (target and any(key(t.name) == key(label) for t in target.tries)):
+                return self._ask(label, None, size)
         if target is None or not target.tries:
             return None
         if len(key(label)) < 2 and label.strip().lower() not in _CROSS:
             if spot is None or not any(content_words(t.name) for t in target.tries):
                 return None
             return self._ask("", spot, size)
+        if spot and not any(content_words(t.name) for t in target.tries):
+            return self._ask(label, None, size)  # "the second result": the model often miscounts in a picture
         fits = {fit(t.name, label) for t in target.tries}
         if "yes" in fits:
             return None

@@ -34,7 +34,7 @@ _VERB = re.compile(
     r"set|turn|raise|lower|increase|decrease|reduce|dim|brighten|mute|unmute|minimi[sz]e|maximi[sz]e|play|pause|"
     r"run|save|delete|remove|remember|move|navigate|select|refresh|reload|undo|repeat|"
     r"forget (?!it\b|that\b|about it\b)|go (to|back|forward|up|down)|make (it|the|this|that)|put (it|the|this|that)|bring|"
-    r"do (it|that|this|the same))\b", re.I
+    r"take me to|do (it|that|this|the same))\b", re.I
 )
 _QUESTION = re.compile(r"^(what|how|why|is|are|was|were|does|did|which|where|when|who|should|am|has|have|tell|explain)\b", re.I)
 _LEVEL = re.compile(r"\b(volume|sound|brightness|screen)\b.*(\d|\b(up|down|higher|lower|full|max\w*|half|off)\b)|\b(louder|quieter|brighter|dimmer|darker)\b", re.I)
