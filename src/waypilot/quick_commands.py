@@ -1,7 +1,7 @@
 """Recognises a few exact commands that do not need the language model.
 
-Only phrases with one possible meaning are taken: brightness and volume with a level, and
-opening or switching to an app that is known by exactly that name. Everything else, including
+Only phrases with one possible meaning are taken: brightness and volume with a level, switching to
+another screen, and opening or switching to an app that is known by exactly that name. Everything else, including
 any extra word, goes to the model.
 """
 from __future__ import annotations
@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from typing import Any
+
+from waypilot.screen_guard import requested_monitor
 
 STEP = 10  # for "volume up" without a number
 
@@ -52,6 +54,18 @@ def parse_level(request: str) -> dict[str, Any] | None:
             return {"setting": g["setting"], "change": (STEP if n is None else n) * (1 if up else -1)}
         return {"setting": g["setting"], "percent": n}
     return None
+
+
+_SCREEN = re.compile(
+    r"(?:switch|swap|change|go)(?: over)? (?:back|(?:back )?(?:to )?(?:the |my )?(?:(?:other|second|next|built[- ]?in|internal|laptop|tablet|tv|television|"
+    r"external|hdmi)(?: (?:screen|monitor|display))?|(?:screen|monitor|display)s?))"
+)
+
+
+def parse_screen(request: str) -> str:
+    """What to pass to switch_monitor(), or ''."""
+    text = _clean(request)
+    return requested_monitor(text) if _SCREEN.fullmatch(text) else ""
 
 
 def parse_app(request: str) -> tuple[str, bool] | None:
