@@ -78,6 +78,8 @@ Because Toshy (`xwaykeyz`) remaps physical `Left Ctrl → Control (⌃)` (`KEY_L
 
 | Physical Keys | macOS Label | Action |
 |---|---|---|
+| **Hold the Copilot key** | (`F23`) | **Push-to-Talk Voice Control**, same as `⌃⌥V` |
+| **Tap the Copilot key** (under 0.3 s) | (`F23`) | **Type-to-Control** command bar, same as `⌃⌥Space` |
 | **`Left Ctrl` + `Left Win` + `Space`** | **`⌃⌥Space`** | **Type-to-Control** floating command bar (`LIVE EXEC` / `DRY-RUN`, `/dev`, `/scan`, `/run <macro>`, `/reset`) |
 | **Hold `Left Ctrl` + `Left Win` + `V`** | **Hold `⌃⌥V`** | **Push-to-Talk Voice Control** (release `V` to transcribe & send to Qwen4; replies spoken via Piper TTS) |
 | **`Left Ctrl` + `Left Win` + `D`** | **`⌃⌥D`** | **Developer Overlay Mode** (draws live click-through cyan NPU + green OCR boxes, red click dots & X/Y edge rulers on screen) |

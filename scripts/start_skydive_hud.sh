@@ -43,4 +43,5 @@ sleep 1.5
 echo "=== Waypilot Services Status ==="
 systemctl --user is-active waypilot-agentd.service waypilot-hotkeys.service waypilot-overlay.service || true
 echo "Hotkeys (Toshy macOS ⌃⌥ = physical Left Ctrl + Left Win):"
+echo "  Copilot key: hold to talk, tap to type"
 echo "  ⌃⌥Space (Type) | Hold ⌃⌥V (Voice) | ⌃⌥Esc (E-STOP) | ⌃⌥U (Resume) | ⌃⌥B (Repro 45s) | ⌃⌥N (Toggle NPU)"
