@@ -101,7 +101,7 @@ def app_call(request: str, aliases: dict[str, list[str]], entries: Callable[[], 
 
 
 BROWSER = re.compile("chrom|firefox|browser|edge", re.I)
-_TERMINAL = re.compile("konsole|terminal|kitty|alacritty|wezterm|ghostty|xterm|foot|tilix", re.I)
+TERMINAL = re.compile("konsole|terminal|kitty|alacritty|wezterm|ghostty|xterm|foot|tilix", re.I)
 _DOMAIN = r"(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|edu|gov|co|uk|de|tv|app|info)(?:/\S*)?"
 # Where a name leads, and how that site searches.
 SITES = {
@@ -146,6 +146,22 @@ _TYPE = re.compile(r"^type\s+(?P<text>.+)$", re.I | re.S)
 _NOT_TEXT = re.compile(r"^(?:in|into|it|this|that|the (?:text|name|address|password|same)|my|a|an|something|here)\b|\b(?:in|into|to) (?:the|that|this|my|\w+'s) [\w ]+$", re.I)
 
 
+def typed_text(request: str) -> str:
+    """The text of "type hello", or '' if this is anything else or the text is only described."""
+    if (m := _TYPE.match(_POLITE.sub("", request.strip()))) is None:
+        return ""
+    words = m["text"].strip()
+    quoted = re.fullmatch(r"[\"“'‘](.+)[\"”'’][.!]?", words, re.S)
+    if not quoted and _NOT_TEXT.search(words):
+        return ""
+    return quoted[1] if quoted else re.sub(r"(?<=\w)\.$", "", words)  # speech recognition ends every sentence with a full stop
+
+
+def presses_enter(request: str) -> bool:
+    m = _PRESS.fullmatch(_clean(request))
+    return bool(m) and _key(m["keys"]) == "enter"
+
+
 def _key(name: str) -> str:
     """The key combination for "enter" or "control shift t", or ''."""
     name = name.strip().replace("+", " ").replace(" arrow", "")
@@ -169,7 +185,9 @@ def parse_visit(request: str) -> tuple[str, str] | None:
     text = re.sub(r"\s+dot\s+(?=\w)", ".", _clean(request))
     if (m := _GO.fullmatch(text)) is None:
         return None
-    return (f"https://{m['domain']}", "") if m["domain"] else (SITES[m["site"]][0], m["site"])
+    if domain := m["domain"]:
+        return f"https://{domain}", next((name for name in SITES if domain.removeprefix("www.") in (f"{name}.com", f"{name}.org")), "")
+    return SITES[m["site"]][0], m["site"]
 
 
 def act_call(request: str, front: dict[str, Any] | None) -> tuple[str, dict[str, Any]] | None:
@@ -195,19 +213,14 @@ def act_call(request: str, front: dict[str, Any] | None) -> tuple[str, dict[str,
         for pattern, keys in _BROWSER_KEYS:
             if pattern.fullmatch(text):
                 return "hold_key", {"key": keys}
-    if not cls or _TERMINAL.search(cls):
+    if not cls or TERMINAL.search(cls):
         return None  # a wrong word in a terminal does more harm, so the model looks at it first
     if text in _APP_KEYS:
         return "hold_key", {"key": _APP_KEYS[text]}
     if m := _PRESS.fullmatch(text):
         keys = _key(m["keys"])
         return ("hold_key", {"key": keys}) if keys and not closing(keys) else None
-    if m := _TYPE.match(_POLITE.sub("", request.strip())):
-        words = m["text"].strip()
-        quoted = re.fullmatch(r"[\"“'‘](.+)[\"”'’][.!]?", words, re.S)
-        if not quoted and _NOT_TEXT.search(words):
-            return None
-        words = quoted[1] if quoted else re.sub(r"(?<=\w)\.$", "", words)  # speech recognition ends every sentence with a full stop
+    if words := typed_text(request):
         return "paste_text", {"text": words, "window": cls}
     return None
 

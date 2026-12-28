@@ -9,13 +9,13 @@ Both agents may work on Waypilot. Before starting, read this file on the latest 
 - **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-28 UTC · Codex · `codex/voice-context` · based on PR 7 at `0e80eaa`
+### Current handoff · 2026-12-28 UTC · Claude · PR 7, `claude/project-thread-hj6xng` · based on `bb9ff34`
 
-- **Published** — Pushed the owner's approved continuous listening preview to PR 7 and verified `0e80eaa`. Hold-to-talk stays the default. The opt-in toggle starts off at launch. The running PR 6 checkout, services and configuration remain unchanged.
-- **Local work** — `voice_preview.py` validates complete commands, corrections and follow-ups. One structured intent lives for eight seconds. Rejected chatter cannot refresh it. “Stop” cancels preview context and “stop listening” ends capture. Preview never dispatches to the agent or executes actions, even in Live mode. Keep that boundary. Dry run alone still permits side effects.
-- **Interruptions** — `continuous_voice.py` suppresses stale results on speech onset and clears ambiguous context if recognition was pending. Native decoding may finish. `speech_playback` in the control bus marks player lifetimes for TTS and the CLI. Preview drops frames during playback plus a short echo tail. Use physical mute or the HUD while paused.
-- **Checks** — Isolated pytest, independent regression benchmark and synthetic Piper → fake pipe → Whisper conversation covering corrections, reported speech, cancellation and mute. No live mic, speaker, display, suspend or real input trial.
-- **Next decision** — An exact command from a TV can still preview. Seek permission before measuring room noise, false accepts, echo and interruption latency on hardware. Decide how to identify directed speech before enabling actions or interruption of spoken replies. Preserve the PR 5 dropdown fix during integration.
+- **Added** — Spoken "type ... and press enter" is read back in a countdown before it is sent (`sending.py`, `_count_down()`, overlay key `countdown`). A terminal asks first, for typed requests and the model too (`_enter_in_terminal()`). `waypilot trace on` writes the full trace that `d7605cd` took out of the logs (`trace.py`, off by default). Fields and dropdowns are clicked instead of their labels.
+- **Fixed** — Toshy's virtual keyboard no longer counts as a mouse, text is not typed letter by letter, "go to YouTube" works when Chrome installed YouTube as an app, "open a new tab" works inside a sentence, parts of a screen are read at the same size as the whole.
+- **Codex's work** — Reviewed `3f5400a`, `d7605cd`, `0e80eaa`, `6ff996f`: nothing undone. The tab title check now ignores a leading unread count. Continuous preview still never acts; keep that boundary.
+- **Checks** — Whole test suite, real OCR on a rendered test page, the bar drawn with GTK under Xvfb. **Not tested:** a spoken "cancel" with the real speech model and microphone, and anything on the machine.
+- **Next decision** — Try the countdown by voice with the owner in dry run, then integrate.
 
 ## The goal
 
@@ -37,15 +37,12 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 
 ## State of the work
 
-| PR | Branch | Base | What it is |
-|---|---|---|---|
-| 5 | `claude/project-thread-ktgxq4` | `main` | Reliability: two-monitor clicks, Emergency Stop, voice guards, clicking by name. Contains PRs 1 to 4 |
-| 6 | `claude/project-thread-0ywj6l` | PR 5 | One small bar as the overlay, logo, click light, amber ring for questions |
-| 7 | `claude/project-thread-hj6xng` | PR 6 | Speed: acts while talking, several steps per sentence, corrections, live screen map, this file |
+| PR | Branch | State |
+|---|---|---|
+| 1 to 6 | | Merged into `main` (`618039f`): reliability, clicking by name, the one-bar overlay |
+| 7 | `claude/project-thread-hj6xng` | Open against `main`. Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
 
-As of the handoff, PRs 1–4 are closed and included in PR 5, which merged to `main` at `8174669`. PRs 6 and 7 are open. PR 6 still targets the PR 5 branch. PR 7 contains PR 6. Both lack the final PR 5 dropdown and checkbox change at `c509314`. Check the PR bases and preserve that change when integrating. The combined code has not been tested here.
-
-The desktop checkout was clean on PR 6 at `91b9c9a` with dry run configured. PR 7 was tested separately in isolation. Check the running service versions before assuming a checkout change is active.
+The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. PR 7 was tested there only in a separate worktree. Check the running version before assuming that a checkout change is active.
 
 ## How it fits together
 
@@ -118,7 +115,7 @@ Click test scripts are on the machine only, in `~/.cache/waypilot-click-test`: `
 
 Changed on the machine by hand, so not in the repository: the settings files below `~/.config/waypilot`, a `waypilot-keyboard` line under `ignore_devices` in the Toshy config, `pytest` in the venv, and the microphone level at 0.32 (higher levels distort speech).
 
-Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agentd` (or `-hotkeys`, `-overlay`, `-pipewire`).
+Logs: `~/.cache/waypilot/agent_history.log` (times and results only), `trace.log` after `waypilot trace on` (everything said and done; turn it off afterwards), `journalctl --user -u waypilot-agentd` (or `-hotkeys`, `-overlay`, `-pipewire`).
 
 ## What is measured on the machine
 
@@ -127,9 +124,11 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 - Harder click requests in dry run (`be5d2b9`, windowless Chrome): by sight 16 of 29 right, 10 questions, 1 wrong click. With Chrome tools 17 of 23, 5 questions, 0 wrong.
 - Speech to text about 0.12 s with `base.en`. Exact commands 0.2 to 0.3 s. Clicks by name about 1.2 s, of which about 1 s is reading the screen. Icon detection about 0.06 s. Anything that needs Qwen 2 to 13 s.
 
+- PR 7 (`bb9ff34`, dry run, windowless): by sight 15 of 29 right, 2 wrong clicks; with Chrome tools 18 of 23, 1 wrong. In 12 synthetic sentences, steps started 0.4 to 1.5 s before the sentence ended, and none where it shouldn't.
+
 **Not measured or tested**
 
-- PR 7 with real speech and live desktop services, including how often early app selection is correct. The synthetic check in `scripts/measure_listen_ahead.py` exercises recognition only.
+- PR 7 with real speech and live desktop services.
 - Real typing, dragging, right-clicks, real websites and the owner's everyday apps.
 - Whether Waypilot beats a person. `waypilot race` times five tasks by hand and by voice, but needs real actions on and the owner present.
 
@@ -141,7 +140,6 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 - One extra click of unknown origin stopped a real test run. Waypilot's log does not show it as its own. Find the source before wider real use.
 - The amber question ring was seen on a star icon but not on a bell. `db3a590` centres that mark on the icon and `91b9c9a` leads the eye to it; neither is checked on the machine.
 - Icons without a name: "the bell" was once marked on the shopping cart beside it.
-- A dropdown with a separate label: the label is clicked instead of the box. `is_framed` in `frame_finder.py` fails because the OCR text boxes are about as tall as the dropdown itself.
 - By sight, "os.path" and "module index" on a documentation page are not clicked correctly.
 - Loom sometimes crashes with a GPU page fault and restarts. It looks like ROCm/hrx-system issue 4117. Turning off `--pool_backing=elastic` in Lemonade's options was offered; the owner has not decided. Waypilot waits up to 15 s and asks again.
 - Asking apps for their own buttons (AT-SPI): only 2 of 8 open windows answered, not Chrome or the KDE apps. Desktop accessibility is off, and turning it on is a system-wide change that needs the owner's OK.
@@ -164,7 +162,7 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 
 1. Check tab identity when two tabs have the same title. Keep the unexplained extra click under investigation before wider live use.
 2. Compare resolved app targets as well as transcribed words in the synthetic speech check. Extend simulated preview checks to noisy speech, change-of-mind phrases and echo. Never rely on speech alone to authorize sensitive actions.
-3. Recheck PR bases, the combined changes and tests before asking for integration approval. Keep drawing work on the backlog.
+3. Keep drawing work on the backlog.
 4. Obtain separate permission for any real voice, display or input trial under the rules above. `waypilot race` requires live actions and the owner present.
 
 Write to the owner in plain language, lead with the result, and say clearly what was not tested.

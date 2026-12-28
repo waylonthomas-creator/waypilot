@@ -30,6 +30,11 @@ def closing(combo: str) -> str:
     return "window" if keys in CLOSES_WINDOW else "tab" if keys in CLOSES_TAB else ""
 
 
+def _lasting(title: str) -> str:
+    """The title without the number of unread messages, which changes while the user answers."""
+    return re.sub(r"^\s*\(\d+\+?\)\s*|(?<=^Inbox) \([\d,]+\)", "", title)
+
+
 def app_name(cls: str) -> str:
     """'org.kde.dolphin' -> 'Dolphin', 'google-chrome' -> 'Google Chrome'"""
     return re.sub(r"[-_]+", " ", cls.rsplit(".", 1)[-1]).strip().title()
@@ -82,7 +87,7 @@ class CloseGuard:
             self.question = "Nothing was closed, because I cannot tell which window is in front. Which one do you mean?"
             return self.question
         # A tab can change without the window ID changing. Keep the visible title too.
-        window = (kinds[0], cls, str(front.get("id") or title), title if kinds[0] == "tab" else "")
+        window = (kinds[0], cls, str(front.get("id") or title), _lasting(title) if kinds[0] == "tab" else "")
         if len(kinds) == 1 and _CLOSING_WORD.search(self.request) and names_app(self.request, cls):
             return None
         if len(kinds) == 1 and window == self._may_close and self._confirmed():

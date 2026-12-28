@@ -41,8 +41,9 @@ from waypilot.agent_daemon import send_daemon_request
 from waypilot.bar_view import LISTENING
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import live_execution_allowed, load_config
-from waypilot.continuous_voice import Listener
+from waypilot.continuous_voice import Listener, Segmenter, record_raw
 from waypilot.control_bus import (
+    cancel_countdown,
     clear_typing_request,
     is_dev_overlay_enabled,
     is_emergency_stopped,
@@ -53,7 +54,7 @@ from waypilot.control_bus import (
     set_emergency_stop,
 )
 from waypilot.ring_buffer import DebugRingBuffer
-from waypilot import listen_ahead, timeline
+from waypilot import listen_ahead, sending, timeline, trace
 from waypilot.typed_command import spawn_ask
 from waypilot.voice_asr import LocalVoiceASR, PushToTalkRecorder
 
@@ -113,6 +114,7 @@ class SkydiveHotkeyDaemon:
         )
         self.listener: Listener | None = None
         self._ptt_closing = threading.Event()
+        self._cancel_listener: threading.Thread | None = None
         self._ptt_active = False
         self._ptt_key = e.KEY_V  # the key being held, the keyboard it is on, and when it went down
         self._ptt_device: evdev.InputDevice | None = None
@@ -198,8 +200,22 @@ class SkydiveHotkeyDaemon:
         publish_toast(f"{source_label}: {goal}", duration_s=30.0, dry_run=not execute)
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
         if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice, "utterance": utterance}, timeout_s=1.0, wait_reply=False) is not None:
+            if from_voice and sending.sends(goal):
+                threading.Thread(target=self._listen_for_cancel, daemon=True).start()
             return
         spawn_ask(goal, execute)
+
+    def _listen_for_cancel(self) -> None:
+        """The assistant is about to show a countdown. Until it ends, a spoken "cancel" stops it without any key."""
+        limit = time.monotonic() + _CFG.llm.max_seconds
+        self._cancel_listener = mine = threading.current_thread()  # a newer request replaces an older one
+        try:
+            sending.listen_for_cancel(
+                self.asr, lambda: record_raw(_CFG.voice.mic_target), Segmenter,
+                lambda: self._cancel_listener is mine and time.monotonic() < limit and not self._ptt_active and not is_emergency_stopped(),
+            )
+        except Exception as ex:
+            print(f"[hotkeys] cannot listen for a cancel: {type(ex).__name__}", flush=True)
 
     def _listening(self) -> bool:
         return self.listener is not None and self.listener.thread.is_alive()
@@ -220,6 +236,7 @@ class SkydiveHotkeyDaemon:
     def _start_ptt(self, key: int = e.KEY_V, device: evdev.InputDevice | None = None, pressed_at: float = 0.0) -> None:
         if self._ptt_active or self._listening():
             return
+        cancel_countdown("talk")  # the user has something to say about it
         self._ptt_active = True
         self._ptt_key, self._ptt_device, self._ptt_pressed_at = key, device, pressed_at
         recorder = self.recorder
@@ -349,6 +366,7 @@ class SkydiveHotkeyDaemon:
                 publish_toast(f"Writing down what you said{note}", level="info", duration_s=30.0 if note else 5.0)
                 heard = self.asr.transcribe_wav(path)
                 print(f"[hotkeys] PTT {heard.describe()} accepted={not heard.problem}", flush=True)
+                trace.write(f"[heard] {heard.text!r} {heard.describe()} {heard.problem}")
                 utterance = path.stem
                 timeline.note(utterance, "first_word", at=let_go + TAIL_S - heard.seconds + heard.speech_start)
                 timeline.note(utterance, "let_go", at=let_go)
@@ -498,6 +516,8 @@ class SkydiveHotkeyDaemon:
                                 mac_ctrl = bool(self.pressed & MAC_CTRL_CODES)
                                 mac_opt = bool(self.pressed & MAC_OPT_CODES)
                                 mac_cmd = bool(self.pressed & MAC_CMD_CODES)
+                                if ev.code == e.KEY_ESC:
+                                    cancel_countdown("key")
                                 if ev.code == COPILOT_KEY and not was_down:
                                     if self._listening():
                                         self._stop_listening()

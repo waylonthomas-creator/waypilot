@@ -103,6 +103,47 @@ def publish_toast(message: str, level: str = "info", duration_s: float = 3.0, ki
         }
 
 
+def start_countdown(text: str, seconds: float, dry_run: bool = False) -> str:
+    """Show what is about to be typed and sent. Returns the id that the other functions need."""
+    token = uuid.uuid4().hex
+    with _edit_overlay() as cur:
+        now = time.time()
+        cur["countdown"] = {"id": token, "text": text[:700], "ts": now, "seconds": seconds, "ends_at": now + seconds, "dry_run": dry_run}
+    return token
+
+
+def answer_countdown(token: str, what: str, by: str = "") -> None:
+    """what: "hearing" (the microphone is on), "speaking", "quiet" or "cancel", which is final."""
+    with _edit_overlay() as cur:
+        count = cur.get("countdown") or {}
+        if count.get("id") != token:
+            return
+        if what == "hearing":
+            count["hearing"] = True
+        elif what == "cancel":
+            count.setdefault("cancelled_by", by)
+        else:
+            count["speaking"] = what == "speaking"
+
+
+def cancel_countdown(by: str) -> bool:
+    """Cancel whatever is counting down. False, and hardly any work, if nothing is."""
+    if not (count := read_overlay().get("countdown")):
+        return False
+    answer_countdown(count["id"], "cancel", by)
+    return True
+
+
+def end_countdown(token: str) -> str | None:
+    """Take the countdown away. Returns who cancelled it, or None if nobody did: from then on it is too late."""
+    with _edit_overlay() as cur:
+        count = cur.get("countdown") or {}
+        if count.get("id") != token:
+            return "lost"
+        del cur["countdown"]
+        return count.get("cancelled_by")
+
+
 def request_typing() -> None:
     """Ask the overlay to open its type box, or to close it if it is open."""
     with _edit_overlay() as cur:

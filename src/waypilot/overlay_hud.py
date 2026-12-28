@@ -35,10 +35,10 @@ from gi.repository import Gdk, GLib, Graphene, Gtk, Gtk4LayerShell as LayerShell
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from waypilot import typed_command  # noqa: E402
 from waypilot.bar_view import (  # noqa: E402
-    IDLE, LISTENING, PROBLEM, QUESTION, REDRAW_MS, STOPPED, TYPING, WORKING, Ring, View, VoiceMeter, look, ring,
+    COUNTDOWN, IDLE, LISTENING, PROBLEM, QUESTION, REDRAW_MS, STOPPED, TYPING, WORKING, Ring, View, VoiceMeter, look, ring,
 )
 from waypilot.click_effect import HOP_S, TOTAL_S, ClickEffect  # noqa: E402
-from waypilot.control_bus import clear_typing_request, is_emergency_stopped, microphone_ack  # noqa: E402
+from waypilot.control_bus import cancel_countdown, clear_typing_request, is_emergency_stopped, microphone_ack  # noqa: E402
 from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
 OVERLAY_PATH = Path("/dev/shm/waypilot-overlay.json")
@@ -230,6 +230,16 @@ class Bar:
             row.append(part)
         self.panel.append(row)
 
+        self.foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)  # how to cancel, below the text that needs the width
+        self.foot.set_margin_bottom(4)
+        escape = Gtk.Label(label="Esc")
+        escape.add_css_class("key")
+        self.hint = Gtk.Label()
+        self.hint.add_css_class("small")
+        self.foot.append(escape)
+        self.foot.append(self.hint)
+        self.panel.append(self.foot)
+
         self.choices = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.choices.set_margin_start(ORB + 11)
         self.yes = Gtk.Button(label="Yes")
@@ -250,7 +260,7 @@ class Bar:
         if view == self.view:
             return False
         shown_at = time.monotonic()
-        if not view.state == self.view.state == WORKING:  # from step to step the light travels on
+        if not (view.state == self.view.state and view.state in (WORKING, COUNTDOWN)):  # from step to step the light travels on
             self._ring_from = shown_at
         self.view, self._shown_at = view, shown_at
         state = view.state
@@ -263,7 +273,7 @@ class Bar:
         self.label.set_text(view.text)
         self.entry.set_visible(state == TYPING)
         self.mode.set_visible(state == TYPING and not view.stopped)
-        self.dry.set_visible(view.dry_run and state in (LISTENING, WORKING))
+        self.dry.set_visible(view.dry_run and state in (LISTENING, WORKING, COUNTDOWN))
         key, does = ("Ctrl Win U", "resumes") if view.stopped else {
             TYPING: ("Enter", ""), WORKING: ("Ctrl Win Esc", "stops")
         }.get(state, ("", ""))
@@ -271,8 +281,11 @@ class Bar:
         self.key.set_visible(bool(key))
         self.key_does.set_text(does)
         self.key_does.set_visible(bool(does))
+        self.foot.set_visible(state == COUNTDOWN)
+        self.hint.set_text(view.hint)
+        self.label.set_lines(12 if state == COUNTDOWN else 6)
         self.mute.set_visible(bool(view.mic_session))
-        self.close.set_visible(state == PROBLEM or (state == QUESTION and not view.yes_label))
+        self.close.set_visible(state in (PROBLEM, COUNTDOWN) or (state == QUESTION and not view.yes_label))
         self.choices.set_visible(bool(view.yes_label))
         self.yes.set_label(view.yes_label or "Yes")
         self.orb.queue_draw()
@@ -313,7 +326,7 @@ class Bar:
     def _ring_now(self, voice: float | None = None) -> Ring:
         if not self.moves():
             return Ring()
-        return ring(self.view.state, time.monotonic() - self._ring_from, voice)
+        return ring(self.view.state, time.monotonic() - self._ring_from, voice, self.view.seconds)
 
     def _draw_ring(self, _area, cr: cairo.Context, width: int, height: int) -> None:
         now = self._ring_now(self._voice.read(self.view.audio) if self.view.audio else None)
@@ -418,6 +431,8 @@ class Bar:
 
     def _dismiss(self) -> None:
         if self._click_is_the_users():
+            if self.view.state == COUNTDOWN:
+                cancel_countdown("click")
             self.dismissed = self.view.message_id
             self.on_change()
 
