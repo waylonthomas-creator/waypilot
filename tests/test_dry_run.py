@@ -384,3 +384,10 @@ def test_operator_demo_execute_flag(real_actions, set_live, monkeypatch, live):
     monkeypatch.setattr(sys, "argv", ["demo", "--execute", "click OK"])
     qwen4_operator_demo.main()
     check(real_actions, live)
+
+
+def test_harness_blocks_real_input_devices():
+    """Tests must never open physical /dev/input mice/touchpads via Hands."""
+    from waypilot import hands
+
+    assert hands._pointers() == []
