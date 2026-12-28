@@ -1,6 +1,20 @@
 # Waypilot: guide for coding agents
 
-Written 2026-12-28 for an agent that has only this repository. Check open pull requests and `git log` first, because this file ages.
+## Shared handoff for Claude and Codex
+
+Both agents may work on Waypilot. Before starting, read this file on the latest shared branch, check the owner's current request, and inspect `git status -sb`, `git worktree list`, open PRs and recent commits. If this file is missing on an older checkout, read it from the PR 7 head with `git show origin/claude/project-thread-hj6xng:AGENTS.md` after fetching. Once integrated, use the current shared branch.
+
+- **Coordinate before editing.** Use separate worktrees for concurrent work. Check for overlapping edits and agree on ownership before changing the same code. Keep the checkout running the desktop services stable. Preserve the other agent's changes and any uncommitted work.
+- **Finish every task with a handoff.** Update the current entry below in the same change as the work. Include UTC date, agent, branch or PR, starting revision, scope, checks and gaps, unresolved issues, and next decision. Distinguish shipped, tested and proposed work. Keep the entry short. Git history preserves prior entries.
+- **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
+- **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
+
+### Current handoff · 2026-12-28 UTC · Codex · PR 7 · based on `d9abb18`
+
+- **Completed** — Documentation only. Reconciled PR status, reviewed the memory and voice paths, and added this shared workflow. No service, configuration or application behavior changed.
+- **Checked** — The PR 7 code passed its isolated pytest suite. The synthetic speech script held back every sentence meant to wait. It marked “console” instead of “Konsole” as a mismatch, although both map to the same app in `desktop_ops.py`. No live microphone, screen, keyboard, mouse or NPU test was performed in this review.
+- **Reproduced with a fake mixer** — After “set volume to 30”, a reset followed by “no, I meant 40” can still change the volume. A dry-run request followed by the same correction in simulated live mode also uses the old command. Inspect `_last_step`, `_last_click`, `_early` and pending confirmations together.
+- **Next decision** — The owner wants responsive, context-aware listening with a single on/off toggle and no wake phrase. Current voice input is push-to-talk. Agree on the next implementation scope with the owner. Suggested first work is transient-state invalidation and private diagnostics, followed by a simulated toggle. Keep early actions off for ambient speech during evaluation. Silence should end a command while leaving the toggle on.
 
 ## The goal
 
@@ -28,9 +42,9 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 | 6 | `claude/project-thread-0ywj6l` | PR 5 | One small bar as the overlay, logo, click light, amber ring for questions |
 | 7 | `claude/project-thread-hj6xng` | PR 6 | Speed: acts while talking, several steps per sentence, corrections, live screen map, this file |
 
-All are open. **Merge in the order 5, 6, 7**, then close 1 to 4 as contained in 5. If a base branch is squash-merged, merge `main` into the next one before continuing. PR 7 has the newest code, so start new work from it.
+As of the handoff, PRs 1–4 are closed and included in PR 5, which merged to `main` at `8174669`. PRs 6 and 7 are open. PR 6 still targets the PR 5 branch. PR 7 contains PR 6. Both lack the final PR 5 dropdown and checkbox change at `c509314`. Check the PR bases and preserve that change when integrating. The combined code has not been tested here.
 
-The machine runs PR 6 at `91b9c9a` in dry run, with a clean checkout and all four services healthy; its tests pass there. **PR 7 has never run on the machine.**
+The desktop checkout was clean on PR 6 at `91b9c9a` with dry run configured. PR 7 was tested separately in isolation. Check the running service versions before assuming a checkout change is active.
 
 ## How it fits together
 
@@ -114,11 +128,14 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 
 **Not measured or tested**
 
-- Everything new in PR 7, including how often an early start is right. Run `scripts/measure_listen_ahead.py` first: about a minute, silent, shows nothing. Six of its sentences must start nothing early.
+- PR 7 with real speech and live desktop services, including how often early app selection is correct. The synthetic check in `scripts/measure_listen_ahead.py` exercises recognition only.
 - Real typing, dragging, right-clicks, real websites and the owner's everyday apps.
 - Whether Waypilot beats a person. `waypilot race` times five tasks by hand and by voice, but needs real actions on and the owner present.
 
 ## Open problems
+
+- The hotkey replay buffer includes physical key names alongside screen frames. Review `hotkey_daemon.py` and `ring_buffer.py` before expanding recording. Keep private artifacts out of Git. Check permissions on frames, overlay, speech and logs, and avoid storing transcripts or tool contents in routine diagnostics.
+- `format_memory_context()` can repeat saved facts in chat history. A preference that mentions an app can divert a simple launch to the model. Prefer explicit aliases and bounded, relevant context.
 
 - One extra click of unknown origin stopped a real test run. Waypilot's log does not show it as its own. Find the source before wider real use.
 - The amber question ring was seen on a star icon but not on a bell. `db3a590` centres that mark on the icon and `91b9c9a` leads the eye to it; neither is checked on the machine.
@@ -142,13 +159,11 @@ Logs: `~/.cache/waypilot/agent_history.log`, `journalctl --user -u waypilot-agen
 - A test on the HDMI screen must block `switch_monitor`, or the bar jumps to the screen in use.
 - Chrome's debugging port works only with a separate profile, not the everyday one.
 
-## Next steps, in order
+## Proposed next checks
 
-1. Run the test suite and `scripts/measure_listen_ahead.py` on the machine. Fix any wrong early start.
-2. With the owner's OK, try PR 7 by voice in dry run.
-3. Find the source of the extra click.
-4. With the owner's OK, test real typing and scrolling in a harmless window, then run `waypilot race`.
-5. Merge 5, 6 and 7 when the owner agrees.
-6. Then drawing: marks on the overlay first, then simple shapes with `drag` in Krita.
+1. Cover reset, stop/resume, mode changes and tab switches with fake devices. Preserve existing guards. Keep the unexplained extra click under investigation before wider live use.
+2. Compare resolved app targets as well as transcribed words in the synthetic speech check. Evaluate the listening toggle with simulated inputs and desktop effects disabled.
+3. Recheck PR bases, the combined changes and tests before asking for integration approval. Keep drawing work on the backlog.
+4. Obtain separate permission for any real voice, display or input trial under the rules above. `waypilot race` requires live actions and the owner present.
 
 Write to the owner in plain language, lead with the result, and say clearly what was not tested.
