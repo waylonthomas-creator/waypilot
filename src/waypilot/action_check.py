@@ -67,6 +67,21 @@ _VAGUE = re.compile(r"\b(thing|things|stuff|something|whatever|thingy)\b", re.I)
 _LIVE_VALUE = re.compile(r"\b(battery|charging|cpu|processor|processes|ram|memory (use|usage|left|free)|free memory|disk|storage|power (profile|mode))\b", re.I)
 
 
+_CLAIM = re.compile(
+    r"^\W*(done\b|dry run: i would\b|(i['’]d|i would|i['’]ll|i will)\s+(?!be\b|like\b|love\b|need\b|say\b|suggest\b|recommend\b|"
+    r"guess\b|think\b|rather\b|prefer\b|have to\b)\w+)", re.I
+)
+_CLAIM_DONE = re.compile(r"^\W*(i['’]ve|i have)\s+(?!a\b|an\b|the\b|no\b|to\b|been\b|got\b|access\b|some\b|\d)\w+", re.I)
+
+
+def claims_action(request: str, reply: str, looked: bool) -> bool:
+    """True for "I'd set the volume to 60 percent", unless the user asked about it."""
+    if _QUESTION.match(request.strip()) or _ADMITS.search(reply):
+        return False
+    # After looking something up, "I've found three files" is an answer.
+    return bool(_CLAIM.match(reply)) or (not looked and bool(_CLAIM_DONE.match(reply)))
+
+
 def is_vague(request: str) -> bool:
     """True for "open the thing": there is nothing to act on."""
     return bool(_VAGUE.search(request)) and len(request.split()) <= 5
