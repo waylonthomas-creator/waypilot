@@ -33,7 +33,7 @@ from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell, Pango  #
 # Runs under the system python (for GTK), where the waypilot package is not installed.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from waypilot import typed_command  # noqa: E402
-from waypilot.bar_view import ANSWER, IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, View, look  # noqa: E402
+from waypilot.bar_view import IDLE, LISTENING, PROBLEM, QUESTION, STOPPED, TYPING, WORKING, View, look  # noqa: E402
 from waypilot.control_bus import clear_typing_request, is_emergency_stopped  # noqa: E402
 from waypilot.screen_layout import pick_gdk_monitor  # noqa: E402
 
@@ -42,7 +42,9 @@ SHM_FRAME_META = Path("/dev/shm/waypilot-frame.json")
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
 POSITION_FILE = Path.home() / ".cache" / "waypilot" / "bar_position.json"
 
-BAR_WIDTH = 480
+PANEL_WIDTH = 480
+LOGO = 54  # the logo's circle, as high as the panel with one line
+BAR_WIDTH = LOGO + 6 + PANEL_WIDTH
 BAR_BOTTOM = 72  # px kept free below the bar, for the KDE panel
 ORB = 36
 CYAN, RED, AMBER = (0.369, 0.902, 0.980), (1.0, 0.420, 0.369), (1.0, 0.769, 0.420)
@@ -50,6 +52,7 @@ CYAN, RED, AMBER = (0.369, 0.902, 0.980), (1.0, 0.420, 0.369), (1.0, 0.769, 0.42
 CSS = """
 window, window.background { background-color: transparent; }
 .bar { background-color: #17191e; border: 1px solid #3a3f48; border-radius: 26px; padding: 8px 16px 8px 9px; color: #ffffff; font-size: 15px; }
+.bar.plain { padding-left: 22px; }
 .bar.stopped { background-color: #b3261e; border-color: #e0675e; }
 .bar label { color: #ffffff; }
 .bar label.key { border: 1px solid #5b626d; border-radius: 5px; padding: 1px 6px; font-size: 12px; color: #d5dae1; }
@@ -67,14 +70,9 @@ window, window.background { background-color: transparent; }
 .bar button.dismiss { background-color: #343943; border: none; border-radius: 14px; min-width: 28px; min-height: 28px; padding: 0; }
 """
 
-# States that show the logo. The others need to be told apart at a glance, so they have their own symbol.
-LOGO_STATES = {TYPING, WORKING, ANSWER}
-# Strokes on a 24 x 24 grid. Those of the logo states are only used if the logo cannot be read.
+# States that need to be told apart at a glance have a symbol in the panel: strokes on a 24 x 24 grid.
 ICONS = {
     LISTENING: [[(7, 10), (7, 14)], [(10, 7), (10, 17)], [(14, 5), (14, 19)], [(17, 9), (17, 15)]],
-    TYPING: [[(6, 7), (18, 7)], [(12, 7), (12, 18)]],
-    WORKING: [[(6.5, 12), (6.5, 12)], [(12, 12), (12, 12)], [(17.5, 12), (17.5, 12)]],
-    ANSWER: [[(6, 12.5), (10, 16.5), (18, 7.5)]],
     PROBLEM: [[(12, 6), (12, 13)], [(12, 17.5), (12, 17.5)]],
     QUESTION: [[(9, 9), (9.6, 7), (12, 6), (14.6, 7), (15, 9), (14, 11), (12, 12.4), (12, 14)], [(12, 17.7), (12, 17.7)]],
 }
@@ -117,7 +115,7 @@ def hide_from_capture() -> None:
 
 
 class Bar:
-    """The bar: status, answers, questions and the type box in one place."""
+    """The bar: the logo in a circle, and beside it a panel with status, answers, questions and the type box."""
 
     def __init__(self, on_change) -> None:
         self.on_change = on_change  # called when the bar must be drawn again at once
@@ -132,30 +130,40 @@ class Bar:
         self._load_position()
         try:
             self._logo = cairo.ImageSurface.create_from_png(str(ASSETS / "waypilot-icon-dark.png"))
-            self._logo_on_red = cairo.ImageSurface.create_from_png(str(ASSETS / "waypilot-icon.png"))
         except (OSError, cairo.Error) as ex:
             print(f"[overlay] could not read the logo: {ex}", flush=True)
-            self._logo = self._logo_on_red = None
+            self._logo = None
 
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.box.add_css_class("bar")
-        self.box.set_size_request(BAR_WIDTH, -1)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.box.set_halign(Gtk.Align.START)
         self.box.set_valign(Gtk.Align.END)
         self.box.set_visible(False)
 
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=11)
-        self.orb = Gtk.DrawingArea()
-        self.orb.set_content_width(ORB)
-        self.orb.set_content_height(ORB)
-        self.orb.set_valign(Gtk.Align.CENTER)
-        self.orb.set_cursor(Gdk.Cursor.new_from_name("grab", None))
-        self.orb.set_draw_func(self._draw_orb)
+        self.logo = Gtk.DrawingArea()
+        self.logo.set_content_width(LOGO)
+        self.logo.set_content_height(LOGO)
+        self.logo.set_valign(Gtk.Align.END)  # it stays in place while the panel grows upward
+        self.logo.set_cursor(Gdk.Cursor.new_from_name("grab", None))
+        self.logo.set_draw_func(self._draw_logo)
         drag = Gtk.GestureDrag()
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-update", self._on_drag_update)
         drag.connect("drag-end", lambda *_a: self._save_position())
-        self.orb.add_controller(drag)
+        self.logo.add_controller(drag)
+        self.box.append(self.logo)
+
+        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.panel.add_css_class("bar")
+        self.panel.set_size_request(PANEL_WIDTH, -1)
+        self.box.append(self.panel)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=11)
+        row.set_size_request(-1, ORB)  # the same height with and without a symbol
+        self.orb = Gtk.DrawingArea()
+        self.orb.set_content_width(ORB)
+        self.orb.set_content_height(ORB)
+        self.orb.set_valign(Gtk.Align.CENTER)
+        self.orb.set_draw_func(self._draw_orb)
 
         self.label = Gtk.Label(xalign=0.0)
         self.label.set_wrap(True)
@@ -193,7 +201,7 @@ class Bar:
         self.close.connect("clicked", lambda _b: self._dismiss())
         for part in (self.orb, self.label, self.entry, self.dry, self.mode, self.key, self.key_does, self.close):
             row.append(part)
-        self.box.append(row)
+        self.panel.append(row)
 
         self.choices = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.choices.set_margin_start(ORB + 11)
@@ -204,7 +212,7 @@ class Bar:
         no.connect("clicked", lambda _b: self._answer("no"))
         self.choices.append(self.yes)
         self.choices.append(no)
-        self.box.append(self.choices)
+        self.panel.append(self.choices)
 
     # --- what it shows -------------------------------------------------------------
 
@@ -217,7 +225,10 @@ class Bar:
         self.view, self._shown_at = view, time.monotonic()
         state = view.state
         self.box.set_visible(state != IDLE)
-        (self.box.add_css_class if view.stopped else self.box.remove_css_class)("stopped")
+        (self.panel.add_css_class if view.stopped else self.panel.remove_css_class)("stopped")
+        has_symbol = state in ICONS or state == STOPPED
+        self.orb.set_visible(has_symbol)
+        (self.panel.remove_css_class if has_symbol else self.panel.add_css_class)("plain")
         self.label.set_visible(state != TYPING)
         self.label.set_text(view.text)
         self.entry.set_visible(state == TYPING)
@@ -234,6 +245,7 @@ class Bar:
         self.choices.set_visible(bool(view.yes_label))
         self.yes.set_label(view.yes_label or "Yes")
         self.orb.queue_draw()
+        self.logo.queue_draw()
         return True
 
     def usable_parts(self) -> list:
@@ -243,19 +255,24 @@ class Bar:
             return []
         if state == TYPING or self.view.yes_label:
             return [self.box]
-        return [self.orb, self.close] if self.close.get_visible() else [self.orb]
+        return [self.logo, self.close] if self.close.get_visible() else [self.logo]
+
+    def _draw_logo(self, _area, cr: cairo.Context, width: int, height: int) -> None:
+        cr.arc(width / 2, height / 2, width / 2 - 0.75, 0, 2 * math.pi)
+        cr.set_source_rgb(0.09, 0.098, 0.118)
+        cr.fill_preserve()
+        cr.set_source_rgb(*(RED if self.view.stopped else CYAN))
+        cr.set_line_width(1.5)
+        cr.stroke()
+        if self._logo is not None:
+            cr.scale(width / self._logo.get_width(), height / self._logo.get_height())
+            cr.set_source_surface(self._logo, 0, 0)
+            cr.get_source().set_filter(cairo.FILTER_BEST)
+            cr.paint()
 
     def _draw_orb(self, _area, cr: cairo.Context, width: int, height: int) -> None:
         state = self.view.state
         stopped = self.view.stopped
-        logo = self._logo_on_red if stopped else self._logo
-        if logo is not None and state in LOGO_STATES:
-            scale = min(width, height) / logo.get_width()
-            cr.scale(scale, scale)
-            cr.set_source_surface(logo, 0, 0)
-            cr.get_source().set_filter(cairo.FILTER_BEST)
-            cr.paint()
-            return
         color = (1.0, 1.0, 1.0) if stopped else {PROBLEM: RED, QUESTION: AMBER}.get(state, CYAN)
         cr.set_source_rgb(*color)
         cr.arc(width / 2, height / 2, min(width, height) / 2, 0, 2 * math.pi)
@@ -336,7 +353,7 @@ class Bar:
         self._drag_at = self._pointer(_drag)
 
     def _pointer(self, drag) -> tuple[float, float]:
-        """The pointer on the screen. Offsets from the moving orb would make the bar jump."""
+        """The pointer on the screen. Offsets from the moving logo would make the bar jump."""
         event = drag.get_last_event(None)
         found, x, y = event.get_position() if event is not None else (False, 0.0, 0.0)
         return (x, y) if found else (0.0, 0.0)
