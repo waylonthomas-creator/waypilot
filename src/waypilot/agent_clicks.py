@@ -47,7 +47,7 @@ class ClickMixin:
         return self._place(next((w for w in _daemon().list_windows() if w.get("active") and not w.get("minimized")), None))
 
     def _follow_user(self, log_lines: list[str], browser_only: bool = False) -> str:
-        """Watch the screen with the active window before clicking by name or scrolling.
+        """Watch the screen with the active window before clicking by name, scrolling or waiting for words.
 
         Returns what went wrong, or ''. The user's own choice of a screen stands until they work in another window.
         """

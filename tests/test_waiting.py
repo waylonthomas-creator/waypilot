@@ -269,16 +269,44 @@ def test_promises_to_watch(reply, promises):
     assert action_check.promises_to_watch(reply) is promises
 
 
-def test_it_does_not_wait_on_the_wrong_screen(engine, monkeypatch):
-    monkeypatch.setattr(agent_daemon, "get_outputs", lambda: ["eDP-1", "HDMI-A-1"])
+@pytest.fixture
+def tv(engine, monkeypatch):
+    """The active window is on the TV, and Waypilot watches the built-in screen."""
+    outputs = [SimpleNamespace(name="eDP-1"), SimpleNamespace(name="HDMI-A-1")]
+    engine.watched = "eDP-1"
+
+    def switch(name):
+        engine.watched = name
+        engine.screens = [["Save"]]
+        return {"ok": True, "watching": name}
+
+    monkeypatch.setattr(agent_daemon, "get_outputs", lambda: outputs)
     monkeypatch.setattr(agent_daemon, "read_stream_frame", lambda: SimpleNamespace(width=100, height=100))
-    monkeypatch.setattr(agent_daemon, "find_output", lambda *_a: SimpleNamespace(name="eDP-1"))
+    monkeypatch.setattr(agent_daemon, "find_output", lambda *_a: next(o for o in outputs if o.name == engine.watched))
+    monkeypatch.setattr(agent_daemon, "is_shared", lambda _name: True)
+    monkeypatch.setattr(agent_daemon, "switch_monitor", MagicMock(side_effect=switch))
     engine.front["monitor"] = "HDMI-A-1"
+    return engine
+
+
+def test_waiting_follows_the_active_window(tv):
+    tv.screens = [["File"]]
+    assert tv.run_goal("wait until Save appears", False)["final"] == '"Save" is there.'
+    agent_daemon.switch_monitor.assert_called_once_with("HDMI-A-1")
+
+
+def test_words_on_this_screen_are_waited_for_here(tv):
+    tv.screens = [["Uploading"], ["Uploading"], ["File"]]
+    assert tv.run_goal("wait until Uploading is gone", False)["final"] == '"Uploading" is gone.'
+    agent_daemon.switch_monitor.assert_not_called()
+
+
+def test_no_wait_if_that_screen_cannot_be_seen(tv, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "is_shared", lambda _name: False)
+    tv.screens = [["File"]]
     started = time.monotonic()
-    assert "on the other screen" in engine.run_goal("wait until Save appears", False)["final"]
+    assert "I can't see the screen" in tv.run_goal("wait until Save appears", False)["final"]
     assert time.monotonic() - started < 0.35
-    engine.screens = [["Uploading"], ["Uploading"], ["File"]]
-    assert engine.run_goal("wait until Uploading is gone", False)["final"] == '"Uploading" is gone.'  # these words are here
 
 
 def test_a_new_request_ends_the_wait(engine, monkeypatch):
