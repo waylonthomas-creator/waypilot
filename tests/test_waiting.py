@@ -195,6 +195,18 @@ def test_keys_do_not_go_to_a_window_that_came_later(engine):
     assert "Another window came to the front" in final and not engine.op.input.hold_key.called
 
 
+def test_it_does_not_wait_on_the_wrong_screen(engine, monkeypatch):
+    monkeypatch.setattr(agent_daemon, "get_outputs", lambda: ["eDP-1", "HDMI-A-1"])
+    monkeypatch.setattr(agent_daemon, "read_stream_frame", lambda: SimpleNamespace(width=100, height=100))
+    monkeypatch.setattr(agent_daemon, "find_output", lambda *_a: SimpleNamespace(name="eDP-1"))
+    engine.front["monitor"] = "HDMI-A-1"
+    started = time.monotonic()
+    assert "on the other screen" in engine.run_goal("wait until Save appears", False)["final"]
+    assert time.monotonic() - started < 0.35
+    engine.screens = [["Uploading"], ["Uploading"], ["File"]]
+    assert engine.run_goal("wait until Uploading is gone", False)["final"] == '"Uploading" is gone.'  # these words are here
+
+
 def test_a_new_request_ends_the_wait(engine, monkeypatch):
     monkeypatch.setattr(waiting, "LIMIT_S", 20.0)
     done = []

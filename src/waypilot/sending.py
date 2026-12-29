@@ -16,7 +16,6 @@ from typing import Any
 import numpy as np
 
 from waypilot import trace
-from waypilot.action_check import asks_for_action
 from waypilot.control_bus import answer_countdown, read_overlay
 
 SHORTEST_S, LONGEST_S = 2.0, 15.0
@@ -24,7 +23,7 @@ WORDS_PER_S = 4.0  # an easy reading speed
 MIC_S = 1.5  # opening the microphone takes about 0.2 s; after this long it is not going to work
 STALLED_S = 0.5  # a working microphone never pauses for this long
 GRACE_S = 0.3  # a "cancel" that starts at the last moment takes this long to be noticed
-LAST_WORD_S = 0.5  # when the time is up during a sound, listen this much longer and then look whether it holds any words
+LAST_WORD_S = 0.7  # when the time is up during a sound, listen this much longer and then look whether it holds any words
 SPEAKING_LIMIT_S = 5.0  # somebody is speaking when the time is up: wait this long to find out whether it is a cancel
 KEEP_FRAMES = 40  # 0.8 s
 BACKGROUND_S = 2.5  # nobody takes this long to say cancel, so longer speech is a television or a conversation
@@ -41,7 +40,7 @@ _CANCEL = re.compile(
 )
 
 _ONLY_CANCEL = re.compile(
-    r"\W*(?:(?:no|please|ok|okay|just|wait)\W+)*(?:cancel|stop|wait|abort|never ?mind|forget|scratch|don['’]?t(?: send| type| do)?|do not(?: send| type| do)?|hold on|no)"
+    r"\W*(?:(?:no|please|ok|okay|just|wait)\W+)*(?:cancel\w*|council|counsel|cancer|console|stop|top|wait|abort|never ?mind|forget|scratch|don['’]?t(?: send| type| do)?|do not(?: send| type| do)?|hold on|no)"
     r"(?:\W+(?:it|that|this|please|now|the message))*\W*", re.I
 )
 
@@ -86,8 +85,7 @@ def is_cancel(heard: Any) -> bool:
 
 def only_cancels(text: str) -> bool:
     """Whether this, said right after a cancel with the talk key, only says so again. "No, I meant hi" says more."""
-    words = re.findall(r"[\w'’]+", text)
-    return len(words) <= 1 and not asks_for_action(text) or _ONLY_CANCEL.fullmatch(text) is not None
+    return not re.search(r"\w", text) or _ONLY_CANCEL.fullmatch(text) is not None
 
 
 def listen_for_cancel(asr: Any, open_microphone: Callable[[], Any], new_gate: Callable[[], Any], still_wanted: Callable[[], bool]) -> None:
