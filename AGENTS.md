@@ -42,7 +42,7 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 |---|---|---|
 | 1 to 6 | | Merged into `main` (`618039f`): reliability, clicking by name, the one-bar overlay |
 | 7 | `claude/project-thread-hj6xng` | Merged into `main` (`f6d5829`). Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
-| 8 | `claude/project-thread-48e8ms` | Waiting for words on the screen (`waiting.py`) |
+| 8 | | Merged into `main`: waiting for words on the screen (`waiting.py`) |
 
 The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. Since then PR 7 (`b4dc3e9`), also in dry run. Check the running version before assuming that a checkout change is active.
 
@@ -132,6 +132,7 @@ Logs: `~/.cache/waypilot/agent_history.log` (times and results only), `trace.log
 
 **Not measured or tested**
 
+- Waits by voice and on the owner's screens. "Tell me when the download is done", where the model picks the words, is unreliable: 1 of 5 tries on the machine was clearly wrong and 1 waited for words that never went. Naming the words works.
 - Real typing and sending, and clicking by name by voice.
 - Real typing, dragging, right-clicks, real websites and the owner's everyday apps.
 - Whether Waypilot beats a person. `waypilot race` times five tasks by hand and by voice, but needs real actions on and the owner present.
