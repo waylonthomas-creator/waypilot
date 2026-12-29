@@ -30,7 +30,8 @@ def _clean_for_speech(text: str, max_chars: int = 280) -> str:
     t = text.strip()
     t = re.sub(r"```.*?```", " ", t, flags=re.DOTALL)
     t = re.sub(r"`([^`]+)`", r"\1", t)
-    t = re.sub(r"https?://\S+", "the link", t)
+    # Only the name of the site, and without the punctuation that ends the sentence.
+    t = re.sub(r"https?://(?:www\.)?([^\s/?#]+?)(?:[/?#]\S*?)?(?=[.,;:!?)\"']*(?:\s|$))", r"\1", t)
     t = re.sub(r"[*_#~>|]+", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
     if len(t) > max_chars:
