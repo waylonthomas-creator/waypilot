@@ -42,6 +42,10 @@ _NOTHING_TO_READ = re.compile(
 )
 _OTHER_SCREEN = re.compile(r"\b(?:other|second|left|right|hdmi|tv|built-in) (?:screen|monitor|display)\b", re.I)
 _LABELLED = re.compile(r"^(?:the )?(?:words?|text|message|notice|label|title) (?=\S)|^(?:the|a|an) (?=\S)", re.I)
+_STILL = r"(?:yet|currently|been|be|being|fully|completely|quite|properly|successfully|automatically|longer|even|ever|already)"
+# The reader often drops the spaces: "Notyet connected".
+_NOT = re.compile(rf"(?:\b(?:not|never|cannot)|n['’`]\s?t|\b(?:is|are|was|were|has|have|had|does|do|did|could|would|wo|ca)nt|\bno longer)\s*(?:{_STILL}\s*){{0,3}}$", re.I)
+_NO = re.compile(r"\bno (?:\w+ )?$", re.I)
 _SORT = re.compile(rf"(?<=\S) (?:{_KIND}|words?|texts?|messages?|notice|label|title|dialog|pop-?up|banner|window|bar)$", re.I)
 
 
@@ -102,18 +106,43 @@ def in_order(request: str) -> str:
     return f"{wait} and {do}"
 
 
+def _before(item: Item, items: list[Item]) -> str:
+    """The text right before this one in the same line, if the reading step split a sentence there."""
+    words: list[str] = []
+    while item.bbox and len(words) < 5:
+        x1, y1, _x2, y2 = item.bbox
+        left = [
+            i for i in items if i.bbox and i.label and i.bbox[0] < x1 and -0.3 * (y2 - y1) <= x1 - i.bbox[2] <= 0.6 * (y2 - y1)
+            and y1 <= (i.bbox[1] + i.bbox[3]) // 2 <= y2
+        ]
+        if not left:
+            break
+        item = max(left, key=lambda i: i.bbox[0] if i.bbox else 0)
+        words.insert(0, item.label.lower())
+    return " ".join(words) + " " if words else ""
+
+
+def _denied(before: str, name: str) -> bool:
+    """Whether the text before a name says the opposite: "Isn't connected", "Not yet fully connected", "No device connected"."""
+    return bool(_NOT.search(before) or (re.search(r"ed\b", name, re.I) and _NO.search(before)))
+
+
 def shows(name: str, items: Iterable[Item]) -> bool:
     """Whether these words can be read. "Connected" is not in "Disconnected", nor in "Not connected"."""
     items = list(items)
     words = [re.escape(w) for w in re.findall(r"[\w%]+", name.lower())]
     if not words:
         return False
-    whole = re.compile(r"(?<!\w)(?<!\bnot )(?<!\bnever )" + r"\W*".join(words) + r"(?!\w)")
+    whole = re.compile(r"(?<!\w)" + r"\W*".join(words) + r"(?!\w)")
     for item in items:
         label = item.label.lower()
-        if whole.search(label) or (len(words) > 1 and len(key(name)) >= 6 and key(name) in key(label)):  # the reader often drops spaces
+        found = [m.start() for m in whole.finditer(label)]
+        if not found and len(words) > 1 and len(key(name)) >= 6 and key(name) in key(label):  # the reader often drops spaces
+            first = re.search(r"\W*".join(map(re.escape, key(name))), label)
+            found = [first.start() if first else 0]
+        if found and any(not _denied(_before(item, items) + label[:at], name) for at in found):
             return True
-    return bool(_joined(name, items))
+    return any(not _denied(_before(i, items), name) for i in _joined(name, items))
 
 
 def _one_letter_off(a: str, b: str) -> bool:
@@ -134,9 +163,12 @@ def lingers(name: str, items: Iterable[Item]) -> bool:
     if len(wanted) < 6:
         return False
     for item in items:
-        words = re.findall(r"[\w%]+", item.label.lower())
-        if any(_one_letter_off(wanted, key("".join(words[i:i + size]))) for i in range(len(words) - size + 1)):
-            return True
+        label = item.label.lower()
+        words = list(re.finditer(r"[\w%]+", label))
+        for i in range(len(words) - size + 1):
+            read = key("".join(w[0] for w in words[i:i + size]))
+            if _one_letter_off(wanted, read) and not _denied(_before(item, items) + label[:words[i].start()], name):
+                return True
     return False
 
 
