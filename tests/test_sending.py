@@ -11,10 +11,12 @@ import pytest
 from evdev import ecodes as e
 
 from test_click_target import engine as click_engine  # noqa: F401
+from test_reliability import hotkeys  # noqa: F401
 from test_speed import engine  # noqa: F401
-from waypilot import agent_daemon, close_guard, control_bus, corrections, hands, sending, trace
+from waypilot import action_check, agent_daemon, close_guard, control_bus, corrections, desktop_ops, hands, hotkey_daemon, quick_commands, sending, trace, voice_tts
 from waypilot.bar_view import COUNTDOWN, look, ring
 from waypilot.continuous_voice import Segmenter
+from waypilot.voice_asr import Transcript
 
 SAID = "Type hello and press enter."
 KATE = {"cls": "org.kde.kate", "caption": "notes", "active": True, "id": "1"}
@@ -70,9 +72,9 @@ def test_shown_and_then_sent(quick):
     started = time.monotonic()
     res = quick.run_goal(SAID, False, from_voice=True)
     watcher.join()
-    assert seen == [(f"I heard: {SAID}", True, [])]
+    assert seen == [(f"Typing into Kate. I heard: {SAID}", True, [])]
     assert quick.done == ["paste_text", "hold_key"] and time.monotonic() - started >= 0.25
-    assert res["final"] == 'Dry run: I would type "hello" in org.kde.kate, then press enter.'
+    assert res["final"] == 'Dry run: I would type "hello" in Kate, then press enter.'
     assert "countdown" not in control_bus.read_overlay()
 
 
@@ -89,7 +91,7 @@ def test_cancel_types_nothing(quick, by):
     res = quick.run_goal(SAID, False, from_voice=True)
     watcher.join()
     assert not res["ok"] and quick.done == []
-    assert (control_bus.read_overlay().get("toast") or {}).get("message", "").startswith("Cancelled") == (by != "talk")
+    assert (control_bus.read_overlay().get("toast") or {}).get("message", "").startswith("Cancelled")
 
 
 def test_correction_after_a_cancel_is_still_sent(quick):
@@ -99,7 +101,7 @@ def test_correction_after_a_cancel_is_still_sent(quick):
     watcher = during(lambda _count: None)
     final = quick.run_goal("No, I meant goodbye.", False, from_voice=True)["final"]
     watcher.join()
-    assert final == 'Dry run: I would type "goodbye" in org.kde.kate, then press enter.'
+    assert final == 'Dry run: I would type "goodbye" in Kate, then press enter.'
     assert corrections.rewrite("no, take a screenshot", "open chrome") == "take a screenshot"
 
 
@@ -181,7 +183,7 @@ def test_steady_noise_does_not_block_it_but_a_television_leads_to_a_question(qui
 
 
 @pytest.mark.parametrize("seconds", [0.5, 3.0])  # 3 s are cut at 2.5 s
-@pytest.mark.parametrize("words,asks", [("and now the weather in Phoenix", True), ("", False), ("yes", False)])
+@pytest.mark.parametrize("words,asks", [("and now the weather in Phoenix", True), ("", False), ("yes", True)])
 def test_when_a_cancel_may_have_been_talked_over(words, seconds, asks):
     out, into = os.pipe()
     mic = SimpleNamespace(stdout=os.fdopen(out, "rb"), kill=lambda: None, wait=lambda: None)
@@ -207,7 +209,7 @@ def test_a_terminal_asks_first(quick, from_voice):
     quick.front["now"] = KONSOLE
     final = quick.run_goal("Type ls -la and press enter", False, from_voice=from_voice)["final"]
     assert final == 'In a terminal, Enter runs "ls -la" as a command. Shall I run it?' and quick.done == []
-    assert quick.run_goal("yes", False, from_voice=from_voice)["final"] == 'Dry run: I would type "ls -la" in org.kde.konsole, then press enter.'
+    assert quick.run_goal("yes", False, from_voice=from_voice)["final"] == 'Dry run: I would type "ls -la" in Konsole, then press enter.'
     assert quick.run_goal("yes", False)["final"] == "I had not asked you anything, so nothing was done."
     quick.run_goal("Type ls -la and press enter", False)
     assert quick.run_goal("no", False)["final"] == "Okay, nothing was done."
@@ -316,6 +318,64 @@ def test_a_word_cut_in_two_is_heard_whole():
     assert 2.4 <= heard[0] <= 2.6 and heard[1] >= 1.2  # 0.5 s that were left, and the last 0.8 s again
 
 
+@pytest.mark.parametrize("words,want", [("", None), ("can", "voice"), ("and now the weather in Phoenix", "asks")])
+def test_steady_noise_is_judged_when_the_time_is_up(monkeypatch, words, want):
+    """The gate takes loud steady noise for speech without an end, which made every countdown twice as long."""
+    monkeypatch.setattr(sending, "LAST_WORD_S", 0.2)
+    out, into = os.pipe()
+    mic = SimpleNamespace(stdout=os.fdopen(out, "rb"), kill=lambda: None, wait=lambda: None)
+    asr = SimpleNamespace(transcribe_pcm=lambda _pcm: SimpleNamespace(text=words, problem=""))
+    token = control_bus.start_countdown("x", 0.4)
+    listener = threading.Thread(target=sending.listen_for_cancel, args=(asr, lambda: mic, Segmenter, lambda: True))
+    listener.start()
+    frame = (np.sin(np.arange(320) / 5) * 8000).astype("<i2").tobytes()
+    started, count = time.monotonic(), {}
+    while time.monotonic() - started < 2.0:
+        os.write(into, frame)
+        time.sleep(0.02)
+        count = control_bus.read_overlay()["countdown"]
+        if count.get("cancelled_by") or count.get("judged_at"):
+            break
+    assert 0.55 <= time.monotonic() - started < 1.4
+    assert (count.get("cancelled_by") or ("asks" if count.get("talked_over") else None)) == want
+    assert want == "voice" or count["judged_at"] == count["ends_at"] and count["speaking"]
+    control_bus.end_countdown(token)
+    listener.join(timeout=2)
+    os.close(into)
+
+
+@pytest.mark.parametrize("words,want", [
+    ("Cancel.", True), ("Kanto", True), ("", True), ("No, cancel that.", True), ("don't send it", True), ("Never mind", True), ("Stop", True),
+    ("No, I meant goodbye", False), ("undo", False), ("cancel my subscription on Netflix", False), ("open Firefox", False),
+])
+def test_what_only_cancels_again(words, want):
+    assert sending.only_cancels(words) == want
+
+
+@pytest.mark.parametrize("text,problem,sent", [
+    ("Kanto", "Unclear", False), ("Cancel.", "", False), ("No, I meant goodbye.", "", True), ("No, I meant good buy maybe", "Unclear", False),
+])
+def test_the_talk_key_cancels_without_asking_for_a_repeat(hotkeys, monkeypatch, tmp_path, text, problem, sent):  # noqa: F811
+    monkeypatch.setattr(hotkey_daemon, "TAIL_S", 0.0)
+    wav = tmp_path / "ptt.wav"
+    wav.write_bytes(b"")
+    toasts, asked, spoken = [], [], []
+    monkeypatch.setattr(hotkey_daemon, "publish_toast", lambda message, **_kw: toasts.append(message))
+    monkeypatch.setattr(hotkey_daemon, "send_daemon_request", lambda req, **_kw: spoken.append(req["cmd"]))
+    hotkeys._dispatch_qwen4 = lambda goal, **_kw: asked.append(goal)
+    hotkeys.asr = SimpleNamespace(is_loaded=True, transcribe_wav=lambda _p: Transcript(text, problem, seconds=1.0))
+    hotkeys._ptt_active, hotkeys._ptt_cancelled = True, True
+    hotkeys.recorder = SimpleNamespace(stop=lambda: (wav, 1.0))
+    hotkeys._stop_ptt_and_transcribe()
+    limit = time.monotonic() + 3
+    while wav.exists() and time.monotonic() < limit:
+        time.sleep(0.01)
+    assert asked == ([text] if sent else [])
+    long_and_unclear = bool(problem) and len(text.split()) > 3
+    assert (toasts[-1] == "Cancelled. Nothing was typed.") == (not sent and not long_and_unclear)
+    assert ("say" in spoken) == long_and_unclear
+
+
 def test_the_listener_gives_up_without_a_countdown():
     sending.listen_for_cancel(None, lambda: pytest.fail("the microphone must stay off"), Segmenter, lambda: False)
 
@@ -342,6 +402,10 @@ def test_trace_is_off_until_it_is_wanted(monkeypatch, tmp_path, quick):
     quick.run_goal("scroll down", False)
     assert "'scroll down'" in trace.FILE.read_text() and "-> scroll" in trace.FILE.read_text()
     assert trace.FILE.stat().st_mode & 0o777 == 0o600
+    watcher = during(lambda _count: control_bus.cancel_countdown("key"))
+    quick.run_goal(SAID, False, from_voice=True)
+    watcher.join()
+    assert f"[countdown] {SAID!r} into Kate: cancelled by key after" in trace.FILE.read_text()
     trace.switch(False)
     before = trace.FILE.read_text()
     quick.run_goal("scroll up", False)
@@ -391,3 +455,52 @@ def test_a_keyboard_is_no_mouse(monkeypatch):
 def test_an_unread_count_does_not_ask_again():
     assert close_guard._lasting("(3) Inbox - Mail") == close_guard._lasting("(4) Inbox - Mail") != close_guard._lasting("(4) Sent - Mail")
     assert close_guard._lasting("report (1).pdf") != close_guard._lasting("report (2).pdf")
+
+
+@pytest.mark.parametrize("request_,want", [
+    ("open Dolphin, then go to youtube.com and search lo-fi music", "open dolphin, then open https://www.youtube.com/results?search_query=lo-fi+music"),
+    ("open Chrome and search lo-fi music", "switch to chrome, then open https://www.google.com/search?q=lo-fi+music"),
+    ("search lo-fi music on YouTube", "open https://www.youtube.com/results?search_query=lo-fi+music"),
+])
+def test_search_without_for(engine, request_, want):  # noqa: F811
+    assert engine.run_goal(request_, False)["final"] == f"Dry run: I would {want}." and not engine.seen
+
+
+@pytest.mark.parametrize("request_", [
+    "search the page", "search this", "search downloads for the invoice", "search bar", "search button", "search in Firefox", "search my files", "search YouTube", "search it", "search for",
+])
+def test_searches_that_are_not_for_the_web(request_):
+    assert quick_commands.act_call(request_, {"cls": "google-chrome", "caption": ""}) is None
+
+
+def test_what_worked_and_what_did_not(engine):  # noqa: F811
+    engine.script("I see the search box.", "I see the search box.", "I see the search box.")
+    final = engine.run_goal("open Dolphin, then go to youtube.com and delete the old playlist", False)["final"]
+    assert final == 'Dry run: I would open dolphin. I did not do this part: "go to youtube.com and delete the old playlist". Please try it again.'
+    assert action_check.after_others("Nothing was done. Which one do you mean?", "click OK") == 'I have not done this part: "click OK". Which one do you mean?'
+    assert action_check.after_others("Pressed enter.", "press enter") == "Pressed enter."
+
+
+@pytest.mark.parametrize("text,want", [
+    ("See https://www.youtube.com/results?search_query=a+b, then rest.", "See youtube.com, then rest."), ("Go to http://github.com", "Go to github.com"),
+    ("(https://a.org/x).", "(a.org)."),
+])
+def test_links_are_read_as_the_name_of_the_site(text, want):
+    assert voice_tts._clean_for_speech(text) == want
+
+
+@pytest.mark.parametrize("cls,want", [
+    ("com.anthropic.Claude", "Claude"), ("org.kde.konsole", "Konsole"), ("google-chrome", "Google Chrome"), ("systemsettings", "System Settings"),
+    ("chrome-agimnkijcaahngcdmfeangaknmldooml-Default", "a web app"), ("notes.txt - Kate", "notes.txt - Kate"), ("", ""),
+])
+def test_app_names(cls, want):
+    assert desktop_ops.app_name(cls) == want
+
+
+@pytest.mark.parametrize("said,want", [
+    ("No, I'm at Firefox.", "open Firefox"), ("No I’m at Firefox", "open Firefox"), ("No, I mean Firefox", "open Firefox"), ("No, I'm at home", ""),
+    ("I'm at Firefox", ""), ("No, I'm at the office", ""), ("No, I'm fine", ""),
+])
+def test_a_misheard_correction(said, want):
+    assert corrections.rewrite(said, "open Chrome") == want
+    assert corrections.rewrite("no, I meant jazz", "search lo-fi music") == "search jazz"
