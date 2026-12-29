@@ -64,6 +64,11 @@ def _capture_meta() -> dict[str, Any]:
         return {}
 
 
+def is_shared(name: str) -> bool:
+    """False if watching this monitor would first make KDE ask the user."""
+    return name in (_capture_meta().get("monitors") or [])
+
+
 def _choose(name: str) -> None:
     private_text(CHOICE_PATH, json.dumps({"monitor": name}))
 
@@ -91,9 +96,9 @@ def switch_monitor(query: str = "other", timeout_s: float = 2.0) -> dict[str, An
     if current is not None and target.name == current.name:
         return {"ok": True, "watching": target.name, "already": True, "monitors": names}
 
-    shared = _capture_meta().get("monitors") or []
+    shared = is_shared(target.name)
     _choose(target.name)
-    if target.name not in shared:
+    if not shared:
         publish_toast(f"In the KDE window: {SHARE_HINT}", level="info", duration_s=30.0)
         _ask_to_share()
         return {

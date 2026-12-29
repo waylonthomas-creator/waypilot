@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,7 @@ from waypilot import action_check, click_target, corrections, screen_guard
 from waypilot.capture import compute_frame_delta
 from waypilot.cross_finder import find_crosses
 from waypilot.frame_finder import boxes_beside, is_framed
+from waypilot.qwen4_agent import OCR_WIDTH, _detect_ocr_region
 from waypilot.xdna_vision_client import ScreenElement
 
 
@@ -22,6 +24,8 @@ def _daemon() -> Any:
 
 class ClickMixin:
     """Handles visual and Chrome-DOM clicking by name without waking the LLM."""
+
+    _looked_on = "this screen"
 
     def _chrome_tab(self) -> str | None:
         """The controllable page that a click request is about, if Chrome is what the user is looking at."""
@@ -33,6 +37,44 @@ class ClickMixin:
         window = front if front in chrome else chrome[0] if len(chrome) == 1 and target and target.on_page else None
         return d.tab_in_window(str(window.get("caption", "")), self.cfg.browser.cdp_url) if window else None
 
+    @staticmethod
+    def _place(window: dict[str, Any] | None) -> tuple[str, str] | None:
+        return (str(window.get("cls", "")), str(window.get("monitor") or "")) if window else None
+
+    def _active_place(self) -> tuple[str, str] | None:
+        """(class, monitor) of the window that the user is working in."""
+        return self._place(next((w for w in _daemon().list_windows() if w.get("active") and not w.get("minimized")), None))
+
+    def _follow_user(self, log_lines: list[str], browser_only: bool = False) -> str:
+        """Watch the screen with the active window before clicking by name or scrolling.
+
+        Returns what went wrong, or ''. The user's own choice of a screen stands until they work in another window.
+        """
+        d = _daemon()
+        outputs = d.get_outputs()
+        frame = d.read_stream_frame() if len(outputs) > 1 else None
+        if frame is None:
+            return ""
+        watched = d.find_output(frame, outputs)
+        active = next((w for w in d.list_windows() if w.get("active") and not w.get("minimized")), None)
+        place = self._place(active)
+        if watched is None or active is None or place is None or place[1] in ("", watched.name) or place == self._chosen_over:
+            return ""
+        if browser_only and not re.search("chrom|firefox|browser|edge", place[0], re.I):
+            return ""  # "open settings" is not about this window
+        output = next((o for o in outputs if o.name == place[1]), None)
+        if output is None or not d.is_shared(output.name):
+            return ""  # switching would make KDE ask
+        res = d.switch_monitor(output.name)
+        log_lines.append(f"  -> switch_monitor({output.name}), where the active window is\n  <- {json.dumps(res)[:220]}")
+        if not res.get("ok"):
+            failures = action_check.Failures()
+            failures.add_result("switch_monitor", json.dumps(res))
+            return failures.correct("")
+        self._chosen_over = None
+        self._looked_on = "the built-in screen" if d.is_built_in(output) else "the external screen"
+        return ""
+
     def _click(self, goal: str, log_lines: list[str]) -> str | None:
         """Look for what the user wants clicked, and click it if exactly one thing fits.
 
@@ -43,6 +85,7 @@ class ClickMixin:
         if target is None or action_check.is_vague(goal):
             return None
         two_screens = len(d.get_outputs()) > 1
+        self._looked_on = "this screen"
         if two_screens and self._screens.may_offer() and (screen := screen_guard.requested_monitor(goal)):
             # Look on the screen that the user named, not on the one that happens to be watched.
             target = click_target.parse(screen_guard.without_screen(goal))
@@ -55,6 +98,8 @@ class ClickMixin:
                 failures.add_result("switch_monitor", result)
                 return failures.correct("")
             self._clicks.target = target
+        elif two_screens and self._screens.may_offer() and self._clicks.said == goal and (problem := self._follow_user(log_lines, target.opening or target.closing)):
+            return problem  # an answer to a question stays on the screen that the question was about
         if target.spot:
             return self._click_confirmed(target, goal, log_lines)
         if target.opening or target.closing:
@@ -110,6 +155,11 @@ class ClickMixin:
                     {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
                     self._image_message([img]),
                 ]
+        if found.kind == "none" and tool == "click_element" and target.missing_name:
+            found, changed = self._look_closer(target, found, log_lines)
+            if changed:
+                return "The screen changed while I was reading it, so nothing was clicked. Please ask again."
+        self._clicks.missed = found.kind == "none"
         log_lines.append(f"  looking for {target.words!r}: {found.kind} {[(i.id, i.label[:40]) for i in found.items[:6]]}")
         if self._stopped(not self.op.input.dry_run):
             raise d.Cancelled
@@ -122,7 +172,7 @@ class ClickMixin:
             self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
             return question
         if found.kind == "none" and tool == "click_element" and (name := target.missing_name):
-            answer = f'I can\'t find "{name}" on this screen.'
+            answer = f'I can\'t find "{name}" on {self._looked_on}.'
             front = self._front_window([w for w in d.list_windows() if not w.get("minimized")])
             if not at_the_end and front and re.search("chrom|firefox|browser|edge", str(front.get("cls", "")), re.I):
                 self._clicks.asked(click_target.Found("scroll", name=name))
@@ -159,6 +209,35 @@ class ClickMixin:
         label = (found.name if same or item.aim(found.name) is not None else item.label)[:60]
         label = label[:1].upper() + label[1:] if same and item.label[:1].isupper() else label
         return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
+
+    def _look_closer(self, target: click_target.Target, found: click_target.Found, log_lines: list[str]) -> tuple[click_target.Found, bool]:
+        """Read a 4K screen again in two halves, because small text gets lost when the whole picture is made smaller.
+
+        The second value is True if the place that was found looks different by now.
+        """
+        image = self.op.last_image
+        if not isinstance(image, Image.Image) or image.width <= OCR_WIDTH:
+            return found, False
+        half, overlap = image.width // 2, image.width // 24
+        texts: list[ScreenElement] = []
+        for box in ((0, 0, half + overlap, image.height), (half - overlap, 0, image.width, image.height)):
+            if self._stopped(not self.op.input.dry_run):
+                raise _daemon().Cancelled
+            texts += _detect_ocr_region(self.op, image, box)[0]
+        first = max((e.id for e in self.op.last_elements), default=0) + 1
+        texts = [replace(e, id=first + n) for n, e in enumerate(texts)]
+        closer = click_target.find(target, click_target.screen_items(texts, self._clicks.said))
+        log_lines.append(f"  read again at a larger size: {closer.kind}")
+        if closer.kind == "none":
+            return found, False
+        self.op.last_elements = [*self.op.last_elements, *texts]
+        now, _ms = self.op.capturer.capture()
+        for item in closer.items:
+            x1, y1, x2, y2 = item.bbox or (0, 0, 0, 0)
+            before, after = (self._picture_at((x1 + x2) // 2, (y1 + y2) // 2, i) for i in (image, now))
+            if before is None or after is None or before.shape != after.shape or np.abs(before - after).mean() > 12:
+                return closer, True
+        return closer, False
 
     def _click_other(self, goal: str, log_lines: list[str]) -> str | None:
         """"No, the other one": the next thing with the same name as what was just clicked."""

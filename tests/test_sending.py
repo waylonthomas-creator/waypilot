@@ -442,8 +442,8 @@ WEB_APP = [{"id": "chrome-agimnkijcaahngcdmfeangaknmldooml-Default", "name": "Yo
 
 @pytest.mark.parametrize("request_,want", [
     ("go to YouTube", "open https://www.youtube.com"), ("open YouTube", "open youtube"),
-    ("open YouTube and search for cats", "open https://www.youtube.com/results?search_query=cats"),
-    ("open Dolphin and go to youtube.com and search for cats", "open dolphin, then open https://www.youtube.com/results?search_query=cats"),
+    ("open YouTube and search for cats", "search YouTube for \"cats\""),
+    ("open Dolphin and go to youtube.com and search for cats", "open dolphin, then search YouTube for \"cats\""),
     ("open Chrome and open a new tab and scroll down", "switch to chrome, then press ctrl+t, then scroll down"), ("open a new tab", "press ctrl+t"),
 ])
 def test_sites_that_are_apps_and_new_tabs(engine, monkeypatch, request_, want):  # noqa: F811
@@ -481,11 +481,11 @@ def test_an_unread_count_does_not_ask_again():
 
 
 @pytest.mark.parametrize("request_,want", [
-    ("open Dolphin, then go to youtube.com and search lo-fi music", "open dolphin, then open https://www.youtube.com/results?search_query=lo-fi+music"),
-    ("open Chrome and search lo-fi music", "switch to chrome, then open https://www.google.com/search?q=lo-fi+music"),
-    ("open Chrome and search chat history", "switch to chrome, then open https://www.google.com/search?q=chat+history"),
-    ("search history of Rome on YouTube", "open https://www.youtube.com/results?search_query=history+of+rome"),
-    ("search lo-fi music on YouTube", "open https://www.youtube.com/results?search_query=lo-fi+music"),
+    ("open Dolphin, then go to youtube.com and search lo-fi music", "open dolphin, then search YouTube for \"lo-fi music\""),
+    ("open Chrome and search lo-fi music", "switch to chrome, then search Google for \"lo-fi music\""),
+    ("open Chrome and search chat history", "switch to chrome, then search Google for \"chat history\""),
+    ("search history of Rome on YouTube", "search YouTube for \"history of rome\""),
+    ("search lo-fi music on YouTube", "search YouTube for \"lo-fi music\""),
 ])
 def test_search_without_for(engine, request_, want):  # noqa: F811
     assert engine.run_goal(request_, False)["final"] == f"Dry run: I would {want}." and not engine.seen
