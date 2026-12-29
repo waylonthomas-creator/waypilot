@@ -119,6 +119,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
 
 def cmd_ask(args: argparse.Namespace) -> int:
     from waypilot.agent_daemon import send_daemon_request
+    from waypilot.waiting import LIMIT_S
 
     if args.goal == "-":
         args.goal = sys.stdin.buffer.read().decode("utf-8")
@@ -128,7 +129,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
     if not args.no_daemon and not args.model:
         res = send_daemon_request(
             {"cmd": "ask", "goal": args.goal, "execute": bool(args.execute), "max_turns": args.max_turns},
-            timeout_s=180.0,
+            timeout_s=180.0 + LIMIT_S,  # without an answer the request would run a second time
             wait_reply=True,
         )
         if res is not None:
