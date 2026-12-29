@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from waypilot.desktop_ops import APP_ALIASES
+from waypilot.desktop_ops import APP_ALIASES, app_name
 from waypilot.level_guard import YES, only_words
 
 _SAME_KEY = {"control": "ctrl", "meta": "super", "win": "super"}
@@ -33,11 +33,6 @@ def closing(combo: str) -> str:
 def _lasting(title: str) -> str:
     """The title without the number of unread messages, which changes while the user answers."""
     return re.sub(r"^\s*\(\d+\+?\)\s*|(?<=^Inbox) \([\d,]+\)", "", title)
-
-
-def app_name(cls: str) -> str:
-    """'org.kde.dolphin' -> 'Dolphin', 'google-chrome' -> 'Google Chrome'"""
-    return re.sub(r"[-_]+", " ", cls.rsplit(".", 1)[-1]).strip().title()
 
 
 def names_app(request: str, cls: str) -> bool:

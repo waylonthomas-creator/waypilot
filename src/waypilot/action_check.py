@@ -9,6 +9,8 @@ import json
 import re
 from typing import Any
 
+from waypilot.desktop_ops import app_name
+
 # Tools that only look. A request to do something needs at least one call to any other tool.
 LOOKING = {
     "see_screen", "zoom_region", "get_screen_state", "analyze_screen_flm", "inspect_crop", "npu_status",
@@ -174,7 +176,7 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
     if tool in TYPING:
         text = str(a("text") or "")
         shown = text if len(text) <= 60 else text[:60] + "..."
-        return f'type "{shown}" in {a("window")}' + (" and press Enter" if a("press_enter") else "")
+        return f'type "{shown}" in {app_name(str(a("window") or "")) or "the window in front"}' + (" and press Enter" if a("press_enter") else "")
     if tool == "scroll":
         return f"scroll {'up' if int(a('clicks') or 0) > 0 else 'down'}"
     if tool == "wait_for_text":
@@ -230,6 +232,19 @@ def join_answers(answers: list[str]) -> str:
     planned = [a[len(start):].rstrip(". ") for a in answers if a.startswith(start) and not a.endswith("?")]
     other = [a for a in answers if not a.startswith(start) or a.endswith("?")]
     return " ".join([*([dry_run_answer(planned)] if planned else []), *other])
+
+
+def after_others(answer: str, step: str) -> str:
+    """This answer after steps that did work: it names the step that did not, and no longer says that nothing was done."""
+    step = " and ".join(re.split(r"[\s,]+and then\s+", step.strip(" .,")))
+    step = step if len(step) <= 80 else step[:80].rstrip() + "..."
+    if answer == NOT_DONE:
+        return f'I did not do this part: "{step}". Please try it again.'
+    if answer.startswith("That did not work."):
+        return f'This part did not work: "{step}".{answer.removeprefix("That did not work.")}'
+    if m := re.match(r"Nothing was (?:changed|done)(?: yet)?\.\s*", answer):
+        return f'I have not done this part: "{step}". {answer[m.end():]}'.rstrip()
+    return answer
 
 
 def names_a_workflow(request: str) -> bool:
