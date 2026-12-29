@@ -96,6 +96,8 @@ def listen_for_cancel(asr: Any, open_microphone: Callable[[], Any], new_gate: Ca
         if not still_wanted():
             return
         time.sleep(0.03)
+    if not still_wanted():
+        return  # a newer listener has this one
     token = str(count["id"])
     frame = RATE // 50 * 2  # bytes in 20 ms
     proc = None
