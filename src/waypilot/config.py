@@ -52,10 +52,12 @@ class ControlConfig:
 
 @dataclass
 class VoiceConfig:
+    shortcut_mode: str = "hold"  # "toggle" enables continuous preview on Ctrl+Win+V
     whisper_model: str = "base.en"
     mic_target: str = ""  # PipeWire source name; empty = the default microphone
     vocabulary: str = ""  # extra names to listen for, comma separated
     cpu_threads: int = 8
+    act_while_talking: bool = True  # open an app as soon as it is named, before the key is released
     tts_on_voice: bool = True
     tts_always: bool = False
     tts_voice: str = "en_US-lessac-medium"
@@ -109,10 +111,12 @@ class WaypilotConfig:
             f"toshy_mac_shortcuts = {'true' if self.control.toshy_mac_shortcuts else 'false'}\n"
             f"dev_overlay = {'true' if self.control.dev_overlay else 'false'}\n\n"
             "[voice]\n"
+            f'shortcut_mode = "{self.voice.shortcut_mode}"\n'
             f'whisper_model = "{self.voice.whisper_model}"\n'
             f"mic_target = {json.dumps(self.voice.mic_target)}\n"
             f"vocabulary = {json.dumps(self.voice.vocabulary)}\n"
             f"cpu_threads = {self.voice.cpu_threads}\n"
+            f"act_while_talking = {'true' if self.voice.act_while_talking else 'false'}\n"
             f"tts_on_voice = {'true' if self.voice.tts_on_voice else 'false'}\n"
             f"tts_always = {'true' if self.voice.tts_always else 'false'}\n"
             f'tts_voice = "{self.voice.tts_voice}"\n\n'
@@ -175,10 +179,12 @@ def load_config(path: Path | None = None) -> WaypilotConfig:
         cfg.control.dev_overlay = bool(c.get("dev_overlay", cfg.control.dev_overlay))
 
         v = raw.get("voice", {})
+        cfg.voice.shortcut_mode = "toggle" if v.get("shortcut_mode") == "toggle" else "hold"
         cfg.voice.whisper_model = str(v.get("whisper_model", cfg.voice.whisper_model))
         cfg.voice.mic_target = str(v.get("mic_target", cfg.voice.mic_target))
         cfg.voice.vocabulary = str(v.get("vocabulary", cfg.voice.vocabulary))
         cfg.voice.cpu_threads = int(v.get("cpu_threads", cfg.voice.cpu_threads))
+        cfg.voice.act_while_talking = bool(v.get("act_while_talking", cfg.voice.act_while_talking))
         cfg.voice.tts_on_voice = bool(v.get("tts_on_voice", cfg.voice.tts_on_voice))
         cfg.voice.tts_always = bool(v.get("tts_always", cfg.voice.tts_always))
         cfg.voice.tts_voice = str(v.get("tts_voice", cfg.voice.tts_voice))

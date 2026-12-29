@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from waypilot.bar_view import may_move  # noqa: E402
 from waypilot.control_bus import publish_toast, read_overlay  # noqa: E402
 from waypilot.monitors import CHOICE_PATH, SHARE_HINT, TOKEN_FILE  # noqa: E402
+from waypilot.private_files import private_stream, private_text  # noqa: E402
 from waypilot.screen_layout import Frame, find_output, get_outputs  # noqa: E402
 
 SHM_DIR = Path("/dev/shm")
@@ -229,7 +230,7 @@ class PortalScreenCastDaemon:
                 return
             if "restore_token" in results and results["restore_token"]:
                 TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-                TOKEN_FILE.write_text(str(results["restore_token"]), encoding="utf-8")
+                private_text(TOKEN_FILE, str(results["restore_token"]))
                 TOKEN_BACKUP.unlink(missing_ok=True)
             streams = results.get("streams", [])
             if not streams:
@@ -299,9 +300,7 @@ class PortalScreenCastDaemon:
 
     def _publish_meta(self) -> None:
         """Write the current frame description atomically. Call with _meta_lock held."""
-        tmp_meta = SHM_DIR / "waypilot-frame.json.tmp"
-        tmp_meta.write_text(json.dumps(self._meta), encoding="utf-8")
-        os.replace(tmp_meta, META_PATH)
+        private_text(META_PATH, json.dumps(self._meta))
 
     def _heartbeat(self) -> bool:
         """Keep the last frame marked as current while the stream is up.
@@ -438,7 +437,8 @@ class PortalScreenCastDaemon:
             # Double-buffered /dev/shm raw RGB write + atomic meta swap
             self._buf_toggle ^= 1
             raw_path = SHM_DIR / f"waypilot-frame-{self._buf_toggle}.rgb"
-            raw_path.write_bytes(mapinfo.data)
+            with private_stream(raw_path, append=False) as stream:
+                stream.write(mapinfo.data)
             self.seq += 1
             self.last_write_ts = time.monotonic()
             wall = time.time()

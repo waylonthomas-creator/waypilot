@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
-import threading
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from waypilot.private_files import private_stream, private_text
 
 SHM_DIR = Path("/dev/shm")
 CONTROL_PATH = SHM_DIR / "waypilot-control.json"
@@ -17,9 +18,7 @@ OVERLAY_PATH = SHM_DIR / "waypilot-overlay.json"
 
 
 def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, path)
+    private_text(path, json.dumps(data))
 
 
 def read_control() -> dict[str, Any]:
@@ -66,7 +65,7 @@ def read_overlay() -> dict[str, Any]:
 @contextmanager
 def _edit_overlay() -> Iterator[dict[str, Any]]:
     """Change the overlay state under a lock, so that services do not erase each other's messages."""
-    with open(OVERLAY_PATH.with_suffix(".lock"), "w") as lock:
+    with private_stream(OVERLAY_PATH.with_suffix(".lock"), append=True) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         cur = read_overlay()
         yield cur
@@ -102,6 +101,60 @@ def publish_toast(message: str, level: str = "info", duration_s: float = 3.0, ki
             "ts": now,
             "expires_at": now + duration_s,
         }
+
+
+def start_countdown(text: str, seconds: float, dry_run: bool = False) -> str:
+    """Show what is about to be typed and sent. Returns the id that the other functions need.
+
+    The time runs from when the microphone hears something, because a "cancel" before that would be lost.
+    """
+    token = uuid.uuid4().hex
+    with _edit_overlay() as cur:
+        now = time.time()
+        cur["countdown"] = {"id": token, "text": text[:700], "ts": now, "seconds": seconds, "ends_at": now + seconds, "dry_run": dry_run}
+    return token
+
+
+def answer_countdown(token: str, what: str, by: str = "", until: float = 0.0, talked_over: bool = False) -> None:
+    """what: "hearing" (the microphone works, so the time starts), "deaf" (it does not), "speaking",
+    "quiet" (that was no cancel), "talking" (no cancel until this time, and it goes on) or "cancel", which is final.
+    talked_over: somebody said something else, in which a cancel may have been lost.
+    """
+    with _edit_overlay() as cur:
+        count = cur.get("countdown") or {}
+        if count.get("id") != token:
+            return
+        now = time.time()
+        if talked_over:
+            count["talked_over"] = True
+        if what == "hearing":
+            count.update(hearing=True, ts=now, ends_at=now + count["seconds"])
+        elif what == "deaf":
+            count["deaf"] = True
+        elif what == "cancel":
+            count.setdefault("cancelled_by", by)
+        else:
+            count["speaking"] = what != "quiet"
+            if what != "speaking":
+                count["judged_at"] = until or now  # everything said until then was no cancel
+
+
+def cancel_countdown(by: str) -> bool:
+    """Cancel whatever is counting down. False, and hardly any work, if nothing is."""
+    if not (count := read_overlay().get("countdown")):
+        return False
+    answer_countdown(count["id"], "cancel", by)
+    return True
+
+
+def end_countdown(token: str) -> str | None:
+    """Take the countdown away. Returns who cancelled it, or None if nobody did: from then on it is too late."""
+    with _edit_overlay() as cur:
+        count = cur.get("countdown") or {}
+        if count.get("id") != token:
+            return "lost"
+        del cur["countdown"]
+        return count.get("cancelled_by")
 
 
 def request_typing() -> None:
@@ -206,3 +259,48 @@ def publish_dev_boxes(
 def clear_dev_boxes() -> None:
     with _edit_overlay() as cur:
         cur.pop("dev_boxes", None)
+
+
+def microphone_status(session: str, message: str) -> None:
+    """A short lease prevents a dead listener leaving the indicator on indefinitely."""
+    with _edit_overlay() as cur:
+        current = cur.get("mic") or {}
+        if message:
+            if current.get("session") != session:
+                current = {"session": session}
+            current.update(message=message, expires_at=time.time() + 2.5)
+            cur["mic"] = current
+        elif current.get("session") == session:
+            del cur["mic"]
+
+
+def microphone_ack(session: str, *, mute: bool = False) -> None:
+    """Only the visible HUD can acknowledge the current listener. Mute stays latched."""
+    with _edit_overlay() as cur:
+        mic = cur.get("mic") or {}
+        if mic.get("session") == session:
+            if mute:
+                mic["mute"] = True
+            else:
+                mic["visible_at"] = time.time()
+
+
+@contextmanager
+def speech_playback() -> Iterator[None]:
+    """Mark only playback time, never text. Concurrent players cannot clear each other's markers."""
+    token = uuid.uuid4().hex
+    now = time.monotonic()
+    with _edit_overlay() as cur:
+        active = {k: v for k, v in cur.get("speech_until", {}).items() if v > now}
+        active[token] = now + 120  # recover if the player dies without cleanup
+        cur["speech_until"] = active
+    try:
+        yield
+    finally:
+        with _edit_overlay() as cur:
+            cur.setdefault("speech_until", {})[token] = time.monotonic() + 0.35  # speaker tail
+
+
+def speech_active(overlay: dict[str, Any]) -> bool:
+    now = time.monotonic()
+    return any(until > now for until in overlay.get("speech_until", {}).values())

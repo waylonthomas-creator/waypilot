@@ -26,11 +26,13 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from waypilot.action_check import step_text
+from waypilot.capture import ScreenCapturer
 from waypilot.config import load_config
-from waypilot.control_bus import publish_dev_boxes, publish_toast, temporarily_hide_dev_boxes
+from waypilot.control_bus import has_visible_dev_boxes, publish_dev_boxes, publish_toast, temporarily_hide_dev_boxes
 from waypilot.flm_vision_client import FlmVisionClient
 from waypilot.ocr_lines import read_items
 from waypilot.reflex_engine import ThreeSpeedOperator
+from waypilot.screen_map import ScreenMap
 
 SYSTEM_PROMPT = """You are a fast, precise local Linux KDE desktop & game control operator running on Qwen4-35B-A3B.
 
@@ -278,17 +280,21 @@ def _detect_ocr_region(
     op: ThreeSpeedOperator,
     img: Image.Image,
     crop_box: tuple[int, int, int, int],
+    like_full: bool = False,
 ) -> tuple[list[Any], float]:
-    """Run fast Zen 5 RapidOCR on crop_box (downscaled <=1920px wide) and return full-screen ScreenElements."""
+    """Run fast Zen 5 RapidOCR on crop_box (downscaled <=1920px wide) and return full-screen ScreenElements.
+
+    like_full: read at the size that the whole picture would have, so that a part gives the same texts as the whole.
+    """
     from waypilot.xdna_vision_client import ScreenElement
 
     cx1, cy1, cx2, cy2 = crop_box
     sub = img.crop(crop_box).convert("RGB")
     sw, sh = sub.size
     max_w = 1920  # small text is unreadable below this
-    if sw > max_w:
-        scale = max_w / sw
-        ocr_img = sub.resize((max_w, max(1, int(sh * scale))), Image.Resampling.BILINEAR)
+    if (wide := img.width if like_full else sw) > max_w:
+        scale = max_w / wide
+        ocr_img = sub.resize((max(1, round(sw * scale)), max(1, round(sh * scale))), Image.Resampling.BILINEAR)
         inv = 1.0 / scale
     else:
         ocr_img = sub
@@ -314,6 +320,29 @@ def _detect_ocr_region(
             letters=item.letters[:160],
         ))
     return out, ocr_ms
+
+
+def make_screen_map(op: ThreeSpeedOperator) -> ScreenMap:
+    """A map with its own capturer, so that looking ahead never changes what a running request has seen."""
+    capturer = ScreenCapturer()
+
+    def capture() -> Image.Image | None:
+        if has_visible_dev_boxes():
+            return None  # they would be read as part of the screen
+        frame = capturer._try_pipewire_shm()  # never a screenshot tool, which could show
+        return frame[0] if frame else None
+
+    return ScreenMap(
+        read_text=lambda img, box: _detect_ocr_region(op, img, box, like_full=True),
+        read_icons=lambda img: _icons(op, img),
+        capture=capture,
+        stamp=ScreenCapturer.frame_stamp,
+    )
+
+
+def _icons(op: ThreeSpeedOperator, img: Image.Image) -> tuple[list[Any], float]:
+    elements, timings = op._parse_fast(img, include_ocr=False)
+    return elements, float(timings.get("xdna_yolo_ms", -1.0))
 
 
 def _merge_npu_and_ocr(npu_elements: list[Any], ocr_elements: list[Any]) -> list[Any]:
@@ -394,7 +423,16 @@ def _render_som_image(
         obs = op.observe(image=img, active_window=False, diff_only=False, include_ocr=False, include_atspi=False, note=f"see:{region}")
         return list(op.last_elements), float(obs["timings"].get("xdna_yolo_ms", -1.0))
 
-    if run_ocr:
+    screen_map = getattr(op, "screen_map", None)
+    if run_ocr and region == "full" and isinstance(screen_map, ScreenMap):
+        npu_els, ocr_els, times = screen_map.read(img)
+        npu_ms, ocr_ms = times["npu_ms"], times["ocr_ms"]
+        elements = _merge_npu_and_ocr(npu_els, ocr_els)
+        op.ring.record(
+            image=img, frame_delta=0.0, note=f"see:full:{screen_map.last_how}",
+            elements=[{"id": e.id, "kind": e.kind, "label": e.label, "bbox": list(e.bbox)} for e in elements],
+        )
+    elif run_ocr:
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_npu = pool.submit(_run_npu)
             f_ocr = pool.submit(_detect_ocr_region, op, img, crop_box)

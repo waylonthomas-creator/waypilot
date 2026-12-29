@@ -1,0 +1,275 @@
+"""Visual & DOM click-by-name orchestration for `WarmAgentEngine`."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from waypilot import action_check, click_target, corrections, screen_guard
+from waypilot.capture import compute_frame_delta
+from waypilot.cross_finder import find_crosses
+from waypilot.frame_finder import boxes_beside, is_framed
+from waypilot.xdna_vision_client import ScreenElement
+
+
+def _daemon() -> Any:
+    return sys.modules["waypilot.agent_daemon"]
+
+
+class ClickMixin:
+    """Handles visual and Chrome-DOM clicking by name without waking the LLM."""
+
+    def _chrome_tab(self) -> str | None:
+        """The controllable page that a click request is about, if Chrome is what the user is looking at."""
+        d = _daemon()
+        target = self._clicks.target
+        windows = [w for w in d.list_windows() if not w.get("minimized")]
+        chrome = [w for w in windows if re.search("chrom(e|ium)", str(w.get("cls", "")), re.I)]
+        front = self._front_window(windows)
+        window = front if front in chrome else chrome[0] if len(chrome) == 1 and target and target.on_page else None
+        return d.tab_in_window(str(window.get("caption", "")), self.cfg.browser.cdp_url) if window else None
+
+    def _click(self, goal: str, log_lines: list[str]) -> str | None:
+        """Look for what the user wants clicked, and click it if exactly one thing fits.
+
+        Returns None to leave the request to the model, with what was seen in self._look.
+        """
+        d = _daemon()
+        target = self._clicks.target
+        if target is None or action_check.is_vague(goal):
+            return None
+        two_screens = len(d.get_outputs()) > 1
+        if two_screens and self._screens.may_offer() and (screen := screen_guard.requested_monitor(goal)):
+            # Look on the screen that the user named, not on the one that happens to be watched.
+            target = click_target.parse(screen_guard.without_screen(goal))
+            if target is None or screen_guard.requested_monitor(screen_guard.without_screen(goal)):
+                return None
+            result, _img = self._run_tool_call(self._tool_call("switch_monitor", {"monitor": screen}), log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if '"ok": true' not in result:
+                failures = action_check.Failures()
+                failures.add_result("switch_monitor", result)
+                return failures.correct("")
+            self._clicks.target = target
+        if target.spot:
+            return self._click_confirmed(target, goal, log_lines)
+        if target.opening or target.closing:
+            windows = [w for w in d.list_windows() if not w.get("minimized")]
+            if target.exact:  # "open settings" mostly means an app
+                front = self._front_window(windows)
+                windows = [front] if front else []
+            if not any(re.search("chrom|firefox|browser|edge", str(w.get("cls", "")), re.I) for w in windows):
+                return None
+
+        said = self._clicks.said
+        at_the_end = False
+        before = None
+        if target.scroll:
+            tc = self._tool_call("scroll", {"clicks": -8, **self._middle_of_screen()})
+            before = self.op.last_image
+            if self.op.input.dry_run:
+                return self._finish(goal, tc, log_lines, "")
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            d.time.sleep(0.4)  # smooth scrolling
+            self.op.capturer.capture()
+        found, tool, look = click_target.Found("none"), "", []
+        plain = target.button == "left" and not target.double and not any(t.anchor for t in target.tries)
+        if plain and (tab := self._chrome_tab()) is not None:
+            tc = self._tool_call("browser_get_elements", {"limit": 150, "tab_query": tab})
+            result, _img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            elements = json.loads(result).get("elements") or []
+            if target.missing_name and click_target.find(target, click_target.page_items(elements)).kind == "none":
+                # The rest of the page. A click there scrolls by itself.
+                word = max(click_target.content_words(target.missing_name) or [target.missing_name], key=len)
+                tc = self._tool_call("browser_get_elements", {"limit": 150, "tab_query": tab, "filter_text": word})
+                result, _img = self._run_tool_call(tc, log_lines)
+                log_lines.append(f"  <- {result[:220]}")
+                elements = json.loads(result).get("elements") or []
+            found, tool = click_target.find(target, click_target.page_items(elements)), "browser_click"
+            look = [{"role": "assistant", "content": "", "tool_calls": [tc]}, {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_page_list(elements)}]
+        if found.kind == "none":
+            tc = self._tool_call("see_screen", {"region": "full"})
+            result, img = self._run_tool_call(tc, log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if img:
+                items = click_target.screen_items(self.op.last_elements, said, icons=target.closing)
+                if target.closing:
+                    items += self._crosses(target, items)
+                image = self.op.last_image
+                framed = (lambda box: is_framed(image, box)) if isinstance(image, Image.Image) else None
+                beside = (lambda box: boxes_beside(image, box)) if isinstance(image, Image.Image) else None
+                found, tool = click_target.find(target, items, framed, beside), "click_element"
+                look = [
+                    {"role": "assistant", "content": "", "tool_calls": [tc]},
+                    {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
+                    self._image_message([img]),
+                ]
+        log_lines.append(f"  looking for {target.words!r}: {found.kind} {[(i.id, i.label[:40]) for i in found.items[:6]]}")
+        if self._stopped(not self.op.input.dry_run):
+            raise d.Cancelled
+        if target.scroll and isinstance(before, Image.Image) and isinstance(self.op.last_image, Image.Image):
+            at_the_end = compute_frame_delta(before, self.op.last_image) < 0.002
+        if found.kind in ("many", "close"):
+            self._clicks.asked(found)
+            self._show_spot(found.spot)
+            question = click_target.which_one(found, getattr(self.op.last_image, "size", (1, 1)), target.closing)
+            self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
+            return question
+        if found.kind == "none" and tool == "click_element" and (name := target.missing_name):
+            answer = f'I can\'t find "{name}" on this screen.'
+            front = self._front_window([w for w in d.list_windows() if not w.get("minimized")])
+            if not at_the_end and front and re.search("chrom|firefox|browser|edge", str(front.get("cls", "")), re.I):
+                self._clicks.asked(click_target.Found("scroll", name=name))
+                answer += f" {click_target.SCROLL}"
+            elif two_screens and self._screens.may_offer():
+                self._screens.asked(said)
+                answer += f" {screen_guard.OFFER}"
+            if answer.endswith("?"):
+                self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": answer}]
+            return answer
+        if found.kind == "none" and (keys := self._browser_button(target, log_lines)):
+            return self._finish(goal, self._tool_call("hold_key", {"key": keys}), log_lines, f"I pressed {keys} for that.")
+        if found.kind != "one":
+            if not target.opening or found.kind == "some":
+                self._look = look
+            return None
+
+        item = found.items[0]
+        if target.ticked is not None and item.checked is target.ticked:
+            return f'"{item.label[:60]}" is already {"ticked" if item.checked else "not ticked"}.'
+        if found.spot:
+            x, y = found.spot
+            self._clicks.target = click_target.Target((), words=target.words, spot=found.spot)
+            return self._finish(goal, self._tool_call("click_xy", {"x": x, "y": y, "label": target.words}), log_lines, f'I clicked the box beside "{item.label[:60]}".')
+        args: dict[str, Any] = {"wp_id": item.id} if tool == "browser_click" else {"element_id": item.id}
+        if tool == "click_element" and target.button != "left":
+            args["button"] = target.button
+        if tool == "click_element" and target.double:
+            args["double"] = True
+        tc = self._tool_call(tool, args)
+        # Aim at the words that were found. The label counts too: it was matched in code, by another name of the same symbol perhaps.
+        self._clicks.target = click_target.Target((click_target.Try(found.name), click_target.Try(item.label)), words=found.name)
+        same = click_target.key(found.name) == click_target.key(item.label)  # the text that was read often lacks spaces
+        label = (found.name if same or item.aim(found.name) is not None else item.label)[:60]
+        label = label[:1].upper() + label[1:] if same and item.label[:1].isupper() else label
+        return self._finish(goal, tc, log_lines, f'I clicked "{label}".', label)
+
+    def _click_other(self, goal: str, log_lines: list[str]) -> str | None:
+        """"No, the other one": the next thing with the same name as what was just clicked."""
+        if self._last_click is None or self._was_question or not corrections.other_one(goal):
+            return None
+        target, (x, y) = self._last_click
+        result, img = self._run_tool_call(self._tool_call("see_screen", {"region": "full"}), log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        if not img:
+            return None
+        found = click_target.find(target, click_target.screen_items(self.op.last_elements, self._clicks.said))
+        others = [i for i in found.items if i.bbox and not (i.bbox[0] <= x <= i.bbox[2] and i.bbox[1] <= y <= i.bbox[3])]
+        if not others:
+            return f'I don\'t see another "{target.words}" on this screen.'
+        after = [i for i in others if i.bbox and (i.bbox[1], i.bbox[0]) > (y, x)]
+        item = (after or others)[0]
+        self._clicks.target = target
+        tc = self._tool_call("click_element", {"element_id": item.id})
+        return self._finish(goal, tc, log_lines, f'I clicked the other "{item.label[:60]}".', item.label[:60])
+
+    def _crosses(self, target: click_target.Target, items: list[click_target.Item]) -> list[click_target.Item]:
+        """Drawn crosses beside the words of a notice."""
+        image = self.op.last_image
+        if not isinstance(image, Image.Image):
+            return []
+        boxes: set[tuple[int, int, int, int]] = set()
+        for x1, y1, x2, y2 in click_target.notice_boxes(target, items)[:4]:
+            boxes.update(find_crosses(image, (x1, y1 - 80, image.width, y2 + 80)))
+        return [click_target.Item("×", 0, ((b[1] + b[3]) // 48, (b[0] + b[2]) // 2), b) for b in sorted(boxes)]
+
+    def _screen_moved_on(self) -> bool:
+        """Whether the screen now differs from the last look. If that cannot be told, it counts as changed."""
+        try:
+            now, _ms = self.op.capturer.capture()
+            return compute_frame_delta(self.op.last_image, now) > 0.01
+        except Exception:
+            return True
+
+    def _middle_of_screen(self) -> dict[str, int]:
+        size = getattr(self.op.last_image, "size", None)
+        return {"x": size[0] // 2, "y": size[1] // 2} if isinstance(size, tuple) else {}
+
+    def _show_spot(self, spot: tuple[int, int] | None) -> None:
+        """Mark the place that Waypilot asks about. The next look hides the mark first."""
+        d = _daemon()
+        size = getattr(self.op.last_image, "size", None)
+        if spot and isinstance(size, tuple):
+            x, y = spot
+            mark = ScreenElement(1, "object", "this one?", x, y, (x - 32, y - 32, x + 32, y + 32), 1.0)
+            d.publish_dev_boxes([mark], size, region="question", duration_s=20.0, force=True)
+
+    def _click_confirmed(self, target: click_target.Target, goal: str, log_lines: list[str]) -> str:
+        """Click the place that the user said yes to, if it still looks the same."""
+        d = _daemon()
+        x, y = target.spot or (0, 0)
+        before = self._picture_at(x, y)
+        result, img = self._run_tool_call(self._tool_call("see_screen", {"region": "full"}), log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        after = self._picture_at(x, y)
+        if self._stopped(not self.op.input.dry_run):
+            raise d.Cancelled
+        if not img or before is None or after is None or before.shape != after.shape or np.abs(before - after).mean() > 12:
+            return "The screen has changed since I asked, so nothing was clicked. Please ask again."
+        args: dict[str, Any] = {"x": x, "y": y, "label": target.words}
+        if target.button != "left":
+            args["button"] = target.button
+        if target.double:
+            args["double"] = True
+        return self._finish(goal, self._tool_call("click_xy", args), log_lines, "I clicked it.")
+
+    def _picture_at(self, x: int, y: int, image: Image.Image | None = None) -> np.ndarray | None:
+        image = image if image is not None else self.op.last_image
+        if not isinstance(image, Image.Image):
+            return None
+        return np.asarray(image.crop((x - 30, y - 30, x + 30, y + 30)).convert("L"), dtype=np.float32)
+
+    def _browser_button(self, target: click_target.Target, log_lines: list[str]) -> str:
+        """The keys for "click the back button", once the keyboard goes to the browser on the watched screen."""
+        d = _daemon()
+        keys = {"back": "alt+left", "forward": "alt+right", "reload": "f5", "refresh": "f5"}.get(" ".join(click_target.content_words(target.words)), "")
+        front = self._front_window([w for w in d.list_windows() if not w.get("minimized")]) if keys else None
+        browser = re.search("chrome|chromium|firefox|browser|edge", str(front.get("cls", "")), re.I) if front else None
+        if not front or not browser:
+            return ""
+        if not front.get("active"):
+            result, _img = self._run_tool_call(self._tool_call("focus_window", {"query": browser[0].lower()}), log_lines)
+            log_lines.append(f"  <- {result[:220]}")
+            if '"ok": true' not in result or '"verified": false' in result:
+                return ""
+        return keys
+
+    def _finish(self, goal: str, tc: dict[str, Any], log_lines: list[str], done: str, label: str = "") -> str:
+        """Carry out the one action of a click request and word the answer."""
+        tool, args = tc["function"]["name"], json.loads(tc["function"]["arguments"])
+        result, _img = self._run_tool_call(tc, log_lines)
+        log_lines.append(f"  <- {result[:220]}")
+        failures = action_check.Failures()
+        failures.add_result(tool, result)
+        data = json.loads(result)
+        self._failed = bool(data.get("error"))
+        if tool in ("click_element", "click_xy") and not self._failed and self._clicks.target is not None:
+            spot = (data.get("x", args.get("x")), data.get("y", args.get("y")))
+            self._last_click = (self._clicks.target, (int(spot[0]), int(spot[1]))) if None not in spot else None
+        if '"dry_run": true' in result:
+            final = action_check.dry_run_answer([action_check.would_do(tool, {**args, "label": label or args.get("label")})])
+        else:
+            final = failures.correct(done)
+        self.messages += [
+            {"role": "user", "content": goal},
+            {"role": "assistant", "content": "", "tool_calls": [tc]},
+            {"role": "tool", "tool_call_id": tc["id"], "content": result},
+            {"role": "assistant", "content": final},
+        ]
+        return final
