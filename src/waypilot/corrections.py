@@ -7,7 +7,7 @@ _NO = r"(?:(?:no|nope|wait|sorry|oops|actually|not (?:that|this)(?: one)?)\b[\s,
 _MEANT = r"(?:(?:i|we) (?:meant|said|want(?:ed)?)(?: to)?|make (?:it|that)|(?:it )?should be|rather)\s+"
 # "No, I meant Firefox" can be written "No, I'm at Firefox". Without the "no", or before a place, it means what it says.
 _MISHEARD = r"i(?:['’]?m (?:at|ad)| met| mean)\s+(?!(?:home|work|school|lunch|the|my|your|his|her|our|their|bed|here|there|not)\b)"
-_FIX = re.compile(rf"^\W*(?:{_NO}*{_MEANT}|{_NO}+{_MISHEARD}|(?:no|nope)\b[\s,.!]*{_NO}*)(?P<what>.+?)\W*$", re.I)
+_FIX = re.compile(rf"^\W*(?:{_NO}*{_MEANT}|{_NO}*(?:no|nope)\b[\s,.!]*{_NO}*{_MISHEARD}|(?:no|nope)\b[\s,.!]*{_NO}*)(?P<what>.+?)\W*$", re.I)
 _NOT_A_NAME = re.compile(r"^(?:it|its|it's|that|that's|thats|this|i|i'm|you|we|he|she|they|there|is|was|yes|ok|okay|fine|good|great|thanks?|thank|nothing|"
                          r"never|problem|way|idea|more|need|worries|not|please|why|what|how|when|who|a|an)\b", re.I)
 _MARKED = re.compile(rf"\b{_MEANT}", re.I)
@@ -29,6 +29,11 @@ _OTHER = re.compile(rf"^\W*(?:{_NO}*(?:{_MEANT})?)?(?:click )?(?:the )?(?:other|
 def other_one(request: str) -> bool:
     """True for "no, the other one"."""
     return bool(_OTHER.match(request))
+
+
+def is_correction(request: str) -> bool:
+    """True for anything that may stand for a corrected earlier command."""
+    return not other_one(request) and bool(_FIX.match(request.strip()) or _NOT_BUT.match(request))
 
 
 def needs_context(request: str) -> bool:
