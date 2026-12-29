@@ -85,6 +85,7 @@ def item(label, n=1, x=100):
     ("Connected", "Isn't connected", False), ("Connected", "Never connected", False), ("Connected", "Not yet connected", False), ("Connected", "Notyet connected", False),
     ("Connected", "Your phone isn’t currently connected", False), ("Connected", "No device connected", False), ("Connected", "No longer connected", False),
     ("Connected", "No errors. Connected", True), ("Connected", "Not connected before, now connected", True), ("Not connected", "Not connected", True),
+    ("Connected", "Nodevice connected", False), ("Connected", "Now connected", True), ("Connected", "Notebook connected", True), ("Connected", "Node connected", True),
     ("Log in", "You are not log in", False), ("Save", "Not now Save", True),
 ])
 def test_words_must_really_be_there(name, label, there):
@@ -93,8 +94,21 @@ def test_words_must_really_be_there(name, label, there):
 
 def test_a_no_in_the_box_before_counts():
     assert not waiting.shows("Connected", [item("Not yet", 1, 100), item("connected", 2, 175)])
+    assert not waiting.shows("Connected", [item("Not yet", 1, 100), item("connected", 2, 210)])  # a wider gap
     assert waiting.shows("Connected", [item("Not yet", 1, 100), item("connected", 2, 260)])
+    assert waiting.shows("Connected", [item("Status", 1, 100), item("Connected", 2, 175)])
     assert not waiting.lingers("Connected", [item("Not connected")]) and waiting.lingers("Connected", [item("Connectcd")])
+
+
+def test_a_no_at_the_end_of_the_line_above_counts():
+    def line(label, n, y, x=100):
+        return Item(label, n, (y // 24, x), (x, y, x + 10 * len(label), y + 20))
+
+    below = line("connected to the network", 2, 126)
+    assert not waiting.shows("Connected", [line("Your device is not yet", 1, 100), below])
+    assert waiting.shows("Connected", [line("Your device is now", 1, 100), below])
+    assert waiting.shows("Connected", [line("Your device is not yet", 1, 40), below])  # too far above
+    assert waiting.shows("Connected", [line("Your device is not yet", 1, 100, 900), below])  # another column
 
 
 def test_words_in_two_boxes():

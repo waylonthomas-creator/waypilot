@@ -45,7 +45,7 @@ _LABELLED = re.compile(r"^(?:the )?(?:words?|text|message|notice|label|title) (?
 _STILL = r"(?:yet|currently|been|be|being|fully|completely|quite|properly|successfully|automatically|longer|even|ever|already)"
 # The reader often drops the spaces: "Notyet connected".
 _NOT = re.compile(rf"(?:\b(?:not|never|cannot)|n['’`]\s?t|\b(?:is|are|was|were|has|have|had|does|do|did|could|would|wo|ca)nt|\bno longer)\s*(?:{_STILL}\s*){{0,3}}$", re.I)
-_NO = re.compile(r"\bno (?:\w+ )?$", re.I)
+_NO = re.compile(r"\bno (?:\w+ )?$|\bno(?:devices?|phones?|printers?|networks?|internet|wi-?fi|bluetooth|displays?|monitors?|controllers?|headsets?|users?|accounts?|one|thing) ?$", re.I)
 _SORT = re.compile(rf"(?<=\S) (?:{_KIND}|words?|texts?|messages?|notice|label|title|dialog|pop-?up|banner|window|bar)$", re.I)
 
 
@@ -107,18 +107,24 @@ def in_order(request: str) -> str:
 
 
 def _before(item: Item, items: list[Item]) -> str:
-    """The text right before this one in the same line, if the reading step split a sentence there."""
+    """The text right before this one, if the reading step split a sentence there, or the line above ends with "not yet"."""
     words: list[str] = []
+    start = item
     while item.bbox and len(words) < 5:
         x1, y1, _x2, y2 = item.bbox
         left = [
-            i for i in items if i.bbox and i.label and i.bbox[0] < x1 and -0.3 * (y2 - y1) <= x1 - i.bbox[2] <= 0.6 * (y2 - y1)
+            i for i in items if i.bbox and i.label and i.bbox[0] < x1 and -0.3 * (y2 - y1) <= x1 - i.bbox[2] <= (3 if _NOT.search(i.label) else 0.6) * (y2 - y1)
             and y1 <= (i.bbox[1] + i.bbox[3]) // 2 <= y2
         ]
         if not left:
             break
         item = max(left, key=lambda i: i.bbox[0] if i.bbox else 0)
         words.insert(0, item.label.lower())
+    if not words and start.bbox:
+        x1, y1, x2, y2 = start.bbox
+        for i in items:
+            if i.bbox and len(i.label.split()) >= 3 and _NOT.search(i.label) and -0.3 * (y2 - y1) <= y1 - i.bbox[3] <= y2 - y1 and i.bbox[0] < x2 and x1 < i.bbox[2]:
+                return i.label.lower() + " "
     return " ".join(words) + " " if words else ""
 
 
