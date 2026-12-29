@@ -15,7 +15,7 @@ from waypilot.desktop_ops import app_name
 LOOKING = {
     "see_screen", "zoom_region", "get_screen_state", "analyze_screen_flm", "inspect_crop", "npu_status",
     "list_windows", "system_info", "browser_list_tabs", "browser_get_elements", "browser_read_page",
-    "read_clipboard", "find_recent_files", "get_debug_history", "list_workflows",
+    "read_clipboard", "find_recent_files", "get_debug_history", "list_workflows", "wait_for_text",
 }
 
 TYPING = {"paste_text", "type_text"}
@@ -179,6 +179,8 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
         return f'type "{shown}" in {app_name(str(a("window") or "")) or "the window in front"}' + (" and press Enter" if a("press_enter") else "")
     if tool == "scroll":
         return f"scroll {'up' if int(a('clicks') or 0) > 0 else 'down'}"
+    if tool == "wait_for_text":
+        return f'wait until "{a("text")}" {"is gone" if a("gone") else "appears"}'
     if tool == "drag":
         return f"drag from {a('x1')}, {a('y1')} to {a('x2')}, {a('y2')}"
     if tool == "run_reflex_procedure":
@@ -208,6 +210,8 @@ def step_text(tool: str, args: dict[str, Any]) -> str:
     """What the overlay bar says while this tool runs."""
     if tool in ("see_screen", "zoom_region", "get_screen_state", "analyze_screen_flm", "inspect_crop"):
         return "Looking at the screen"
+    if tool == "wait_for_text":
+        return f'Waiting until "{args.get("text")}" {"is gone" if args.get("gone") is True else "appears"}'
     if tool in LOOKING:
         return "Looking that up"
     try:
@@ -215,6 +219,22 @@ def step_text(tool: str, args: dict[str, Any]) -> str:
     except (TypeError, ValueError):  # the model sent odd values, which the tool itself will refuse
         return "Working"
     return "Working" if step == f"use {tool}" else step[:1].upper() + step[1:]
+
+
+ALREADY_THERE = ("These words were on the screen before the wait began, so this does not show that anything finished or changed. To notice the end of something "
+                 "that is still running, wait with gone=true for words that are there only while it runs.")
+NOT_WATCHING = ("[Waypilot] Nothing watches the screen after your answer. If the user wants to know when something happens, call see_screen if you need it and then wait_for_text now, "
+                "with words that appear only when it is finished, or gone=true with words that are there only while it runs. Otherwise answer without promising to watch.")
+CANNOT_WATCH = 'I could not tell which words to watch for, so I am not watching. You can say, for example, "wait until Downloading is gone".'
+
+
+def promises_to_watch(reply: str) -> bool:
+    """True for "I'll keep watching" or "I'll let you know when it is done". Nothing goes on after the answer."""
+    return bool(re.search(
+        r"\b(?:i['’]?ll|i will|i['’]?m going to)\s+(?:\w+\s+)?(?:(?:keep|continue)\s+(?:on\s+)?(?:watching|monitoring|checking|waiting|looking|an eye|to (?:watch|monitor|check|wait))"
+        r"|(?:watch|monitor)\b|wait (?:until|till|for (?:it|the))\b|(?:let you know|tell you|notify you|alert you|inform you|update you)\s+(?:when|once|as soon as|if))"
+        r"|\bi['’]?m (?:still |now )?(?:watching|monitoring)\b", reply, re.I
+    ))
 
 
 def dry_run_answer(steps: list[str], reply: str = "") -> str:
@@ -226,8 +246,10 @@ def join_answers(answers: list[str]) -> str:
     """One answer for several steps, with "Dry run: I would" only once."""
     start = "Dry run: I would "
     planned = [a[len(start):].rstrip(". ") for a in answers if a.startswith(start) and not a.endswith("?")]
-    other = [a for a in answers if not a.startswith(start) or a.endswith("?")]
-    return " ".join([*([dry_run_answer(planned)] if planned else []), *other])
+    first = next((n for n, a in enumerate(answers) if a.startswith(start) and not a.endswith("?")), 0)
+    before = answers[:first]  # what a wait found comes before what would follow it
+    other = [a for a in answers[first:] if not a.startswith(start) or a.endswith("?")]
+    return " ".join([*before, *([dry_run_answer(planned)] if planned else []), *other])
 
 
 def after_others(answer: str, step: str) -> str:
