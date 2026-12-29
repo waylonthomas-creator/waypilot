@@ -107,10 +107,11 @@ class StepsMixin:
         if (call := quick_commands.act_call(goal, None)) is None:
             if quick_commands.act_call(goal, {"cls": "browser", "caption": ""}) is None:
                 return None
-            front = self._assumed_front or self._front_window([w for w in d.list_windows() if not w.get("minimized")])
-            if front is None or not front.get("active", True):
-                return None  # keys would go to a window on the other screen
-            call = quick_commands.act_call(goal, front)
+            windows = [w for w in d.list_windows() if not w.get("minimized")]
+            front = self._assumed_front or self._front_window(windows)
+            if front is None or not front.get("active", True):  # keys go to the active window, also if that is on the screen that is not watched
+                front = next((w for w in windows if w.get("active")), None)
+            call = quick_commands.act_call(goal, front) if front else None
         if call is not None and call[0] == "scroll" and (frame := d.read_stream_frame()) is not None:
             self.op.input.frame = frame
             call[1].update(x=frame.width // 2, y=frame.height // 2)

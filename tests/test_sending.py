@@ -388,6 +388,17 @@ def test_a_correction_is_listened_to_as_well(hotkeys, monkeypatch, goal, listens
     assert started.wait(0.5 if listens else 0.1) == listens
 
 
+def test_an_older_listener_leaves_the_countdown_to_the_newer_one():
+    token = control_bus.start_countdown("x", 2.0)
+    sending.listen_for_cancel(None, lambda: pytest.fail("the microphone is the newer one's"), Segmenter, lambda: False)
+    control_bus.end_countdown(token)
+
+
+def test_keys_go_to_the_active_window_on_the_other_screen(quick, monkeypatch):
+    monkeypatch.setattr(quick, "_front_window", lambda _w: {**KONSOLE, "active": False})
+    assert quick.run_goal(SAID, False)["final"] == 'Dry run: I would type "hello" in Kate, then press enter.' and not quick.seen
+
+
 def test_the_listener_gives_up_without_a_countdown():
     sending.listen_for_cancel(None, lambda: pytest.fail("the microphone must stay off"), Segmenter, lambda: False)
 
@@ -472,6 +483,7 @@ def test_an_unread_count_does_not_ask_again():
 @pytest.mark.parametrize("request_,want", [
     ("open Dolphin, then go to youtube.com and search lo-fi music", "open dolphin, then open https://www.youtube.com/results?search_query=lo-fi+music"),
     ("open Chrome and search lo-fi music", "switch to chrome, then open https://www.google.com/search?q=lo-fi+music"),
+    ("open Chrome and search chat history", "switch to chrome, then open https://www.google.com/search?q=chat+history"),
     ("search history of Rome on YouTube", "open https://www.youtube.com/results?search_query=history+of+rome"),
     ("search lo-fi music on YouTube", "open https://www.youtube.com/results?search_query=lo-fi+music"),
 ])
@@ -512,7 +524,7 @@ def test_app_names(cls, want):
 
 @pytest.mark.parametrize("said,want", [
     ("No, I'm at Firefox.", "open Firefox"), ("No I’m at Firefox", "open Firefox"), ("No, I mean Firefox", "open Firefox"), ("No, I'm at home", ""),
-    ("I'm at Firefox", ""), ("Sorry, I'm at dinner", ""), ("Sorry, no, I'm at Firefox", "open Firefox"), ("No, I'm at the office", ""), ("No, I'm fine", ""),
+    ("I'm at Firefox", ""), ("Sorry, I'm at dinner", ""), ("No, I'm at dinner", ""), ("Sorry, no, I'm at Firefox", "open Firefox"), ("No, I'm at the office", ""), ("No, I'm fine", ""),
 ])
 def test_a_misheard_correction(said, want):
     assert corrections.rewrite(said, "open Chrome") == want
