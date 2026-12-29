@@ -63,7 +63,7 @@ HARMLESS = {
     "list_windows", "browser_list_tabs", "browser_get_elements", "browser_read_page", "read_clipboard",
     "find_recent_files", "get_debug_history", "save_repro_bundle", "remember_fact", "forget_fact",
     "save_workflow", "list_workflows", "delete_workflow", "switch_monitor",
-    "system_info",
+    "system_info", "wait_for_text",
 }
 
 

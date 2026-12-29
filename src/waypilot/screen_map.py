@@ -22,6 +22,7 @@ from PIL import Image
 Box = tuple[int, int, int, int]
 JOIN_ROWS = 48  # changes closer together than this are read as one area
 MARGIN = 24
+EDGE = 12, 4  # around a line of text: read again and again without it, a line loses its first letters
 MIN_SIDE = 200  # the text finder does badly on thin strips
 MAX_SHARE = 0.5  # above this, reading everything is as fast
 POLL_S = 0.25
@@ -50,6 +51,10 @@ def _around(a: Box, b: Box) -> Box:
     return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
 
 
+def _padded(box: Box) -> Box:
+    return box[0] - EDGE[0], box[1] - EDGE[1], box[2] + EDGE[0], box[3] + EDGE[1]
+
+
 def areas_to_read(changes: list[Box], texts: list[Box], width: int, height: int) -> list[Box]:
     """The changed areas, widened so that no line of text is cut in two."""
     areas = []
@@ -60,7 +65,7 @@ def areas_to_read(changes: list[Box], texts: list[Box], width: int, height: int)
     while grown:
         grown = False
         for i, area in enumerate(areas):
-            for box in [t for t in texts if _touches(area, t)] + [a for a in areas[i + 1:] if _touches(area, a)]:
+            for box in [_padded(t) for t in texts if _touches(area, t)] + [a for a in areas[i + 1:] if _touches(area, a)]:
                 area = _around(area, box)
             if area != areas[i]:
                 areas[i], grown = area, True
@@ -116,6 +121,15 @@ class ScreenMap:
         self._icons, self._texts, self._pixels = icons, kept, pixels
         self.last_how = "full" if whole else "part"
         return times
+
+    def texts(self) -> list[Any] | None:
+        """What can be read on the screen now, or None if there is no picture of it."""
+        image = self._capture()
+        return None if image is None else self.read(image)[1]
+
+    def stamp(self) -> float | None:
+        """When the screen last changed."""
+        return self._stamp()
 
     def forget(self) -> None:
         with self._lock:
