@@ -58,6 +58,7 @@ from waypilot.cross_finder import find_crosses
 from waypilot.desktop_ops import (
     APP_ALIASES,
     _scan_desktop_entries,
+    app_name,
     focus_window,
     get_active_window,
     get_volume,
@@ -375,7 +376,9 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
         self._read_back = True
         window = self._front()
         started = checked = time.monotonic()
-        token = start_countdown(f"I heard: {self._said}", sending.read_seconds(self._said), self.op.input.dry_run)
+        app = app_name(str(window.get("cls") or ""))
+        into = f"Typing into {app}. " if app else ""  # first, because long text is cut off at the end
+        token = start_countdown(f"{into}I heard: {self._said}", sending.read_seconds(self._said), self.op.input.dry_run)
         unclear = moved = False
         why_ask = ""
         try:
@@ -405,12 +408,19 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
         finally:
             cancelled_by = end_countdown(token)
         self._deadline += time.monotonic() - started
-        if self._stopped(True):
+        moved = moved or self._front().get("id") != window.get("id")
+        stopped = self._stopped(True)
+        how = (
+            "stopped or replaced" if stopped else "unclear" if unclear else f"cancelled by {cancelled_by}" if cancelled_by
+            else "another window came to the front" if moved else f"asked: {why_ask}" if why_ask else "went on"
+        )
+        trace.write(f"[countdown] {self._said!r} into {app or 'an unknown window'}: {how} after {time.monotonic() - started:.1f} s")
+        if stopped:
             raise Cancelled
         if unclear or cancelled_by:
             self._last_step = self._said  # for "no, I meant hi there"
-            raise NotSent("" if cancelled_by == "talk" else "I could not tell whether you said cancel, so I typed nothing." if unclear else "Cancelled. Nothing was typed.")
-        if moved or self._front().get("id") != window.get("id"):
+            raise NotSent("I could not tell whether you said cancel, so I typed nothing." if unclear else "Cancelled. Nothing was typed.")
+        if moved:
             raise NotSent("Another window came to the front, so I typed nothing. Please say it again.")
         if why_ask:
             self._to_send = (self._left or self._said, self._said, window)
@@ -1197,13 +1207,14 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                     final_txt = screen_guard.QUESTION
                     if self.messages[-1]["role"] == "assistant":
                         self.messages[-1] = {"role": "assistant", "content": final_txt}
+                own_words = final_txt
                 if self._done_before:
-                    final_txt = action_check.join_answers([*self._done_before, final_txt])
+                    final_txt = action_check.join_answers([*self._done_before, action_check.after_others(final_txt, goal)])
                 self._was_question = final_txt.endswith("?")
                 if final_txt.endswith(screen_guard.QUESTION):
                     self._screens.asked()
                 own = tuple(q for q in (action_check.WHICH_ONE, screen_guard.QUESTION, self._clicks.question, self._run_question) if q)
-                self._own_question = final_txt.endswith(own) or final_txt.startswith("Nothing was c")
+                self._own_question = own_words.endswith(own) or own_words.startswith("Nothing was c")
                 self._before_question = history_before if self._was_question else None
                 log_lines.append(f"FINAL: {final_txt}")
                 self._tell(final_txt, from_voice, ok=finished)
@@ -1219,9 +1230,8 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                         self._before_question = None
                         self._tell(str(ex), from_voice, ok=True)
                         return _result(True, str(ex))
-                    if str(ex):
-                        publish_toast(str(ex), level="ok", duration_s=answer_seconds(str(ex)))
-                    return _result(False, str(ex) or "Interrupted.")
+                    publish_toast(str(ex), level="ok", duration_s=answer_seconds(str(ex)))
+                    return _result(False, str(ex))
                 log_lines.append("Interrupted.")
                 if not is_emergency_stopped():  # keep the stop message on screen
                     publish_toast("Interrupted", level="ok", duration_s=2.5)
