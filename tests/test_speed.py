@@ -259,7 +259,7 @@ def test_one_changed_pixel_is_noticed():
 
 
 def test_a_changed_area_never_cuts_a_line_of_text():
-    assert areas_to_read([(300, 100, 310, 110)], [(50, 100, 900, 120)], 1000, 800) == [(50, 5, 900, 205)]
+    assert areas_to_read([(300, 100, 310, 110)], [(50, 100, 900, 120)], 1000, 800) == [(38, 5, 912, 205)]  # with room around the line
 
 
 def test_failed_reading_leaves_nothing_old():
