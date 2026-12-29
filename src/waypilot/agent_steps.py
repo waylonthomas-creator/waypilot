@@ -187,7 +187,7 @@ class StepsMixin:
             self._last_step = step
             if final.endswith("?") and following:
                 finals.append(f'I have not done the rest yet: "{" and ".join(todo[i + 1:]).strip(" .")}".')
-            finals.append(final)
+            finals.append(action_check.after_others(final, step) if finals else final)
             if final.endswith("?") or self._failed:
                 break
             self._assume_front(step)

@@ -116,6 +116,7 @@ class SkydiveHotkeyDaemon:
         self._ptt_closing = threading.Event()
         self._cancel_listener: threading.Thread | None = None
         self._ptt_active = False
+        self._ptt_cancelled = False  # pressing the key ended a countdown
         self._ptt_key = e.KEY_V  # the key being held, the keyboard it is on, and when it went down
         self._ptt_device: evdev.InputDevice | None = None
         self._ptt_pressed_at = 0.0  # event time
@@ -236,7 +237,7 @@ class SkydiveHotkeyDaemon:
     def _start_ptt(self, key: int = e.KEY_V, device: evdev.InputDevice | None = None, pressed_at: float = 0.0) -> None:
         if self._ptt_active or self._listening():
             return
-        cancel_countdown("talk")  # the user has something to say about it
+        self._ptt_cancelled = cancel_countdown("talk")  # the user has something to say about it
         self._ptt_active = True
         self._ptt_key, self._ptt_device, self._ptt_pressed_at = key, device, pressed_at
         recorder = self.recorder
@@ -262,7 +263,7 @@ class SkydiveHotkeyDaemon:
                 return
             if ready:
                 publish_toast(
-                    f"Listening. Let go of {TALK_KEY_NAMES[key]} to send.", duration_s=MAX_RECORDING_S,
+                    f"{'Cancelled. ' if self._ptt_cancelled else ''}Listening. Let go of {TALK_KEY_NAMES[key]} to send.", duration_s=MAX_RECORDING_S,
                     kind=LISTENING, dry_run=not _want_live_execute(), audio=str(recording or ""),
                 )
                 if recording is not None and not is_emergency_stopped():
@@ -329,6 +330,10 @@ class SkydiveHotkeyDaemon:
         else:
             self._stop_ptt_and_transcribe()
 
+    @staticmethod
+    def _confirm_cancel() -> None:
+        publish_toast("Cancelled. Nothing was typed.", level="ok", duration_s=4.0)
+
     def _check_talk_key(self, idle: bool) -> None:
         """Never leave the microphone on because the release of the key got lost."""
         if not self._ptt_active:
@@ -346,7 +351,7 @@ class SkydiveHotkeyDaemon:
     def _stop_ptt_and_transcribe(self) -> None:
         if not self._ptt_active:
             return
-        key_name = TALK_KEY_NAMES[self._ptt_key]
+        key_name, cancelled = TALK_KEY_NAMES[self._ptt_key], self._ptt_cancelled
         recorder = self._take_recorder()
 
         let_go = time.time()
@@ -359,6 +364,9 @@ class SkydiveHotkeyDaemon:
                     path, dur = recorder.stop()
                 finally:
                     self._ptt_closing.clear()
+                if cancelled and (path is None or dur < 0.5):
+                    self._confirm_cancel()
+                    return
                 if path is None or dur < 0.5:
                     publish_toast(f"Too short: hold {key_name} while you speak", level="ok", duration_s=4.0)
                     return
@@ -371,6 +379,11 @@ class SkydiveHotkeyDaemon:
                 timeline.note(utterance, "first_word", at=let_go + TAIL_S - heard.seconds + heard.speech_start)
                 timeline.note(utterance, "let_go", at=let_go)
                 timeline.note(utterance, "heard")
+                if cancelled and (sending.only_cancels(heard.text) or heard.problem and len(heard.text.split()) <= 3):
+                    # Pressing the key has cancelled it already, so there is nothing to repeat.
+                    send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
+                    self._confirm_cancel()
+                    return
                 if heard.problem:
                     send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
                     publish_toast(heard.problem, level="danger", duration_s=10.0)
