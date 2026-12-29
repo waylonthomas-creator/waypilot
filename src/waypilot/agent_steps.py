@@ -6,7 +6,7 @@ import re
 import sys
 from typing import Any
 
-from waypilot import action_check, click_target, corrections, quick_commands, steps
+from waypilot import action_check, click_target, corrections, quick_commands, steps, waiting
 from waypilot.close_guard import front_window_keys
 from waypilot.desktop_ops import APP_ALIASES
 
@@ -20,6 +20,8 @@ class StepsMixin:
 
     def _quick_command(self, goal: str, log_lines: list[str]) -> str | None:
         """Carry out an exact, unambiguous command without the model. The same tools, so the same checks apply."""
+        if (wait := waiting.parse(goal)) is not None:
+            return self._wait_step(wait, log_lines)
         d = _daemon()
         volume = self._levels.confirmed_volume()
         if volume is not None and action_check.is_bare_yes(goal):
@@ -124,6 +126,8 @@ class StepsMixin:
 
     def _is_step(self, text: str) -> bool:
         """True if this part of a sentence is a complete command that needs no model."""
+        if waiting.parse(text) is not None:
+            return True
         if quick_commands.parse_level(text) or quick_commands.parse_screen(text) or quick_commands.parse_visit(text):
             return True
         if self._app(text) is not None:
@@ -139,7 +143,7 @@ class StepsMixin:
         Returns None if this is a single command, or if the model must do the rest, which is then in self._rest.
         """
         d = _daemon()
-        first, rest = steps.leading(goal, self._is_step)
+        first, rest = steps.leading(waiting.in_order(goal), self._is_step)
         early = [e for e in self._early if e["utterance"] == self._utterance] if self._utterance else []
         self._early = []
         todo = [*first, rest] if rest else first
@@ -147,6 +151,8 @@ class StepsMixin:
             return None
         finals: list[str] = []
         known_site = before = ""
+        pretended = False  # in a dry run, a wait for something that an earlier step would have caused
+        front_before: Any = None  # the window in front when a wait began
         for i, step in enumerate(todo):
             if self._stopped(not self.op.input.dry_run):
                 raise d.Cancelled
@@ -171,10 +177,22 @@ class StepsMixin:
                 step, known_site = quick_commands.search_on(step, known_site), ""
             self._new_request(step, from_voice)
             self._level_reports, self._failed = [], False
-            if before and not self._ready_for(before):
+            wait = waiting.parse(step)
+            if wait and before and self.op.input.dry_run:
+                finals.append(action_check.dry_run_answer([action_check.would_do("wait_for_text", {"text": wait.name, "gone": wait.gone})]))
+                pretended, before = True, step
+                continue
+            # Words such as "Uploading" may be gone before the screen settles.
+            at_once = wait is not None and wait.gone and click_target.parse(before) is not None
+            if before and not at_once and not self._ready_for(before):
                 finals.append(f"\"{before.strip(' .').capitalize()}\" took too long, so I did not do the rest.")
                 self._failed = True
                 break
+            if front_before is not None and self._other_window(front_before, step):
+                finals.append(f'Another window came to the front while I waited, so I have not done the rest: "{" and ".join(todo[i:]).strip(" .")}".')
+                self._failed = True
+                break
+            front_before = (d.get_active_window(), {w.get("id") for w in d.list_windows()}) if wait else None  # the steps after this one may change the window
             if quick_commands.presses_enter(following) and (words := quick_commands.typed_text(step)):
                 window = self._front()
                 if quick_commands.TERMINAL.search(str(window.get("cls") or "")):
@@ -183,7 +201,7 @@ class StepsMixin:
                     finals.append(self._ask_to_run(words, window))
                     break
             final = self._quick_command(step, log_lines)
-            if final is None and self._assumed_front is not None and (target := click_target.parse(step)) is not None and not target.opening:
+            if final is None and (pretended or self._assumed_front is not None) and (target := click_target.parse(step)) is not None and not target.opening:
                 final = action_check.dry_run_answer([f"look for what to click: {step.strip(' .')}"])  # it is not on the screen now
             if final is None:
                 final = self._click(step, log_lines)
@@ -191,7 +209,7 @@ class StepsMixin:
                 self._rest, self._done_before = " and then ".join(todo[i:]), finals
                 return None
             self._last_step = step
-            if final.endswith("?") and following:
+            if (final.endswith("?") or (wait and self._failed)) and following:
                 finals.append(f'I have not done the rest yet: "{" and ".join(todo[i + 1:]).strip(" .")}".')
             finals.append(action_check.after_others(final, step) if finals else final)
             if final.endswith("?") or self._failed:
@@ -199,6 +217,20 @@ class StepsMixin:
             self._assume_front(step)
             before = step
         return action_check.join_answers(finals)
+
+    @staticmethod
+    def _other_window(front_before: tuple[dict[str, Any], set[Any]], step: str) -> bool:
+        """Whether this step would act on a window that came to the front during a wait."""
+        d = _daemon()
+        before, known = front_before
+        now = d.get_active_window()
+        if before.get("id") is None or now.get("id") == before["id"]:
+            return False
+        if quick_commands.act_call(step, {"cls": "browser", "caption": ""}) is not None:
+            return True
+        # A new window of the same app is most likely the dialog that the user is waiting for.
+        same_app = bool(now.get("cls")) and now.get("cls") == before.get("cls") and now.get("id") not in known
+        return click_target.parse(step) is not None and not same_app
 
     def _assume_front(self, step: str) -> None:
         if not self.op.input.dry_run:

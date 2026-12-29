@@ -42,6 +42,7 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 |---|---|---|
 | 1 to 6 | | Merged into `main` (`618039f`): reliability, clicking by name, the one-bar overlay |
 | 7 | `claude/project-thread-hj6xng` | Merged into `main` (`f6d5829`). Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
+| 8 | | Merged into `main`: waiting for words on the screen (`waiting.py`) |
 
 The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. Since then PR 7 (`b4dc3e9`), also in dry run. Check the running version before assuming that a checkout change is active.
 
@@ -127,8 +128,11 @@ Logs: `~/.cache/waypilot/agent_history.log` (times and results only), `trace.log
 
 - PR 7 (`bb9ff34`, dry run, windowless): by sight 15 of 29 right, 2 wrong clicks; with Chrome tools 18 of 23, 1 wrong. In 12 synthetic sentences, steps started 0.4 to 1.5 s before the sentence ended, and none where it shouldn't.
 
+- Acting on Qwen's first tool call before its reply is complete would save 0.00 s (`scripts/measure_first_step.py`, 16 requests): the calls arrive only when the reply ends. Not built. Measure again if the model server changes.
+
 **Not measured or tested**
 
+- Waits by voice and on the owner's screens. "Tell me when the download is done", where the model picks the words, is unreliable: 1 of 5 tries on the machine was clearly wrong and 1 waited for words that never went. Naming the words works.
 - Real typing and sending, and clicking by name by voice.
 - Real typing, dragging, right-clicks, real websites and the owner's everyday apps.
 - Whether Waypilot beats a person. `waypilot race` times five tasks by hand and by voice, but needs real actions on and the owner present.
