@@ -8,11 +8,12 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from waypilot import action_check, agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
+from waypilot import action_check, agent_clicks, agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
 from waypilot.click_target import find, page_items, parse, screen_items
 from waypilot.cross_finder import find_crosses
 from waypilot.frame_finder import boxes_beside, icon_middle, is_framed
 from waypilot.reflex_engine import changed_around
+from waypilot.screen_layout import Frame, Output
 from waypilot.xdna_vision_client import ScreenElement
 
 
@@ -664,3 +665,116 @@ def test_a_dropdown_is_clicked_and_not_its_label():
     assert found.items == [items[1]] and 215 <= found.spot[0] <= 225 and 145 <= found.spot[1] <= 155
     assert find(parse("click email"), items, framed, beside).spot is None
     assert find(parse("click the notes field"), items, framed, beside).name.lower() == "notes"
+
+
+@pytest.fixture
+def tv(two_screens, monkeypatch):
+    """Chrome is active on the TV while Waypilot watches the built-in screen."""
+    outputs = [Output("eDP-1", 0, 0, 1463, 914, 1.75), Output("HDMI-A-1", 1463, 0, 3072, 1728, 1.25)]
+    watched = {"name": "eDP-1"}
+
+    def switch(query="other"):
+        other = next(o.name for o in outputs if o.name != watched["name"])
+        watched["name"] = {"external": "HDMI-A-1", "built-in": "eDP-1", "other": other}.get(query, query)
+        return {"ok": True, "watching": watched["name"]}
+
+    monkeypatch.setattr(agent_daemon, "get_outputs", lambda: outputs)
+    monkeypatch.setattr(agent_daemon, "read_stream_frame", lambda: Frame(1, 1, monitor=watched["name"]))
+    monkeypatch.setattr(agent_daemon, "find_output", lambda _frame, outs: next(o for o in outs if o.name == watched["name"]))
+    monkeypatch.setattr(agent_daemon, "is_shared", lambda _name: True)
+    monkeypatch.setattr(agent_daemon, "switch_monitor", MagicMock(side_effect=switch))
+    two_screens.windows = [
+        {"cls": "org.kde.kate", "caption": "x", "active": False, "monitor": "eDP-1"},
+        {"cls": "google-chrome", "caption": "Example - Google Chrome", "active": True, "monitor": "HDMI-A-1"},
+    ]
+    two_screens.watched = watched
+    return two_screens
+
+
+def test_click_follows_the_active_window_to_the_other_screen(tv):
+    assert tv.run_goal("click Donate", False)["final"] == 'Dry run: I would click "Donate".'
+    agent_daemon.switch_monitor.assert_called_once_with("HDMI-A-1")
+    tv.run_goal("click Donate", False)
+    agent_daemon.switch_monitor.assert_called_once()  # it is there already
+
+
+def test_scrolling_happens_on_the_users_screen(tv):
+    tv.op.input.scroll.return_value = MagicMock(action="scroll", params={}, dry_run=True)
+    assert tv.run_goal("scroll down", False)["final"] == "Dry run: I would scroll down."
+    assert tv.watched["name"] == "HDMI-A-1" and tv.op.input.frame.monitor == "HDMI-A-1"
+    tv.run_goal("switch to the built-in screen", False)
+    tv.run_goal("scroll down", False)
+    assert tv.op.input.frame.monitor == "eDP-1"
+
+
+def test_the_users_own_choice_of_a_screen_stands(tv):
+    tv.windows[0]["active"], tv.windows[1]["active"] = True, False
+    tv.run_goal("switch to the TV", False)
+    tv.cancel()  # forgets the conversation, but not the screen
+    tv.run_goal("click Donate", False)
+    assert tv.watched["name"] == "HDMI-A-1"
+    tv.windows[0]["cls"] = "org.kde.konsole"  # now they work in another window
+    tv.run_goal("click Donate", False)
+    assert tv.watched["name"] == "eDP-1"
+
+
+def test_other_screen_after_following(tv):
+    tv.windows[1]["cls"] = "org.kde.konsole"
+    offer = 'I can\'t find "gift card" on the external screen. Shall I look on the other one?'
+    assert tv.run_goal("click the gift card button", False)["final"] == offer
+    assert tv.run_goal("yes", False)["final"] == 'I can\'t find "gift card" on this screen.'
+    assert tv.watched["name"] == "eDP-1"
+
+
+@pytest.mark.parametrize("request_", ["open the doc folder", "click Donate"])
+def test_no_switch_that_the_user_would_not_expect(tv, monkeypatch, request_):
+    if request_.startswith("open"):
+        tv.windows[1]["cls"] = "org.kde.dolphin"
+        tv.script("I can't.", "I can't.")
+    else:
+        monkeypatch.setattr(agent_daemon, "is_shared", lambda _name: False)  # KDE would ask
+    tv.run_goal(request_, False)
+    agent_daemon.switch_monitor.assert_not_called()
+
+
+def test_failed_follow_clicks_nothing(tv):
+    agent_daemon.switch_monitor.side_effect = lambda _q: {"ok": False, "error": "The capture service did not switch."}
+    assert tv.run_goal("click Donate", False)["final"] == "That did not work. The capture service did not switch."
+    tv.op.click_element.assert_not_called()
+
+
+def test_shopping_is_a_name_and_not_an_icon():
+    assert [parse(f"click {n}").missing_name for n in ("shopping", "the shopping tab", "the shopping cart", "the shopping icon")] == ["shopping", "shopping", "", ""]
+    assert parse("click the one just below the search bar, it says Shopping").words == "Shopping"
+
+
+def test_a_description_after_a_miss_is_a_new_try(engine):
+    engine.windows = [{"cls": "org.kde.kate", "caption": "x", "active": True}]
+    engine.run_goal("click the gift card button", False)
+    assert engine.run_goal("Just below the search bar, it says Donate.", False)["final"] == 'Dry run: I would click "Donate".'
+    engine.script("Nothing to do.", "Nothing to do.", "Nothing to do.")
+    engine.run_goal("Just below the search bar, it says Donate.", False)
+    assert engine.op.click_element.call_count == 1  # nothing was missed this time
+
+
+@pytest.mark.parametrize("later,final", [("white", 'Dry run: I would click "Images".'), ("black", "The screen changed while I was reading it, so nothing was clicked. Please ask again.")])
+def test_small_text_on_a_4k_screen_is_read_again(engine, monkeypatch, later, final):
+    seen = []
+
+    def look(op, _region, **_k):
+        op.last_elements, op.last_image = [text(1, "Ima", 2000, 300)], Image.new("RGB", (3840, 2160), "white")
+        return "Annotated", "aW1n"
+
+    def read(_op, _img, box):
+        seen.append(box)
+        return [text(0, "Images", 2000, 300)], 1.0  # both halves see it, because they overlap
+
+    def click(element_id, **_k):
+        return {"clicked": next(e.label for e in engine.op.last_elements if e.id == element_id), "x": 1, "y": 1, "dry_run": True}
+
+    monkeypatch.setattr(agent_daemon, "_render_som_image", look)
+    monkeypatch.setattr(agent_clicks, "_detect_ocr_region", read)
+    engine.op.click_element = MagicMock(side_effect=click)
+    engine.op.capturer.capture.return_value = (Image.new("RGB", (3840, 2160), later), 1.0)
+    assert engine.run_goal("click Images", False)["final"] == final
+    assert seen == [(0, 0, 2080, 2160), (1760, 0, 3840, 2160)]

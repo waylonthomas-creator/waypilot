@@ -38,6 +38,8 @@ _ORDER = {
     "third": 2, "3rd": 2, "three": 2, "3": 2, "fourth": 3, "4th": 3, "four": 3, "4": 3, "last": -1, "bottom": -1, "lower": -1, "footer": -1,
 }
 _ORDINAL = r"first|1st|top|upper|second|2nd|third|3rd|fourth|4th|last|bottom|lower|left|right"
+_SAYS = re.compile(r"^.*\b(?:it|that|which) (?:just )?says (?P<name>.+)$", re.I)  # "just below the search bar, it says Shopping"
+_PLACE = re.compile(r"^(?:(?:no|it['’]?s|it is|just|right|directly)[\s,]+)*(?:below|under|underneath|above|over|next to|beside|near|at|in|on|to|between|left|right)\b", re.I)
 _LEADING = re.compile(rf"^(?P<where>{_ORDINAL}) (?P<name>.+)$", re.I)
 _TRAILING = re.compile(r"^(?P<name>.+?) (?:at|in|on|near) (?:the )?(?:very )?(?P<where>top|bottom|left|right|header|footer)(?: of .*)?$", re.I)
 _LOOKS = re.compile(r"^(?:(?:red|green|blue|yellow|orange|purple|pink|black|white|gr[ae]y|dark|light|big|small|little|large|round)\s+)+(?=\w)", re.I)
@@ -142,9 +144,16 @@ class Target:
 
 
     @property
+    def _maybe_an_icon(self) -> bool:
+        words = content_words(self.words)
+        if words == ["shopping"]:  # the name of a tab, but "shopping cart" and "the shopping icon" are pictures
+            return bool(re.search(r"\b(icon|logo|symbol)\b", self.words, re.I))
+        return all(_OFTEN_AN_ICON.fullmatch(w) for w in words)
+
+    @property
     def missing_name(self) -> str:
         """The name to report as not found if no text on the screen matches, or '' if only the model can judge."""
-        if not self.literal or self.opening or all(_OFTEN_AN_ICON.fullmatch(w) for w in content_words(self.words)):
+        if not self.literal or self.opening or self._maybe_an_icon:
             return ""
         name = [t.name for t in self.tries if not t.where and not t.anchor][-1]
         return "" if re.fullmatch(_KIND, name, re.I) else name
@@ -193,6 +202,8 @@ def parse(request: str) -> Target | None:
         opening = True
     how = (m.groupdict().get("how") or "").lower()
     name, on_page = m["name"].strip(" \"'"), bool(_PAGE_WORD.search(m["name"]))
+    if says := _SAYS.match(name):
+        name = says["name"].strip(" \"'“”‘’")
     if c := _CONTEXT.search(name):
         name = name[:c.start()]
     tries = () if _NO_NAME.match(name) else _tries(name)
@@ -491,6 +502,7 @@ class ClickGuard:
         self.question = ""  # to put to the user instead of a click that the model wanted
         self.page: dict[int, str] = {}
         self.page_tab: Any = None
+        self.missed = False  # the previous click request found nothing
         self._open: Found | None = None
         self._open_target: Target | None = None
 
@@ -499,7 +511,10 @@ class ClickGuard:
         self.changed()
         found, was, self._open, self._open_target = self._open, self._open_target, None, None
         answer = self._answer(request, found, was, yes) if found and was else None
-        self.target = answer or parse(request)
+        # After "I can't find it", a description such as "just below the search bar, it says Shopping" is a new try.
+        described = _PLACE.match(request.strip()) and _SAYS.match(request.strip(" .!")) if self.missed else None
+        self.missed = False
+        self.target = answer or parse(f"click {described['name']}" if described else request)
         if answer is None:
             self.said = request
 

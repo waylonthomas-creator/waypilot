@@ -57,7 +57,7 @@ pytest
 
 Waypilot watches one monitor at a time. Clicks, detection boxes and the overlay bar all go to that monitor, however each screen is scaled. If Waypilot cannot tell which monitor it is watching, it refuses to click.
 
-Say or type "switch to the other screen" to change it. The first time, KDE asks what to share: tick each monitor once (a double-click shares only that one), leave "Share full Workspace" unticked, and keep "Allow the application to do this without asking next time" ticked. Later switches then need no prompt. If you cancel the prompt, Waypilot keeps the monitor it had.
+When you ask it to click something by name or to scroll, it goes to the monitor with the window you are working in, and stays there. Say or type "switch to the other screen" to choose one yourself; it keeps to that until you work in another window. The first time, KDE asks what to share: tick each monitor once (a double-click shares only that one), leave "Share full Workspace" unticked, and keep "Allow the application to do this without asking next time" ticked. Later switches then need no prompt. If you cancel the prompt, Waypilot keeps the monitor it had.
 
 ## The bar
 
