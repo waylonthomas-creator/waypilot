@@ -183,11 +183,11 @@ class StepsMixin:
                 finals.append(f"\"{before.strip(' .').capitalize()}\" took too long, so I did not do the rest.")
                 self._failed = True
                 break
-            if front_before is not None and d.get_active_window().get("id") != front_before and quick_commands.act_call(step, {"cls": "browser", "caption": ""}):
+            if front_before is not None and self._other_window(front_before, step):
                 finals.append(f'Another window came to the front while I waited, so I have not done the rest: "{" and ".join(todo[i:]).strip(" .")}".')
                 self._failed = True
                 break
-            front_before = d.get_active_window().get("id") if wait else None  # the steps after this one may change the window
+            front_before = (d.get_active_window(), {w.get("id") for w in d.list_windows()}) if wait else None  # the steps after this one may change the window
             if quick_commands.presses_enter(following) and (words := quick_commands.typed_text(step)):
                 window = self._front()
                 if quick_commands.TERMINAL.search(str(window.get("cls") or "")):
@@ -212,6 +212,20 @@ class StepsMixin:
             self._assume_front(step)
             before = step
         return action_check.join_answers(finals)
+
+    @staticmethod
+    def _other_window(front_before: tuple[dict[str, Any], set[Any]], step: str) -> bool:
+        """Whether this step would act on a window that came to the front during a wait."""
+        d = _daemon()
+        before, known = front_before
+        now = d.get_active_window()
+        if before.get("id") is None or now.get("id") == before["id"]:
+            return False
+        if quick_commands.act_call(step, {"cls": "browser", "caption": ""}) is not None:
+            return True
+        # A new window of the same app is most likely the dialog that the user is waiting for.
+        same_app = bool(now.get("cls")) and now.get("cls") == before.get("cls") and now.get("id") not in known
+        return click_target.parse(step) is not None and not same_app
 
     def _assume_front(self, step: str) -> None:
         if not self.op.input.dry_run:

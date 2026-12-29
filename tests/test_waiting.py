@@ -82,9 +82,19 @@ def item(label, n=1, x=100):
 @pytest.mark.parametrize("name,label,there", [
     ("Uploading", "Uploading 3 files...", True), ("Connected", "Disconnected", False), ("Connected", "Not connected", False), ("complete", "Incomplete", False),
     ("Download complete", "Downloadcomplete", True), ("Downloaded", "Downloading", False), ("100%", "100%", True), ("100%", "100", False), ("save", "SAVE", True),
+    ("Connected", "Isn't connected", False), ("Connected", "Never connected", False), ("Connected", "Not yet connected", False), ("Connected", "Notyet connected", False),
+    ("Connected", "Your phone isn’t currently connected", False), ("Connected", "No device connected", False), ("Connected", "No longer connected", False),
+    ("Connected", "No errors. Connected", True), ("Connected", "Not connected before, now connected", True), ("Not connected", "Not connected", True),
+    ("Log in", "You are not log in", False), ("Save", "Not now Save", True),
 ])
 def test_words_must_really_be_there(name, label, there):
     assert waiting.shows(name, [item("File"), item(label)]) is there
+
+
+def test_a_no_in_the_box_before_counts():
+    assert not waiting.shows("Connected", [item("Not yet", 1, 100), item("connected", 2, 175)])
+    assert waiting.shows("Connected", [item("Not yet", 1, 100), item("connected", 2, 260)])
+    assert not waiting.lingers("Connected", [item("Not connected")]) and waiting.lingers("Connected", [item("Connectcd")])
 
 
 def test_words_in_two_boxes():
@@ -143,7 +153,7 @@ def engine(click_engine, monkeypatch):  # noqa: F811
 def test_wait_then_click_without_the_model(engine):
     engine.screens = [["Uploading"], ["Uploading 80%"], ["Log in"]]
     res = engine.run_goal("Click Log in when Uploading is gone", False)
-    assert res["final"] == 'Dry run: I would click "Log in". "Uploading" is gone.' and not engine.seen
+    assert res["final"] == '"Uploading" is gone. Dry run: I would click "Log in".' and not engine.seen
 
 
 def test_a_single_wait_and_one_that_ends_too_late(engine):
@@ -193,6 +203,56 @@ def test_keys_do_not_go_to_a_window_that_came_later(engine):
     engine.op.screen_map.texts = texts
     final = engine.run_goal("wait until Save appears and press enter", False)["final"]
     assert "Another window came to the front" in final and not engine.op.input.hold_key.called
+
+
+@pytest.mark.parametrize("cls,goes_on", [("org.kde.kate", False), ("google-chrome", True)])
+def test_a_click_does_not_go_to_a_window_that_came_later(engine, cls, goes_on):
+    def texts():
+        engine.front = {"id": "w2", "cls": cls, "caption": "Save", "active": True}  # a new window of the same app is its dialog
+        return [text(1, "Log in", 100, 100)]
+
+    engine.op.screen_map.texts = texts
+    final = engine.run_goal("when Log in appears, click it", False)["final"]
+    assert engine.op.click_element.called is goes_on and ("Another window came to the front" in final) is not goes_on
+
+
+def test_the_bar_says_why_a_covered_wait_goes_on(engine, monkeypatch):
+    said = []
+    monkeypatch.setattr(agent_daemon, "publish_toast", lambda message, **_k: said.append(message))
+    first, other = engine.front, {"id": "w2", "cls": "org.kde.kate", "caption": "notes", "active": True}
+    engine.windows, looks = [first, other], []
+
+    def texts():
+        looks.append(1)
+        engine.front = other if 2 < len(looks) < 6 else first
+        return [text(1, "Uploading" if len(looks) < 3 else "notes", 100, 100)]
+
+    engine.op.screen_map.texts = texts
+    assert engine.run_goal("wait until Uploading is gone", False)["final"] == '"Uploading" is gone.'
+    covered = [n for n, m in enumerate(said) if "Another window is in front" in m]
+    assert len(covered) == 1 and said[covered[0] + 1] == 'Waiting until "Uploading" is gone'
+
+
+def test_the_model_learns_that_the_words_were_there_all_along(engine):
+    engine.screens = [["movie.iso"]]
+    engine.script(("wait_for_text", {"text": "movie.iso"}), "It is there.")
+    engine.run_goal("tell me when the download is done", False)
+    assert "before the wait began" in [m["content"] for m in engine.seen[-1] if m.get("role") == "tool"][0]
+
+
+def test_nothing_is_promised_that_nobody_does(engine):
+    engine.screens = [["5 min left"], ["5 min left"], ["movie.iso"]]
+    engine.script("I'll keep watching.", ("wait_for_text", {"text": "min left", "gone": True}), "The download is done.")
+    assert engine.run_goal("tell me when the download is done", False)["final"] == "The download is done."
+    engine.script("I'll keep watching.", "I will let you know when it is done.")
+    assert engine.run_goal("tell me when the download is done", False)["final"] == action_check.CANNOT_WATCH
+
+
+@pytest.mark.parametrize("reply,promises", [
+    ("I'll keep watching.", True), ("I’ll let you know when it finishes.", True), ("I am done.", False), ("The download is done.", False), ("I'll open it.", False), ("I'm monitoring the download.", True),
+])
+def test_promises_to_watch(reply, promises):
+    assert action_check.promises_to_watch(reply) is promises
 
 
 def test_it_does_not_wait_on_the_wrong_screen(engine, monkeypatch):

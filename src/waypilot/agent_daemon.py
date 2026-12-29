@@ -142,6 +142,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
 
     _utterance = ""  # what the voice service calls the sentence that this request comes from
     _said = ""
+    _simulated = False  # whether an action of this request was only pretended
     _from_voice = _read_back = _typed = _may_run = False
     _assumed_front: dict[str, Any] | None = None
 
@@ -377,6 +378,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
         if not click_target.key(text):
             return {"ok": False, "error": "There are no words to wait for."}
         window = get_active_window().get("id")
+        covered = already = False
         last: tuple[float | None, bool] | None = None
 
         def seen() -> bool | None:
@@ -391,13 +393,25 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
             last = stamp, (waiting.lingers if gone else waiting.shows)(text, click_target.screen_items(texts, self._said))
             return last[1]
 
+        def say(message: str) -> None:
+            publish_toast(message, duration_s=limit_s, dry_run=self.op.input.dry_run)
+
         def sure() -> bool:
             """The window that was in front is still in front, or was closed. Otherwise something may cover the words."""
-            if not gone or window is None or get_active_window().get("id") == window:
-                return True
-            return all(w.get("id") != window for w in list_windows())
+            nonlocal covered
+            was = covered
+            covered = gone and window is not None and get_active_window().get("id") != window and any(w.get("id") == window for w in list_windows())
+            if covered and not was:
+                say(f'Another window is in front, so I can\'t tell whether "{text}" is gone')
+            elif was and not covered:
+                say(waiting_for)
+            return not covered
 
         started = time.monotonic()
+        waiting_for = action_check.step_text("wait_for_text", {"text": text, "gone": gone})
+        say(waiting_for)  # for as long as the wait can last
+        if not gone:
+            already = bool(seen())
         if self._works_elsewhere() and not seen():
             return {"ok": False, "error": f'The window in front is on the other screen, and I don\'t see "{text}" on this one. Say "switch to the other monitor" first.'}
         how = waiting.watch(seen, gone, limit_s, lambda: self._stopped(not self.op.input.dry_run), sure)
@@ -406,7 +420,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
         if how == "stopped":
             raise Cancelled
         if how == "yes":
-            return {"ok": True, "waited_s": round(waited, 1)}
+            return {"ok": True, "waited_s": round(waited, 1), **({"already_there": True} if already else {})}
         why = {
             "never": f'I never saw "{text}" on this screen, so I can\'t tell whether it is gone.',
             "blind": "I can't see the screen at the moment.",
@@ -571,6 +585,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
         failed = '"error"' in result[:200] and name != "browser_get_elements"
         if name in ("paste_text", "type_text") and not failed:
             self._typed = True
+        self._simulated = self._simulated or '"dry_run": true' in result
         if name in ("see_screen", "zoom_region", "get_screen_state") and not failed:
             self._clicks.saw_screen()
         elif name == "wait_for_text":
@@ -631,9 +646,12 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
 
         if name == "wait_for_text":
             limit = min(waiting.LIMIT_S, max(1.0, float(args.get("timeout_s") or 120.0)))
-            if self.op.input.dry_run and not args.get("asked"):
+            if self._simulated and not args.get("asked"):
                 limit = min(limit, DRY_WAIT_S)  # the model's earlier steps did not happen, so it may wait in vain
-            return json.dumps(self._wait_for_text(str(args["text"]), _to_bool(args.get("gone")), limit)), None
+            done = self._wait_for_text(str(args["text"]), _to_bool(args.get("gone")), limit)
+            if done.get("already_there") and not args.get("asked"):
+                done["note"] = action_check.ALREADY_THERE
+            return json.dumps(done), None
 
         if name == "zoom_region":
             summary, b64 = _render_zoom_image(
@@ -1087,6 +1105,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                 self._confirmed_run, self._to_run, self._run_question = self._to_run, None, ""
                 self._read_back = self._typed = self._may_run = False
                 self._assumed_front, self._rest, self._done_before = None, "", []
+                self._simulated = False
                 if execute:
                     self._hands.watch()
                 if not self._last_step and not self._was_question and corrections.needs_context(goal):
@@ -1165,6 +1184,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                     log_lines.append(f"  {cp}")
 
                 final_txt = ""
+                promised = False
                 for turn in range(1, turns_limit + 1):
                     if self._stopped(execute):
                         raise Cancelled
@@ -1185,6 +1205,16 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                         if not final_txt:
                             log_lines.append(f"[Turn {turn} | {llm_ms} ms] empty reply")
                             raise RuntimeError("the model gave no answer. Please try again.")
+                        if action_check.promises_to_watch(final_txt):
+                            if not promised and turn < turns_limit:
+                                promised = True
+                                log_lines.append(f"[Turn {turn} | {llm_ms} ms] promised to watch: {final_txt}")
+                                self.messages[-1] = {"role": "user", "content": action_check.NOT_WATCHING}
+                                final_txt = ""
+                                continue
+                            final_txt = action_check.CANNOT_WATCH
+                            self.messages[-1] = {"role": "assistant", "content": final_txt}
+                            break
                         if not acted and not wants_action and action_check.claims_action(goal, final_txt, tools_used > 0):
                             self._was_action = wants_action = True
                         if wants_action and not acted:
