@@ -2,7 +2,7 @@
 
 ## Shared handoff for Claude, Codex and Antigravity
 
-Multiple agents may work on Waypilot. Before starting, read this file on the latest shared branch, check the owner's current request, and inspect `git status -sb`, `git worktree list`, open PRs and recent commits. If this file is missing on an older checkout, read it from the PR 7 head with `git show origin/claude/project-thread-hj6xng:AGENTS.md` after fetching.
+Multiple agents may work on Waypilot. Before starting, read this file on the latest shared branch, check the owner's current request, and inspect `git status -sb`, `git worktree list`, open PRs and recent commits. If this file is missing on an older checkout, read it with `git show origin/main:AGENTS.md` after fetching.
 
 - **Check who is working on what first.** The list is [issue #9](https://github.com/waylonthomas-creator/waypilot/issues/9): each comment there is one piece of work in progress. Add yours before you change anything, and delete it when you finish. If someone has listed a file that you need, ask the owner, except for small changes to `AGENTS.md`, `README.md` or `cli.py`: whoever merges second combines those. If you cannot read or write the issue, tell the owner before you start.
 - **Work on your own branch, in your own folder.** Use `claude/...`, `codex/...` or `antigravity/...`, started from the newest `main`. Changes go back through a pull request; nobody pushes straight to `main`. The `waypilot` folder on the machine is the installed app, so nobody edits code there. The issue lists the folders and the commands.
@@ -41,9 +41,9 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 | PR | Branch | State |
 |---|---|---|
 | 1 to 6 | | Merged into `main` (`618039f`): reliability, clicking by name, the one-bar overlay |
-| 7 | `claude/project-thread-hj6xng` | Open against `main`. Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
+| 7 | `claude/project-thread-hj6xng` | Merged into `main` (`f6d5829`). Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
 
-The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. PR 7 was tested there only in a separate worktree. Check the running version before assuming that a checkout change is active.
+The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. Since then PR 7 (`b4dc3e9`), also in dry run. Check the running version before assuming that a checkout change is active.
 
 ## How it fits together
 
@@ -129,7 +129,7 @@ Logs: `~/.cache/waypilot/agent_history.log` (times and results only), `trace.log
 
 **Not measured or tested**
 
-- PR 7 with real speech and live desktop services.
+- Real typing and sending, and clicking by name by voice.
 - Real typing, dragging, right-clicks, real websites and the owner's everyday apps.
 - Whether Waypilot beats a person. `waypilot race` times five tasks by hand and by voice, but needs real actions on and the owner present.
 
