@@ -54,7 +54,7 @@ from waypilot.control_bus import (
     set_emergency_stop,
 )
 from waypilot.ring_buffer import DebugRingBuffer
-from waypilot import listen_ahead, sending, timeline, trace
+from waypilot import action_check, corrections, listen_ahead, sending, timeline, trace
 from waypilot.typed_command import spawn_ask
 from waypilot.voice_asr import LocalVoiceASR, PushToTalkRecorder
 
@@ -201,7 +201,8 @@ class SkydiveHotkeyDaemon:
         publish_toast(f"{source_label}: {goal}", duration_s=30.0, dry_run=not execute)
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
         if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice, "utterance": utterance}, timeout_s=1.0, wait_reply=False) is not None:
-            if from_voice and sending.sends(goal):
+            # A correction or a yes can stand for an earlier "type ... and press enter", which only the assistant remembers.
+            if from_voice and (sending.sends(goal) or corrections.is_correction(goal) or action_check.is_bare_yes(goal)):
                 threading.Thread(target=self._listen_for_cancel, daemon=True).start()
             return
         spawn_ask(goal, execute)
@@ -331,8 +332,8 @@ class SkydiveHotkeyDaemon:
             self._stop_ptt_and_transcribe()
 
     @staticmethod
-    def _confirm_cancel() -> None:
-        publish_toast("Cancelled. Nothing was typed.", level="ok", duration_s=4.0)
+    def _confirm_cancel(more: str = "") -> None:
+        publish_toast(f"Cancelled. Nothing was typed.{more}", level="ok", duration_s=4.0)
 
     def _check_talk_key(self, idle: bool) -> None:
         """Never leave the microphone on because the release of the key got lost."""
@@ -379,10 +380,10 @@ class SkydiveHotkeyDaemon:
                 timeline.note(utterance, "first_word", at=let_go + TAIL_S - heard.seconds + heard.speech_start)
                 timeline.note(utterance, "let_go", at=let_go)
                 timeline.note(utterance, "heard")
-                if cancelled and (sending.only_cancels(heard.text) or heard.problem and len(heard.text.split()) <= 3):
+                if cancelled and ((again := sending.only_cancels(heard.text)) or heard.problem and len(heard.text.split()) <= 3):
                     # Pressing the key has cancelled it already, so there is nothing to repeat.
                     send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
-                    self._confirm_cancel()
+                    self._confirm_cancel("" if again else " I didn't catch the rest.")
                     return
                 if heard.problem:
                     send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)

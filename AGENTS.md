@@ -15,9 +15,9 @@ Multiple agents may work on Waypilot. Before starting, read this file on the lat
 - **Why** — The owner tried PR 7 by voice in dry run (`ca3c658`). Early starts and the terminal question worked. The faults they met are fixed here.
 - **Requests** — "Search lo-fi music" works without "for". "No, I'm at Firefox" after an app command is read as "No, I meant Firefox".
 - **Answers** — After steps that worked, the answer names the step that did not (`action_check.after_others`). Links are spoken as the site's name, and apps are called by name (`desktop_ops.app_name`), not by window class.
-- **Countdown** (`sending.py`, `_count_down`) — It names the window that gets the text. The talk key confirms "Cancelled", and an unclear word or "cancel" after it no longer leads to "please repeat". Any overheard words that are no cancel, even "yes", lead to "Shall I send it?". In steady noise it looks for words 0.5 s after the time is up instead of waiting for a pause, so about 2.7 s instead of 4.5 s by calculation.
+- **Countdown** (`sending.py`, `_count_down`) — It names the window that gets the text. The talk key confirms "Cancelled", and an unclear word or "cancel" after it no longer leads to "please repeat". Any overheard words that are no cancel, even "yes", lead to "Shall I send it?". In steady noise it looks for words 0.7 s after the time is up instead of waiting for a pause: about 3.0 s instead of 4.5 s. A spoken correction of a cancelled request gets a microphone for its countdown too.
 - **Trace** — With `waypilot trace on`, it records what the countdown heard and how it ended.
-- **Checks** — Unit tests in the cloud. **Not tested:** this version on the machine, a spoken "cancel" with a real microphone, Esc, a click by name by voice.
+- **Checks** — Unit tests in the cloud. `ab9fbf6` on the machine with synthetic voices: no cancel begun in time was missed (102 of 102), and nothing was sent over a TV (0 of 64). **Not tested:** the small changes after it on the machine, a spoken "cancel" with a real microphone, Esc, a click by name by voice.
 - **Before that** — Antigravity split `agent_daemon.py` into `tool_schemas.py`, `agent_clicks.py`, `agent_steps.py` and `agent_ipc.py` (`8413e45`). Codex's `codex/speaker-preview` is paused and touches `hotkey_daemon.py`.
 - **Next decision** — Test this commit on the machine, let the owner retry those three things, then merge PR 7, then PR 8.
 
@@ -44,8 +44,8 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 | PR | Branch | State |
 |---|---|---|
 | 1 to 6 | | Merged into `main` (`618039f`): reliability, clicking by name, the one-bar overlay |
-| 8 | `claude/project-thread-48e8ms` | On top of PR 7: waiting for words on the screen (`waiting.py`) |
-| 7 | `claude/project-thread-hj6xng` | Open against `main`. Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
+| 7 | | Merged into `main` (`f6d5829`): acts while talking, several steps per sentence, corrections, countdown before sending, live screen map, and Codex's privacy and continuous preview work |
+| 8 | `claude/project-thread-48e8ms` | Waiting for words on the screen (`waiting.py`) |
 
 The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. PR 7 was tested there only in a separate worktree. Check the running version before assuming that a checkout change is active.
 
