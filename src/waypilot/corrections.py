@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import re
 
+from waypilot.desktop_ops import APP_ALIASES, _scan_desktop_entries
+from waypilot.quick_commands import find_app
+
 _NO = r"(?:(?:no|nope|wait|sorry|oops|actually|not (?:that|this)(?: one)?)\b[\s,.!]*)"
 _MEANT = r"(?:(?:i|we) (?:meant|said|want(?:ed)?)(?: to)?|make (?:it|that)|(?:it )?should be|rather)\s+"
 # "No, I meant Firefox" can be written "No, I'm at Firefox". Without the "no", or before a place, it means what it says.
 _MISHEARD = r"i(?:['’]?m (?:at|ad)| met| mean)\s+(?!(?:home|work|school|lunch|the|my|your|his|her|our|their|bed|here|there|not)\b)"
-_FIX = re.compile(rf"^\W*(?:{_NO}*{_MEANT}|{_NO}*(?:no|nope)\b[\s,.!]*{_NO}*{_MISHEARD}|(?:no|nope)\b[\s,.!]*{_NO}*)(?P<what>.+?)\W*$", re.I)
+_FIX = re.compile(rf"^\W*(?:{_NO}*{_MEANT}|{_NO}*(?:no|nope)\b[\s,.!]*{_NO}*(?P<misheard>{_MISHEARD})|(?:no|nope)\b[\s,.!]*{_NO}*)(?P<what>.+?)\W*$", re.I)
 _NOT_A_NAME = re.compile(r"^(?:it|its|it's|that|that's|thats|this|i|i'm|you|we|he|she|they|there|is|was|yes|ok|okay|fine|good|great|thanks?|thank|nothing|"
                          r"never|problem|way|idea|more|need|worries|not|please|why|what|how|when|who|a|an)\b", re.I)
 _MARKED = re.compile(rf"\b{_MEANT}", re.I)
@@ -31,16 +34,23 @@ def other_one(request: str) -> bool:
     return bool(_OTHER.match(request))
 
 
+def _fix(request: str) -> re.Match[str] | None:
+    m = _FIX.match(request)
+    if m and m["misheard"] and not find_app(re.sub(r"[\s.,!?]+$", "", m["what"]).lower(), APP_ALIASES, _scan_desktop_entries):
+        return None  # "no, I'm at dinner"
+    return m
+
+
 def is_correction(request: str) -> bool:
     """True for anything that may stand for a corrected earlier command."""
-    return not other_one(request) and bool(_FIX.match(request.strip()) or _NOT_BUT.match(request))
+    return not other_one(request) and bool(_fix(request.strip()) or _NOT_BUT.match(request))
 
 
 def needs_context(request: str) -> bool:
     """A correction with no standalone action should never guess a subject after reset."""
     if other_one(request):
         return True
-    match = _FIX.match(request.strip().rstrip(".,!?"))
+    match = _fix(request.strip().rstrip(".,!?"))
     if not match:
         return False
     what = match["what"].strip()
@@ -52,7 +62,7 @@ def rewrite(request: str, last: str) -> str:
     text = request.strip()
     if other_one(text):
         return ""
-    if not last or (m := _FIX.match(text)) is None:
+    if not last or (m := _fix(text)) is None:
         m = _NOT_BUT.match(text) if last else None
         if m is None or m["wrong"].lower() not in last.lower():
             return ""

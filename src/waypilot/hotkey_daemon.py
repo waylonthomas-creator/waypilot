@@ -199,6 +199,8 @@ class SkydiveHotkeyDaemon:
             return
         execute = _want_live_execute()
         publish_toast(f"{source_label}: {goal}", duration_s=30.0, dry_run=not execute)
+        if from_voice:
+            self._cancel_listener = None  # an older one must not take the countdown of this request
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
         if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice, "utterance": utterance}, timeout_s=1.0, wait_reply=False) is not None:
             # A correction or a yes can stand for an earlier "type ... and press enter", which only the assistant remembers.
