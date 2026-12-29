@@ -116,10 +116,13 @@ SITES = {
 }
 _SITE = "|".join(SITES)
 _GO = re.compile(rf"(?:open|go to|visit|load|take me to|bring up)(?: up)? (?:the )?(?:(?P<domain>{_DOMAIN})|(?P<site>{_SITE})(?: website| site)?)")
+# "Search lo-fi music" is as clear as "search for lo-fi music", unless the words name a place or a thing on the screen.
+_FOR = (rf"(?:for |(?!(?:for|the|this|that|these|my|our|all|in|on|through|inside|within|it|here|again|online|{_SITE})\b"
+        r"|(?:bar|box|button|field|icon|results?|settings|engine|menu|page|tab)$|.* for ))")
 _SEARCH = [re.compile(p) for p in (
     rf"search (?:on )?(?P<site>{_SITE}|the web|the internet|online) for (?P<what>.+)",
-    rf"search for (?P<what>.+?) (?:on|in|with) (?P<site>{_SITE}|the web|the internet)",
-    r"search for (?P<what>.+)",
+    rf"search {_FOR}(?P<what>.+?) (?:on|in|with) (?P<site>{_SITE}|the web|the internet)",
+    rf"search {_FOR}(?P<what>.+)",
     r"google (?P<what>(?!maps\b).+)",
 )]
 _ELSEWHERE = re.compile(r"\b(?:in|on|inside|within) (?:this|that|the|my|here)\b|\b(?:it|this|that)$|\b(?:files?|folders?|emails?|messages?)\b")
