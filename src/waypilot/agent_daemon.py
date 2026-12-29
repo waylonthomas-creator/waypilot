@@ -415,8 +415,11 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
         say(waiting_for)  # for as long as the wait can last
         if not gone:
             already = bool(seen())
-        if self._works_elsewhere() and not seen():
-            return {"ok": False, "error": f'The window in front is on the other screen, and I don\'t see "{text}" on this one. Say "switch to the other monitor" first.'}
+        if self._screens.may_offer() and not seen():  # the words are not here, so look where the user works
+            if problem := self._follow_user([]):
+                return {"ok": False, "error": problem}
+            last = None  # that was perhaps another screen
+            already = not gone and bool(seen())
         how = waiting.watch(seen, gone, limit_s, lambda: self._stopped(not self.op.input.dry_run), sure)
         waited = time.monotonic() - started
         self._deadline += waited
@@ -430,15 +433,6 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
             "late": f'I stopped waiting: after {_spoken_time(limit_s)}, "{text}" {"is still on the screen" if gone else "has not appeared"}.',
         }[how]
         return {"ok": False, "error": why}
-
-    @staticmethod
-    def _works_elsewhere() -> bool:
-        """Whether the active window is on a screen that Waypilot is not looking at."""
-        outputs = get_outputs()
-        frame = read_stream_frame() if len(outputs) > 1 else None
-        watched = find_output(frame, outputs) if frame else None
-        active = next((w for w in list_windows() if w.get("active")), {}) if watched else {}
-        return bool(active.get("monitor")) and watched is not None and active["monitor"] != watched.name
 
     def _wait_step(self, wait: waiting.Wait, log_lines: list[str]) -> str:
         """Carry out "wait until Save appears" and word the answer."""
