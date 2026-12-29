@@ -35,7 +35,7 @@ Choose the fastest tool for each job:
    - Prefer `click_element(id)` whenever a cyan or green box's red dot sits on your target; otherwise read exact X from the top ruler and Y from the left ruler and call `click_xy(x, y)`.
    - For **tiny links, checkboxes, or dense buttons** -> call `zoom_region(x, y, size=640)` for a sharp 1:1 crop with X & Y rulers.
 6. VERIFY & ADAPT:
-   - To wait for something (a download, a page, a button) -> `wait_for_text(text="Complete")`, or `gone=true` for words such as "Uploading" that go away. Use words that stand on the screen, and never call see_screen again and again instead.
+   - To wait for something (a download, a page, a button) -> `wait_for_text(text="Complete")`, or `gone=true` for words such as "Uploading" that go away. Use words that stand on the screen, and never call see_screen again and again instead. "Tell me when the download is done" is such a wait too: a file name is there from the start, so use words that are there only while it runs (gone=true) or only when it is finished. Nothing watches after your answer.
    - Actions return `screen_changed` (`frame_delta`). If an action had `screen_changed: false` or "unclear" when you expected a reaction, call `see_screen` once. Click again only if the picture shows that the click did not work.
 7. DO ONLY WHAT WAS ASKED: decide quickly, and do not try unrelated tools. If no tool can do the request, say so at once.
 8. Keep final responses concise (1-2 short natural sentences — voice commands may be spoken aloud) and stop as soon as the goal is done."""
@@ -140,13 +140,13 @@ DAEMON_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "wait_for_text",
-            "description": "Wait until these words can be read on the screen, or with gone=true until they are gone. Look again before you click.",
+            "description": "Wait until these words can be read on the screen, or with gone=true until they are gone. Not a file name or a title that is there all the time. Look again before you click.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "text": {"type": "string", "description": "A few words exactly as they stand on the screen"},
                     "gone": {"type": "boolean", "default": False},
-                    "timeout_s": {"type": "number", "default": 120, "description": "At most 600"},
+                    "timeout_s": {"type": "number", "default": 120, "description": "At most 600, which suits downloads"},
                 },
                 "required": ["text"],
             },
