@@ -276,6 +276,9 @@ def _capture_clean_frame(op: ThreeSpeedOperator) -> tuple[Image.Image, float]:
     return op.capturer.capture(active_window=False)
 
 
+OCR_WIDTH = 1920  # wider pictures are made this wide before reading; small text is unreadable below it
+
+
 def _detect_ocr_region(
     op: ThreeSpeedOperator,
     img: Image.Image,
@@ -291,9 +294,8 @@ def _detect_ocr_region(
     cx1, cy1, cx2, cy2 = crop_box
     sub = img.crop(crop_box).convert("RGB")
     sw, sh = sub.size
-    max_w = 1920  # small text is unreadable below this
-    if (wide := img.width if like_full else sw) > max_w:
-        scale = max_w / wide
+    if (wide := img.width if like_full else sw) > OCR_WIDTH:
+        scale = OCR_WIDTH / wide
         ocr_img = sub.resize((max(1, round(sw * scale)), max(1, round(sh * scale))), Image.Resampling.BILINEAR)
         inv = 1.0 / scale
     else:

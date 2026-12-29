@@ -75,7 +75,7 @@ from waypilot.hands import Hands
 from waypilot.level_guard import LevelGuard
 from waypilot.private_files import private_stream, private_text
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
-from waypilot.monitors import switch_monitor
+from waypilot.monitors import is_built_in, is_shared, switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool, make_screen_map
 from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
 from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
@@ -139,6 +139,9 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
     _said = ""
     _from_voice = _read_back = _typed = _may_run = False
     _assumed_front: dict[str, Any] | None = None
+    # The window that was active when the user chose a screen: (class, monitor). Kept when the conversation is
+    # forgotten, because the choice of screen is kept as well.
+    _chosen_over: tuple[str, str] | None = None
 
     def __init__(self) -> None:
         self.cfg = load_config()
@@ -530,6 +533,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
             res = switch_monitor(target)
             if res.get("ok"):
                 self._screens.record_switch()
+                self._chosen_over = self._active_place()
             return json.dumps(res), None
 
         if name == "set_level":
@@ -1042,6 +1046,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                     if self._before_question is not None:
                         self.messages = list(self._before_question)
                     if res.get("ok"):
+                        self._chosen_over = self._active_place()
                         # Now do what was asked for before the question, on the other screen.
                         goal = self._said = earlier
                         self._was_action = self._was_question = False
