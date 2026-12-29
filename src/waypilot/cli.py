@@ -70,12 +70,28 @@ def cmd_mode(args: argparse.Namespace) -> int:
     return _run_script("npu_mode.sh", args.target, *extra)
 
 
+def cmd_trace(args: argparse.Namespace) -> int:
+    from waypilot import trace
+
+    if args.what in ("on", "off"):
+        trace.switch(args.what == "on")
+    elif args.what == "clear":
+        trace.clear()
+    print(f"Tracing is {'ON: everything you say and Waypilot does is written down' if trace.is_on() else 'off'} ({trace.FILE})")
+    if not trace.is_on() and trace.FILE.exists():
+        print("An earlier trace is still there. Delete it with: waypilot trace clear")
+    return 0
+
+
 def cmd_status(_args: argparse.Namespace) -> int:
     cfg = load_config()
+    from waypilot import trace
     from waypilot.desktop_game_mcp import npu_status
 
     print(f"Waypilot v{__version__} | config={CONFIG_PATH}")
     print(f"LLM: {cfg.llm.model} ({cfg.llm.api_url})")
+    if trace.is_on():
+        print("Tracing: ON (turn it off with: waypilot trace off)")
     print(f"Voice TTS: {cfg.voice.tts_voice} (on_voice={cfg.voice.tts_on_voice}, always={cfg.voice.tts_always})")
     print()
     _run_script("npu_mode.sh", "status")
@@ -104,6 +120,10 @@ def cmd_status(_args: argparse.Namespace) -> int:
 def cmd_ask(args: argparse.Namespace) -> int:
     from waypilot.agent_daemon import send_daemon_request
 
+    if args.goal == "-":
+        args.goal = sys.stdin.buffer.read().decode("utf-8")
+        if not args.goal.strip():
+            return 1
     args.execute = _resolve_execute(args.execute)
     if not args.no_daemon and not args.model:
         res = send_daemon_request(
@@ -248,8 +268,15 @@ def cmd_memory(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_race(_args: argparse.Namespace) -> int:
+    from waypilot.race import main as race
+
+    return race()
+
+
 def cmd_say(args: argparse.Namespace) -> int:
     import subprocess as sp
+    from waypilot.control_bus import speech_playback
     from waypilot.voice_tts import SHM_WAV, LocalVoiceTTS
 
     cfg = load_config()
@@ -262,7 +289,8 @@ def cmd_say(args: argparse.Namespace) -> int:
     if not args.no_play:
         cmd = tts._player_cmd(SHM_WAV)
         if cmd:
-            sp.run(cmd, check=False)
+            with speech_playback():
+                sp.run(cmd, check=False)
     return 0
 
 
@@ -341,13 +369,17 @@ def main() -> None:
     p_status = sub.add_parser("status", help="Show NPU, Wayland services, and Loom status")
     p_status.set_defaults(func=cmd_status)
 
+    p_trace = sub.add_parser("trace", help="Write down what is heard and done, for testing (off by default)")
+    p_trace.add_argument("what", nargs="?", choices=["on", "off", "clear", "status"], default="status")
+    p_trace.set_defaults(func=cmd_trace)
+
     p_mode = sub.add_parser("mode", help="Switch exclusive /dev/accel/accel0 NPU mode")
     p_mode.add_argument("target", choices=["status", "option-a", "option-b", "loom", "off"])
     p_mode.add_argument("model", nargs="?", default=None)
     p_mode.set_defaults(func=cmd_mode)
 
     p_ask = sub.add_parser("ask", help="Send a command to Waypilot (uses warm agentd daemon if running)")
-    p_ask.add_argument("goal", help="Instruction (e.g. 'Open Chrome')")
+    p_ask.add_argument("goal", help="Instruction or - to read UTF-8 text from stdin")
     p_ask.add_argument("--execute", action="store_true", help="Enable live /dev/uinput clicks/keys (default: dry-run)")
     p_ask.add_argument("--max-turns", type=int, default=None)
     p_ask.add_argument("--model", default=None)
@@ -397,6 +429,9 @@ def main() -> None:
     p_mem_del = mem_sub.add_parser("forget", help="Forget a key")
     p_mem_del.add_argument("key")
     p_mem.set_defaults(func=cmd_memory)
+
+    p_race = sub.add_parser("race", help="Time the same everyday tasks by hand and by voice")
+    p_race.set_defaults(func=cmd_race)
 
     p_say = sub.add_parser("say", help="Test local CPU Piper TTS spoken voice reply")
     p_say.add_argument("text")

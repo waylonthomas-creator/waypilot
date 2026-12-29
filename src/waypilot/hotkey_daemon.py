@@ -21,19 +21,17 @@ Hotkeys (macOS ⌃⌥ = physical Left Ctrl + Left Win):
   Hold ⌃⌥V     -> PUSH-TO-TALK voice control (~160 ms local Zen 5 Whisper -> Qwen4)
   ⌃⌥Esc        -> INSTANT EMERGENCY STOP (blocks all agent uinput in <1 ms)
   ⌃⌥U          -> RESUME operator (clears emergency stop)
-  ⌃⌥B          -> BOOKMARK last 45s of live PipeWire frames + inputs to repro_bundles/
+  ⌃⌥B          -> BOOKMARK last 45s of live PipeWire frames to repro_bundles/
   ⌃⌥N          -> TOGGLE NPU mode (Option B OmniParser <-> Option A FastFlowLM)
 """
 from __future__ import annotations
 
-import os
 import selectors
 import shutil
 import signal
 import subprocess
 import threading
 import time
-from collections import deque
 from pathlib import Path
 
 import evdev
@@ -43,7 +41,9 @@ from waypilot.agent_daemon import send_daemon_request
 from waypilot.bar_view import LISTENING
 from waypilot.capture import ScreenCapturer, compute_frame_delta
 from waypilot.config import live_execution_allowed, load_config
+from waypilot.continuous_voice import Listener, Segmenter, record_raw
 from waypilot.control_bus import (
+    cancel_countdown,
     clear_typing_request,
     is_dev_overlay_enabled,
     is_emergency_stopped,
@@ -54,13 +54,14 @@ from waypilot.control_bus import (
     set_emergency_stop,
 )
 from waypilot.ring_buffer import DebugRingBuffer
+from waypilot import action_check, corrections, listen_ahead, sending, timeline, trace
+from waypilot.typed_command import spawn_ask
 from waypilot.voice_asr import LocalVoiceASR, PushToTalkRecorder
 
 _CFG = load_config()
 ROOT = _CFG.paths.project_root
 REPRO_ROOT = _CFG.paths.repro_dir
 NPU_MODE_SCRIPT = ROOT / "scripts" / "npu_mode.sh"
-WAYPILOT_BIN = ROOT / ".venv" / "bin" / "waypilot"
 EXEC_PREF_FILE = Path.home() / ".cache" / "waypilot" / "exec_mode"
 
 # Toshy macOS Control (⌃ = physical Left Ctrl -> KEY_LEFTMETA in GUI, KEY_LEFTCTRL in Terminals)
@@ -73,6 +74,7 @@ MAC_CMD_CODES = {e.KEY_RIGHTCTRL}
 COPILOT_KEY = e.KEY_F23
 TAP_MAX_S = 0.3  # a shorter press of the Copilot key is a tap
 MAX_RECORDING_S = 60.0
+TAIL_S = 0.25
 TALK_KEY_NAMES = {COPILOT_KEY: "the Copilot key", e.KEY_V: "V"}
 
 
@@ -100,7 +102,6 @@ class SkydiveHotkeyDaemon:
         self.ring_fps = ring_fps
         self.ring = DebugRingBuffer(max_seconds=45.0, max_entries=120, jpeg_quality=65)
         self.ring_lock = threading.Lock()
-        self.recent_keys: deque[dict] = deque(maxlen=200)
         self.stop_event = threading.Event()
         self.pressed: set[int] = set()
         self._last_trigger: dict[str, float] = {}
@@ -111,7 +112,11 @@ class SkydiveHotkeyDaemon:
             cpu_threads=_CFG.voice.cpu_threads,
             vocabulary=_CFG.voice.vocabulary,
         )
+        self.listener: Listener | None = None
+        self._ptt_closing = threading.Event()
+        self._cancel_listener: threading.Thread | None = None
         self._ptt_active = False
+        self._ptt_cancelled = False  # pressing the key ended a countdown
         self._ptt_key = e.KEY_V  # the key being held, the keyboard it is on, and when it went down
         self._ptt_device: evdev.InputDevice | None = None
         self._ptt_pressed_at = 0.0  # event time
@@ -136,7 +141,7 @@ class SkydiveHotkeyDaemon:
             t0 = time.monotonic()
             stamp = cap.frame_stamp()
             # A still screen adds nothing to the history, so do not load and compress it again.
-            unchanged = stamp is not None and stamp == last_stamp and not self.recent_keys
+            unchanged = stamp is not None and stamp == last_stamp
             pw = None if unchanged else cap._try_pipewire_shm()
             if pw is not None:
                 last_stamp = stamp
@@ -144,13 +149,10 @@ class SkydiveHotkeyDaemon:
                 delta = compute_frame_delta(prev_img, img)
                 prev_img = img
                 with self.ring_lock:
-                    keys_snap = list(self.recent_keys)
-                    self.recent_keys.clear()
                     self.ring.record(
                         image=img,
                         elements=[],
                         frame_delta=delta,
-                        action={"physical_keys": keys_snap} if keys_snap else None,
                         note="bg_pipewire",
                     )
 
@@ -191,26 +193,52 @@ class SkydiveHotkeyDaemon:
 
         threading.Timer(1.5, _check).start()
 
-    def _dispatch_qwen4(self, goal: str, source_label: str, from_voice: bool = False) -> None:
+    def _dispatch_qwen4(self, goal: str, source_label: str, from_voice: bool = False, utterance: str = "") -> None:
         if is_emergency_stopped():
             publish_toast("Waypilot is stopped. Press Left Ctrl + Left Win + U to resume.", level="danger", duration_s=3.5)
             return
         execute = _want_live_execute()
         publish_toast(f"{source_label}: {goal}", duration_s=30.0, dry_run=not execute)
         # Fast path: warm persistent waypilot-agentd (<2 ms dispatch, warm KV cache, interrupts prior task)
-        if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice}, timeout_s=1.0, wait_reply=False) is not None:
+        if send_daemon_request({"cmd": "ask", "goal": goal, "execute": execute, "from_voice": from_voice, "utterance": utterance}, timeout_s=1.0, wait_reply=False) is not None:
+            # A correction or a yes can stand for an earlier "type ... and press enter", which only the assistant remembers.
+            if from_voice and (sending.sends(goal) or corrections.is_correction(goal) or action_check.is_bare_yes(goal)):
+                threading.Thread(target=self._listen_for_cancel, daemon=True).start()
             return
-        cmd = [str(WAYPILOT_BIN), "ask", goal]
-        if execute:
-            cmd.insert(2, "--execute")
-        log_file = Path.home() / ".cache" / "waypilot" / "last_agent_run.log"
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_file, "wb") as lf:
-            subprocess.Popen(cmd, env=os.environ.copy(), stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+        spawn_ask(goal, execute)
+
+    def _listen_for_cancel(self) -> None:
+        """The assistant is about to show a countdown. Until it ends, a spoken "cancel" stops it without any key."""
+        limit = time.monotonic() + _CFG.llm.max_seconds
+        self._cancel_listener = mine = threading.current_thread()  # a newer request replaces an older one
+        try:
+            sending.listen_for_cancel(
+                self.asr, lambda: record_raw(_CFG.voice.mic_target), Segmenter,
+                lambda: self._cancel_listener is mine and time.monotonic() < limit and not self._ptt_active and not is_emergency_stopped(),
+            )
+        except Exception as ex:
+            print(f"[hotkeys] cannot listen for a cancel: {type(ex).__name__}", flush=True)
+
+    def _listening(self) -> bool:
+        return self.listener is not None and self.listener.thread.is_alive()
+
+    def _stop_listening(self) -> None:
+        if self.listener is not None:
+            self.listener.stop.set()
+
+    def _toggle_listening(self) -> None:
+        if self._listening():
+            self._stop_listening()
+        elif self._ptt_active or self._ptt_closing.is_set():
+            publish_toast("Finish push-to-talk before starting voice preview.", duration_s=2.0)
+        elif not is_emergency_stopped():
+            self.listener = Listener(self.asr, _CFG.voice.mic_target)
+            self.listener.thread.start()
 
     def _start_ptt(self, key: int = e.KEY_V, device: evdev.InputDevice | None = None, pressed_at: float = 0.0) -> None:
-        if self._ptt_active:
+        if self._ptt_active or self._listening():
             return
+        self._ptt_cancelled = cancel_countdown("talk")  # the user has something to say about it
         self._ptt_active = True
         self._ptt_key, self._ptt_device, self._ptt_pressed_at = key, device, pressed_at
         recorder = self.recorder
@@ -236,17 +264,39 @@ class SkydiveHotkeyDaemon:
                 return
             if ready:
                 publish_toast(
-                    f"Listening. Let go of {TALK_KEY_NAMES[key]} to send.", duration_s=MAX_RECORDING_S,
+                    f"{'Cancelled. ' if self._ptt_cancelled else ''}Listening. Let go of {TALK_KEY_NAMES[key]} to send.", duration_s=MAX_RECORDING_S,
                     kind=LISTENING, dry_run=not _want_live_execute(), audio=str(recording or ""),
                 )
+                if recording is not None and not is_emergency_stopped():
+                    self._listen_ahead(recorder, recording)
             else:
                 publish_toast("The microphone is not sending any sound", level="danger", duration_s=4.0)
 
         threading.Thread(target=_announce, daemon=True).start()
 
+    def _listen_ahead(self, recorder: PushToTalkRecorder, recording: Path) -> None:
+        """While the user speaks: have the screen read, and open an app as soon as it is clearly named."""
+        send_daemon_request({"cmd": "listen", "on": True}, timeout_s=0.3, wait_reply=False)
+        if not _CFG.voice.act_while_talking or not self.asr.is_loaded:
+            return
+        utterance = recording.stem
+
+        def _start(step: str) -> None:
+            print("[hotkeys] starting an early app step", flush=True)
+            send_daemon_request(
+                {"cmd": "early", "step": step, "utterance": utterance, "execute": _want_live_execute()}, timeout_s=1.0, wait_reply=False
+            )
+
+        listen_ahead.follow(
+            hear=lambda: self.asr.transcribe_wav(recording),
+            going=lambda: self._ptt_active and self.recorder is recorder and not is_emergency_stopped(),
+            start=_start,
+        )
+
     def _take_recorder(self) -> PushToTalkRecorder:
         """End the current recording's turn, so that a new press starts a fresh one."""
         self._ptt_active = False
+        self._ptt_closing.set()
         recorder, self.recorder = self.recorder, PushToTalkRecorder(_CFG.voice.mic_target)
         return recorder
 
@@ -257,7 +307,11 @@ class SkydiveHotkeyDaemon:
         recorder = self._take_recorder()
 
         def _worker() -> None:
-            path, _dur = recorder.stop()
+            send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
+            try:
+                path, _dur = recorder.stop()
+            finally:
+                self._ptt_closing.clear()
             if path is not None:
                 path.unlink(missing_ok=True)
 
@@ -277,6 +331,10 @@ class SkydiveHotkeyDaemon:
         else:
             self._stop_ptt_and_transcribe()
 
+    @staticmethod
+    def _confirm_cancel(more: str = "") -> None:
+        publish_toast(f"Cancelled. Nothing was typed.{more}", level="ok", duration_s=4.0)
+
     def _check_talk_key(self, idle: bool) -> None:
         """Never leave the microphone on because the release of the key got lost."""
         if not self._ptt_active:
@@ -294,30 +352,49 @@ class SkydiveHotkeyDaemon:
     def _stop_ptt_and_transcribe(self) -> None:
         if not self._ptt_active:
             return
-        key_name = TALK_KEY_NAMES[self._ptt_key]
+        key_name, cancelled = TALK_KEY_NAMES[self._ptt_key], self._ptt_cancelled
         recorder = self._take_recorder()
+
+        let_go = time.time()
 
         def _worker() -> None:
             path: Path | None = None
             try:
-                time.sleep(0.25)  # people let go of the key while finishing the last word
-                path, dur = recorder.stop()
+                time.sleep(TAIL_S)  # people let go of the key while finishing the last word
+                try:
+                    path, dur = recorder.stop()
+                finally:
+                    self._ptt_closing.clear()
+                if cancelled and (path is None or dur < 0.5):
+                    self._confirm_cancel()
+                    return
                 if path is None or dur < 0.5:
                     publish_toast(f"Too short: hold {key_name} while you speak", level="ok", duration_s=4.0)
                     return
                 note = "" if self.asr.is_loaded else " (loading the speech model first)"
                 publish_toast(f"Writing down what you said{note}", level="info", duration_s=30.0 if note else 5.0)
                 heard = self.asr.transcribe_wav(path)
-                print(f"[hotkeys] PTT heard {heard.text!r} ({heard.describe()}) {heard.problem}", flush=True)
+                print(f"[hotkeys] PTT {heard.describe()} accepted={not heard.problem}", flush=True)
+                trace.write(f"[heard] {heard.text!r} {heard.describe()} {heard.problem}")
+                utterance = path.stem
+                timeline.note(utterance, "first_word", at=let_go + TAIL_S - heard.seconds + heard.speech_start)
+                timeline.note(utterance, "let_go", at=let_go)
+                timeline.note(utterance, "heard")
+                if cancelled and ((again := sending.only_cancels(heard.text)) or heard.problem and len(heard.text.split()) <= 3):
+                    # Pressing the key has cancelled it already, so there is nothing to repeat.
+                    send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
+                    self._confirm_cancel("" if again else " I didn't catch the rest.")
+                    return
                 if heard.problem:
+                    send_daemon_request({"cmd": "listen", "on": False}, timeout_s=0.3, wait_reply=False)
                     publish_toast(heard.problem, level="danger", duration_s=10.0)
                     send_daemon_request({"cmd": "say", "text": heard.spoken_problem}, timeout_s=0.5, wait_reply=False)
                     return
                 if heard.too_loud and self._debounced("mic_too_loud", 600.0):
                     notify("Waypilot: microphone too loud", "Your voice is being distorted. Lower the microphone's input volume in System Settings > Sound.")
-                self._dispatch_qwen4(heard.text, source_label="Heard", from_voice=True)
+                self._dispatch_qwen4(heard.text, source_label="Heard", from_voice=True, utterance=utterance)
             except Exception as ex:
-                print(f"[hotkeys] PTT error: {ex}", flush=True)
+                print(f"[hotkeys] PTT error: {type(ex).__name__}", flush=True)
                 publish_toast(f"Voice error: {ex}", level="danger", duration_s=4.0)
             finally:
                 if path is not None:
@@ -403,6 +480,7 @@ class SkydiveHotkeyDaemon:
         sel.unregister(dev)
         self._known_devices.discard(dev.path)
         self.pressed.clear()  # its key releases will never arrive
+        self._stop_listening()
         if self._ptt_device is dev:
             self._discard_ptt("The keyboard was interrupted.")
         dev.close()
@@ -430,7 +508,7 @@ class SkydiveHotkeyDaemon:
         self._rescan_keyboards(sel)
         next_scan = time.monotonic() + 2.0
         print("[hotkeys] Copilot key: hold=Voice, tap=Type", flush=True)
-        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | Hold ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥U=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
+        print("[hotkeys] Toshy ⌃⌥ (physical Left Ctrl + Left Win): ⌃⌥Space=Type | ⌃⌥V=Voice | ⌃⌥D=Dev Boxes | ⌃⌥Esc=E-STOP | ⌃⌥U=Resume | ⌃⌥B=Repro 45s | ⌃⌥N=Toggle NPU", flush=True)
 
         try:
             while not self.stop_event.is_set():
@@ -446,19 +524,25 @@ class SkydiveHotkeyDaemon:
                             if ev.type != e.EV_KEY:
                                 continue
                             if ev.value == 1:  # key down
+                                was_down = ev.code in self.pressed
                                 self.pressed.add(ev.code)
                                 name = e.KEY.get(ev.code, str(ev.code))
-                                self.recent_keys.append({"ts": round(time.time(), 3), "k": name})
                                 mac_ctrl = bool(self.pressed & MAC_CTRL_CODES)
                                 mac_opt = bool(self.pressed & MAC_OPT_CODES)
                                 mac_cmd = bool(self.pressed & MAC_CMD_CODES)
-                                if ev.code == COPILOT_KEY:
-                                    self._start_ptt(COPILOT_KEY, dev, ev.timestamp())
+                                if ev.code == e.KEY_ESC:
+                                    cancel_countdown("key")
+                                if ev.code == COPILOT_KEY and not was_down:
+                                    if self._listening():
+                                        self._stop_listening()
+                                    else:
+                                        self._start_ptt(COPILOT_KEY, dev, ev.timestamp())
                                 elif mac_ctrl and mac_opt and not mac_cmd:
                                     if ev.code in (e.KEY_ESC, e.KEY_U, e.KEY_SPACE, e.KEY_V, e.KEY_B, e.KEY_N, e.KEY_D):
                                         print(f"[hotkeys] pressed Ctrl+Win+{name} on {dev.name}", flush=True)
                                     if ev.code == e.KEY_ESC and self._debounced("estop"):
                                         print("[hotkeys] EMERGENCY STOP TRIGGERED!", flush=True)
+                                        self._stop_listening()
                                         set_emergency_stop(True, reason="⌃⌥Esc")
                                         send_daemon_request({"cmd": "cancel"}, timeout_s=0.3, wait_reply=False)
                                         notify("Waypilot EMERGENCY STOP", "All agent input blocked. Press ⌃⌥U (Ctrl+Win+U) to resume.", "critical")
@@ -468,8 +552,11 @@ class SkydiveHotkeyDaemon:
                                         notify("Waypilot Resumed", "Agent input re-enabled (ARMED).")
                                     elif ev.code == e.KEY_SPACE and self._debounced("cmdbar", 0.5):
                                         self._launch_command_bar()
-                                    elif ev.code == e.KEY_V:
-                                        self._start_ptt(e.KEY_V, dev, ev.timestamp())
+                                    elif ev.code == e.KEY_V and not was_down:
+                                        if _CFG.voice.shortcut_mode == "toggle":
+                                            self._toggle_listening()
+                                        else:
+                                            self._start_ptt(e.KEY_V, dev, ev.timestamp())
                                     elif ev.code == e.KEY_B and self._debounced("bookmark", 1.5):
                                         threading.Thread(target=self._handle_bookmark, daemon=True).start()
                                     elif ev.code == e.KEY_N and self._debounced("npu_toggle", 2.0):
@@ -485,6 +572,9 @@ class SkydiveHotkeyDaemon:
                     except OSError:
                         self._drop_keyboard(sel, dev)
         finally:
+            self._stop_listening()
+            if self.listener is not None:
+                self.listener.thread.join(timeout=1.0)
             if self._ptt_active and (path := self.recorder.stop()[0]) is not None:
                 path.unlink(missing_ok=True)
             for key in list(sel.get_map().values()):

@@ -6,7 +6,6 @@ the one named in CHOICE_PATH. A monitor that was not shared needs the KDE prompt
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +14,7 @@ from typing import Any
 from waypilot import screen_layout
 from waypilot.config import DEFAULT_PROJECT_ROOT
 from waypilot.control_bus import publish_toast
+from waypilot.private_files import private_text
 from waypilot.screen_layout import Output, find_output, get_outputs, read_stream_frame
 
 CHOICE_PATH = Path("/dev/shm/waypilot-monitor.json")
@@ -65,9 +65,7 @@ def _capture_meta() -> dict[str, Any]:
 
 
 def _choose(name: str) -> None:
-    tmp = CHOICE_PATH.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"monitor": name}), encoding="utf-8")
-    os.replace(tmp, CHOICE_PATH)
+    private_text(CHOICE_PATH, json.dumps({"monitor": name}))
 
 
 def _ask_to_share() -> None:

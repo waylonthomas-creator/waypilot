@@ -9,15 +9,14 @@ deterministically at native OS/uinput/CDP speed (zero per-step LLM latency!) via
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from waypilot.browser_cdp import browser_navigate, browser_switch_tab
+from waypilot.private_files import private_text
 from waypilot.config import CONFIG_DIR, live_execution_allowed
 from waypilot.control_bus import is_emergency_stopped, publish_toast
 from waypilot.desktop_ops import focus_window, launch_app, open_url, wrong_window
@@ -62,9 +61,7 @@ def _load_raw() -> dict[str, dict[str, Any]]:
 
 def _save_raw(data: dict[str, dict[str, Any]]) -> None:
     WORKFLOWS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = WORKFLOWS_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, WORKFLOWS_PATH)
+    private_text(WORKFLOWS_PATH, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def list_workflows() -> list[dict[str, Any]]:

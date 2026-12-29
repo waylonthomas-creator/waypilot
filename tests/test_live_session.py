@@ -124,7 +124,7 @@ def test_command_ends_when_time_is_up(engine):
 
 
 @pytest.mark.parametrize("args,why", [
-    ({"text": "x", "window": "konsole"}, "active window is 'steam'"),
+    ({"text": "x", "window": "konsole"}, "Steam ('Library') is in front, not Konsole"),
     ({"text": "x"}, "Name the window"),
 ])
 @pytest.mark.parametrize("tool", ["paste_text", "type_text"])

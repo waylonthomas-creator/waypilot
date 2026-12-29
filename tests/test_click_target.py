@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 from waypilot import action_check, agent_daemon, browser_cdp, click_target, ocr_lines, qwen4_agent
 from waypilot.click_target import find, page_items, parse, screen_items
 from waypilot.cross_finder import find_crosses
-from waypilot.frame_finder import icon_middle, is_framed
+from waypilot.frame_finder import boxes_beside, icon_middle, is_framed
 from waypilot.reflex_engine import changed_around
 from waypilot.xdna_vision_client import ScreenElement
 
@@ -648,3 +648,19 @@ def test_answer_uses_the_users_words_and_no_false_alarm(engine):
     engine.op.verify_visual_change.return_value = {"screen_changed": "unclear"}
     engine.op.click_element.side_effect = lambda *_a, **_k: {"clicked": "Pullrequests", "x": 1, "y": 1, "dry_run": False}
     assert engine.run_goal("click pull requests", False)["final"] == 'I clicked "Pull requests".'
+
+
+def test_a_dropdown_is_clicked_and_not_its_label():
+    pytest.importorskip("cv2")
+    image = Image.new("RGB", (900, 400), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([132, 36, 260, 64], outline="gray")  # read together with its label
+    draw.rectangle([120, 136, 320, 164], outline="gray")  # empty
+    items = screen_items([text(1, "Sort by Featured", 60, 40), text(2, "Email", 60, 140), text(3, "Notes Delete", 60, 300)])
+    framed, beside = (lambda box: is_framed(image, box)), (lambda box: boxes_beside(image, box))
+    found = find(parse("click the sort by dropdown"), items, framed, beside)
+    assert found.kind == "one" and 185 <= found.spot[0] <= 205 and 45 <= found.spot[1] <= 55
+    found = find(parse("click the email field"), items, framed, beside)
+    assert found.items == [items[1]] and 215 <= found.spot[0] <= 225 and 145 <= found.spot[1] <= 155
+    assert find(parse("click email"), items, framed, beside).spot is None
+    assert find(parse("click the notes field"), items, framed, beside).name.lower() == "notes"

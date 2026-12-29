@@ -369,3 +369,29 @@ def test_yes_to_closing_is_blocked_by_emergency_stop(engine, front, set_live):
     control_bus.set_emergency_stop(False, "test")
     assert engine.run_goal("yes", True)["final"] == action_check.NOT_ASKED
     engine.op.input.hold_key.assert_not_called()
+
+
+@pytest.mark.parametrize("boundary", ["reset", "cancel", "stop_resume"])
+def test_confirmation_cannot_survive_a_boundary(engine, front, boundary):
+    engine.script()
+    assert engine.run_goal("Close this window", False)["final"] == ASKED
+    if boundary == "reset":
+        engine.reset_memory()
+    elif boundary == "cancel":
+        engine.cancel()
+    else:
+        control_bus.set_emergency_stop(True)
+        control_bus.set_emergency_stop(False)  # no request reached agentd during the stop
+    assert engine.run_goal("yes", False)["final"] == action_check.NOT_ASKED
+    engine.op.input.hold_key.assert_not_called()
+
+
+def test_changed_tab_needs_a_new_yes_in_the_same_window(engine, front):
+    engine.script()
+    front.update(cls="google-chrome", caption="Inbox")
+    assert "Inbox" in engine.run_goal("Close this tab", False)["final"]
+    front.update(caption="Draft")
+    assert "Draft" in engine.run_goal("yes", False)["final"]
+    engine.op.input.hold_key.assert_not_called()
+    engine.run_goal("yes", False)
+    engine.op.input.hold_key.assert_called_once()

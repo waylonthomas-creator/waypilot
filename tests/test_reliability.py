@@ -300,7 +300,7 @@ def test_good_speech_is_accepted_and_quiet_speech_is_raised(tmp_path):
     (0.3, "Subs by www.zeoranger.co.uk", -0.52, "Didn't catch"),
     (0.3, "Go. Go. Go. Go. Go. Go.", -0.1, "Didn't catch"),
 ])
-def test_unclear_speech_is_never_acted_on(tmp_path, monkeypatch, amplitude, text, logprob, problem):
+def test_unclear_speech_is_never_acted_on(tmp_path, monkeypatch, capsys, amplitude, text, logprob, problem):
     path = make_wav(tmp_path / "a.wav", amplitude)
     daemon = hotkey_daemon.SkydiveHotkeyDaemon()
     daemon.asr = asr_that_hears(text, logprob)
@@ -314,6 +314,8 @@ def test_unclear_speech_is_never_acted_on(tmp_path, monkeypatch, amplitude, text
         time.sleep(0.02)
     daemon._dispatch_qwen4.assert_not_called()
     assert problem in control_bus.read_overlay()["toast"]["message"]
+    if text:
+        assert text.strip() not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("text,score,ok", [
@@ -567,3 +569,9 @@ def test_lost_release_turns_the_microphone_off(hotkeys, held, age, idle, stops):
     if stops:
         wait_until(lambda: first.stop.called)
         assert "Nothing was sent" in control_bus.read_overlay()["toast"]["message"]
+
+
+def test_ordinary_keypresses_do_not_enter_desktop_replay(hotkeys):
+    hotkeys.play([(e.KEY_A, 1, 0.0), (e.KEY_A, 0, 0.1)])
+    assert not getattr(hotkeys, "recent_keys", ())
+    assert not hotkeys.pressed
