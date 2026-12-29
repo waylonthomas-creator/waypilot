@@ -13,6 +13,7 @@ from PIL import Image
 from waypilot import action_check, click_target, corrections, screen_guard
 from waypilot.capture import compute_frame_delta
 from waypilot.cross_finder import find_crosses
+from waypilot.desktop_ops import app_name
 from waypilot.frame_finder import boxes_beside, is_framed
 from waypilot.qwen4_agent import OCR_WIDTH, _detect_ocr_region
 from waypilot.xdna_vision_client import ScreenElement
@@ -58,20 +59,25 @@ class ClickMixin:
         watched = d.find_output(frame, outputs)
         active = next((w for w in d.list_windows() if w.get("active") and not w.get("minimized")), None)
         place = self._place(active)
-        if watched is None or active is None or place is None or place[1] in ("", watched.name) or place == self._chosen_over:
+        if watched is None or active is None or place is None or place == self._chosen_over:
+            return ""
+        self._chosen_over = None  # they work in another window now, so going back to that one counts again
+        if place[1] in ("", watched.name):
             return ""
         if browser_only and not re.search("chrom|firefox|browser|edge", place[0], re.I):
             return ""  # "open settings" is not about this window
         output = next((o for o in outputs if o.name == place[1]), None)
-        if output is None or not d.is_shared(output.name):
-            return ""  # switching would make KDE ask
+        if output is None:
+            return ""
+        if not d.is_shared(output.name):  # switching would make KDE ask
+            app = app_name(place[0])
+            return f"I can't see the screen {f'with {app} on it' if app else 'you are working on'} yet. Say \"switch to the other screen\", and KDE will ask to share it."
         res = d.switch_monitor(output.name)
         log_lines.append(f"  -> switch_monitor({output.name}), where the active window is\n  <- {json.dumps(res)[:220]}")
         if not res.get("ok"):
             failures = action_check.Failures()
             failures.add_result("switch_monitor", json.dumps(res))
             return failures.correct("")
-        self._chosen_over = None
         self._looked_on = "the built-in screen" if d.is_built_in(output) else "the external screen"
         return ""
 
@@ -96,9 +102,11 @@ class ClickMixin:
             if '"ok": true' not in result:
                 failures = action_check.Failures()
                 failures.add_result("switch_monitor", result)
+                self._failed = True  # so that later steps do not go to the wrong place
                 return failures.correct("")
             self._clicks.target = target
         elif two_screens and self._screens.may_offer() and self._clicks.said == goal and (problem := self._follow_user(log_lines, target.opening or target.closing)):
+            self._failed = True
             return problem  # an answer to a question stays on the screen that the question was about
         if target.spot:
             return self._click_confirmed(target, goal, log_lines)
@@ -155,9 +163,12 @@ class ClickMixin:
                     {"role": "tool", "tool_call_id": tc["id"], "content": click_target.short_screen_list(self.op.last_elements)},
                     self._image_message([img]),
                 ]
-        if found.kind == "none" and tool == "click_element" and target.missing_name:
+        # Words within a longer text may be the wrong place, if the item itself was too small to be read.
+        exact = any(click_target.key(i.label) == click_target.key(target.missing_name) for i in found.items)
+        if tool == "click_element" and target.missing_name and not exact:
             found, changed = self._look_closer(target, found, log_lines)
             if changed:
+                self._failed = True
                 return "The screen changed while I was reading it, so nothing was clicked. Please ask again."
         self._clicks.missed = found.kind == "none"
         log_lines.append(f"  looking for {target.words!r}: {found.kind} {[(i.id, i.label[:40]) for i in found.items[:6]]}")
@@ -172,6 +183,7 @@ class ClickMixin:
             self.messages += [{"role": "user", "content": goal}, {"role": "assistant", "content": question}]
             return question
         if found.kind == "none" and tool == "click_element" and (name := target.missing_name):
+            self._failed = True
             answer = f'I can\'t find "{name}" on {self._looked_on}.'
             front = self._front_window([w for w in d.list_windows() if not w.get("minimized")])
             if not at_the_end and front and re.search("chrom|firefox|browser|edge", str(front.get("cls", "")), re.I):
@@ -228,7 +240,8 @@ class ClickMixin:
         texts = [replace(e, id=first + n) for n, e in enumerate(texts)]
         closer = click_target.find(target, click_target.screen_items(texts, self._clicks.said))
         log_lines.append(f"  read again at a larger size: {closer.kind}")
-        if closer.kind == "none":
+        exact = any(click_target.key(i.label) == click_target.key(target.missing_name) for i in closer.items)
+        if closer.kind == "none" or (found.kind != "none" and not exact):
             return found, False
         self.op.last_elements = [*self.op.last_elements, *texts]
         now, _ms = self.op.capturer.capture()
