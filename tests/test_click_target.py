@@ -726,21 +726,49 @@ def test_other_screen_after_following(tv):
     assert tv.watched["name"] == "eDP-1"
 
 
-@pytest.mark.parametrize("request_", ["open the doc folder", "click Donate"])
-def test_no_switch_that_the_user_would_not_expect(tv, monkeypatch, request_):
-    if request_.startswith("open"):
-        tv.windows[1]["cls"] = "org.kde.dolphin"
-        tv.script("I can't.", "I can't.")
-    else:
-        monkeypatch.setattr(agent_daemon, "is_shared", lambda _name: False)  # KDE would ask
-    tv.run_goal(request_, False)
+def test_opening_a_folder_does_not_follow_another_app(tv):
+    tv.windows[1]["cls"] = "org.kde.dolphin"
+    tv.script("I can't.", "I can't.")
+    tv.run_goal("open the doc folder", False)
     agent_daemon.switch_monitor.assert_not_called()
 
 
-def test_failed_follow_clicks_nothing(tv):
+@pytest.mark.parametrize("request_", ["click Donate", "scroll down", "click Donate and press escape", "click Donate and type hello"])
+def test_a_screen_that_is_not_shared_stops_everything(tv, monkeypatch, request_):
+    monkeypatch.setattr(agent_daemon, "is_shared", lambda _name: False)  # KDE would ask
+    assert "I can't see the screen with" in tv.run_goal(request_, False)["final"]
+    agent_daemon.switch_monitor.assert_not_called()
+    for act in (tv.op.click_element, tv.op.input.scroll, tv.op.input.hold_key, tv.op.input.paste_text):
+        act.assert_not_called()
+
+
+@pytest.mark.parametrize("request_", ["click Donate", "click Donate and press escape", "click Donate and type hello"])
+def test_failed_follow_does_nothing_more(tv, request_):
     agent_daemon.switch_monitor.side_effect = lambda _q: {"ok": False, "error": "The capture service did not switch."}
-    assert tv.run_goal("click Donate", False)["final"] == "That did not work. The capture service did not switch."
-    tv.op.click_element.assert_not_called()
+    assert "The capture service did not switch." in tv.run_goal(request_, False)["final"]
+    for act in (tv.op.click_element, tv.op.input.hold_key, tv.op.input.paste_text):
+        act.assert_not_called()
+
+
+def test_going_back_to_a_window_ends_the_choice(tv):
+    tv.windows[0]["active"], tv.windows[1]["active"] = False, True
+    tv.run_goal("switch to the built-in screen", False)
+    tv.run_goal("click Donate", False)
+    assert tv.watched["name"] == "eDP-1"
+    tv.windows[0]["active"], tv.windows[1]["active"] = True, False
+    tv.run_goal("click Donate", False)
+    tv.windows[0]["active"], tv.windows[1]["active"] = False, True
+    tv.run_goal("click Donate", False)
+    assert tv.watched["name"] == "HDMI-A-1"
+
+
+@pytest.mark.parametrize("request_", ["In the email it says Donate.", "On the website it says Donate."])
+def test_an_ordinary_sentence_after_a_miss_is_no_click(engine, request_):
+    engine.windows = [{"cls": "org.kde.kate", "caption": "x", "active": True}]
+    engine.run_goal("click the gift card button", False)
+    engine.script("Okay.", "Okay.", "Okay.")
+    engine.run_goal(request_, False)
+    engine.op.click_element.assert_not_called()
 
 
 def test_shopping_is_a_name_and_not_an_icon():
@@ -757,12 +785,13 @@ def test_a_description_after_a_miss_is_a_new_try(engine):
     assert engine.op.click_element.call_count == 1  # nothing was missed this time
 
 
+@pytest.mark.parametrize("first", ["Ima", "Free images of cats and dogs"])
 @pytest.mark.parametrize("later,final", [("white", 'Dry run: I would click "Images".'), ("black", "The screen changed while I was reading it, so nothing was clicked. Please ask again.")])
-def test_small_text_on_a_4k_screen_is_read_again(engine, monkeypatch, later, final):
+def test_small_text_on_a_4k_screen_is_read_again(engine, monkeypatch, first, later, final):
     seen = []
 
     def look(op, _region, **_k):
-        op.last_elements, op.last_image = [text(1, "Ima", 2000, 300)], Image.new("RGB", (3840, 2160), "white")
+        op.last_elements, op.last_image = [text(1, first, 2000, 700)], Image.new("RGB", (3840, 2160), "white")
         return "Annotated", "aW1n"
 
     def read(_op, _img, box):
