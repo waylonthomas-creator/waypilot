@@ -22,6 +22,7 @@ from faster_whisper import WhisperModel
 
 
 RATE = 16000
+LEAD_S = 0.3  # silence put before the recording
 FALLBACK_MODEL = "base.en"
 WAV_HEADER_BYTES = 44
 SILENT_PEAK = 0.004  # about -48 dBFS; a working microphone's own noise is near or above this
@@ -59,6 +60,7 @@ class Transcript:
     peak: float = 0.0
     clipped: float = 0.0  # share of samples at full scale
     confidence: float = 0.0
+    speech_start: float = 0.0  # seconds into the recording
 
     @property
     def too_loud(self) -> bool:
@@ -204,10 +206,14 @@ class LocalVoiceASR:
                 self.model_name = FALLBACK_MODEL
 
     def transcribe_wav(self, wav_path: Path) -> Transcript:
+        """Also works on a recording that is still being made, up to what has been written so far."""
+        return self.transcribe_pcm(read_pcm(wav_path))
+
+    def transcribe_pcm(self, audio: np.ndarray) -> Transcript:
+        """Recognize a mono 16 kHz float32 utterance, without saving audio to disk."""
         self.load()
         assert self._model is not None
         t0 = time.perf_counter()
-        audio = read_pcm(wav_path)
         out = Transcript(seconds=len(audio) / RATE)
         if len(audio):
             out.clipped = float((np.abs(audio) > 0.99).mean())
@@ -218,7 +224,7 @@ class LocalVoiceASR:
             return out
 
         audio = audio * min(20.0, 0.9 / out.peak)  # the speech detector misses quiet voices
-        audio = np.concatenate([np.zeros(int(0.3 * RATE), dtype=np.float32), audio])
+        audio = np.concatenate([np.zeros(int(LEAD_S * RATE), dtype=np.float32), audio])
         segments, _info = self._model.transcribe(
             audio,
             language="en",
@@ -234,6 +240,7 @@ class LocalVoiceASR:
         if not segs:
             out.problem = "No speech detected"
             return out
+        out.speech_start = max(0.0, float(getattr(segs[0], "start", 0.0) or 0.0) - LEAD_S)
         out.confidence = min(float(seg.avg_logprob) for seg in segs)
         # Given a clipped or unclear sound, Whisper can invent whole sentences. Nobody
         # speaks faster than about 5 words a second, so longer text was not said.

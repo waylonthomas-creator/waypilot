@@ -5,6 +5,7 @@ import importlib
 import json
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -178,3 +179,13 @@ def test_frames_are_compared_only_while_the_bar_may_move(daemon):
     daemon._raw_picture = MagicMock(return_value=b"")
     daemon._on_sample(sink(1), daemon.streams[0])
     daemon._raw_picture.assert_not_called()
+
+
+def test_both_pixel_buffers_and_metadata_are_private(daemon):
+    paths = set()
+    for i in (1, 2):
+        daemon._publish_sample(sink(i).emit("pull-sample"))
+        paths.add(daemon.meta()["raw_path"])
+    assert len(paths) == 2
+    for path in [daemon.mod.META_PATH, *map(Path, paths)]:
+        assert path.stat().st_mode & 0o777 == 0o600

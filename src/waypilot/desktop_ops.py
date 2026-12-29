@@ -50,6 +50,23 @@ DESKTOP_DIRS = [
 ]
 
 
+_PROPER_NAMES = {
+    "systemsettings": "System Settings", "kdesystemsettings": "System Settings", "code": "VS Code", "code-oss": "VS Code", "vscodium": "VSCodium",
+    "lemonade-app": "Lemonade", "lemonade-web-app": "Lemonade",
+}
+
+
+def app_name(cls: str) -> str:
+    """What people call it: 'org.kde.dolphin' -> 'Dolphin', 'google-chrome' -> 'Google Chrome'. A title with spaces stays as it is."""
+    cls = cls.strip()
+    if " " in cls:
+        return cls
+    if re.match(r"(?:chrome|crx|msedge)[-_][a-z]{32}\b", cls, re.I):
+        return "a web app"  # its class is only a code
+    last = cls.removesuffix(".desktop").rsplit(".", 1)[-1]
+    return _PROPER_NAMES.get(last.lower()) or re.sub(r"[-_]+", " ", last).strip().title()
+
+
 def not_allowed(would: str, value: Any) -> dict[str, Any] | None:
     """The result to return instead of acting, or None if acting for real is allowed.
 
@@ -410,7 +427,7 @@ def wrong_window(expected: str) -> str | None:
         return "Could not tell which window is active, so nothing was typed."
     if any(name in have for name in (want, *(c.lower() for c in APP_ALIASES.get(want, [])))):
         return None
-    return f"Nothing was typed: the active window is {active.get('cls')!r} ({active.get('caption')!r}), not {expected!r}. Call focus_window first."
+    return f"Nothing was typed: {app_name(str(active.get('cls') or '')) or 'another window'} ({active.get('caption')!r}) is in front, not {app_name(expected)}. Call focus_window first."
 
 
 def qdbus(*args: str) -> str | None:

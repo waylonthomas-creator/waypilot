@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from waypilot.private_files import private_text
 from waypilot.config import CONFIG_DIR, DEFAULT_PROJECT_ROOT
 from waypilot.desktop_ops import get_clipboard
 
@@ -38,9 +39,7 @@ def _normalize_key(key: str) -> str:
 
 def _save_memory(data: dict[str, str]) -> None:
     MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = MEMORY_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, MEMORY_PATH)
+    private_text(MEMORY_PATH, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def load_memory() -> dict[str, str]:

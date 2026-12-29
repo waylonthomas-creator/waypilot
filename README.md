@@ -89,17 +89,61 @@ Exact commands such as "set brightness to 50 percent", "volume up by 10" and "op
 
 Brightness and volume change only if the request names them, and a spoken request to raise the volume by more than 25 points needs a yes. The reply gives the old and new value. Before it closes a window or tab in an app that you did not name, the built-in assistant tells you which window is in front and asks.
 
-Speech that is silent, unclear or impossibly long for the clip is not acted on. `journalctl --user -u waypilot-hotkeys` shows the level, clipping and confidence of each recording. Past runs are in `~/.cache/waypilot/agent_history.log`.
+Speech that is silent, unclear or impossibly long for the clip is not acted on. `journalctl --user -u waypilot-hotkeys` shows the level, clipping and confidence of each recording.
+
+## Privacy and reset
+
+- `waypilot reset` and `/reset` clear the conversation, pending questions and correction targets. Saved facts and workflows remain. Switching between simulated and live requests or stopping and resuming also discards prior conversation context. If a tab title changes before a close confirmation, Waypilot asks again. Tabs with identical visible titles in the same window can still look alike.
+- New agent run logs keep timing, mode, source, turn count and status. The CLI can still display a detailed trace. Use `waypilot ask -` to read a request from standard input. Older logs and exported bundles may contain private data and are not erased by reset.
+- Screen buffers, overlay messages and speech files are written with owner-only access. Other programs running under the same account may still read them. Spoken responses use temporary files removed after playback. The explicit `waypilot say` command keeps its output WAV.
+- The rolling desktop bookmark still contains screenshots, including any text visible on screen. It no longer records physical keystrokes. Treat exported bundles as sensitive. Dry run still permits observation.
+
+**Tracing, for testing.** The normal log holds only times and results. `waypilot trace on` also writes down everything that was heard, typed and done, to `~/.cache/waypilot/trace.log`, which only your account can read. It is off by default and needs no restart. `waypilot trace off` stops it, `waypilot trace clear` deletes what was written, and `waypilot status` says when it is on.
+
+## Continuous listening preview
+
+Set `shortcut_mode = "toggle"` in the existing `[voice]` section of `config.toml` and restart Waypilot to opt in. The default is `"hold"`. Each launch starts with the preview off.
+
+1. Tap **Ctrl+Win+V** once. Wait for **Preview · Listening**. The microphone stays on across pauses and unrelated commands. No wake phrase is needed.
+2. Try “volume thirty”, “a little lower”, then “open Konsole”. The bar previews recognized settings, relative changes and known app names. A short follow-up can refer to the most recent accepted app or setting for eight seconds. No commands run from this preview, even in Live mode. Typed commands and the usual push-to-talk path have their own execution settings.
+3. Tap the shortcut again, click **Mute mic**, press the Copilot key or say “stop listening”. Use the button or shortcut if speech is unclear. While preview is off, the Copilot key still supports tap to type and hold to talk.
+
+| Say | Preview |
+| --- | --- |
+| “Volume sixty, actually thirty” | Volume 30% |
+| “Same for brightness” | Brightness 30% |
+| “Down by ten” | Brightness −10 points |
+| “Open Chrome” then “Firefox instead” | Open Firefox |
+| “Stop” or “cancel that” | Clear the preview and keep listening. Other tasks continue. |
+
+Only one choice stays in memory. Rejected chatter doesn't extend its lifetime. Speaking again while recognition is pending supersedes that result and clears the previous subject. Repeat the full command if a correction arrives before the first preview appears. Waypilot discards microphone audio during its own speech playback and briefly afterward to reduce echoes. Use the shortcut or mute button during playback.
+
+The local recognizer can hear nearby conversations and speaker audio. It filters uncertain audio and checks for complete commands, but cannot identify the speaker. A TV saying an exact command can still produce a preview. It processes short segments in memory. This path never sends speech to the agent, starts screen analysis or writes a recording. The existing desktop replay feature operates separately. An utterance ends after about 400 ms of quiet. Long uninterrupted sound is discarded after 15 seconds. Under load, the newest waiting phrase replaces the previous one.
+
+The HUD must be running and KDE must report an unlocked session before the stream opens. Emergency Stop, a lost keyboard, a missing indicator, screen lock, suspend or loss of the audio stream ends preview. Start it deliberately again after recovery.
+
+## Speed
+
+These actions apply to regular commands outside continuous preview.
+
+- **It starts while you talk.** "Open Chrome and ..." opens Chrome before you finish the sentence. Only opening or switching to a known app starts early, and only after two readings of your voice agree. Everything else waits until you let go. Turn it off with `act_while_talking = false` under `[voice]`.
+- **Several steps in one sentence.** "Open Dolphin and go to youtube.com and scroll down" runs step by step, without the language model wherever each step is an exact command: apps, websites, "search YouTube for ...", scrolling, tabs, single keys and "type ...". The model gets only what is left.
+- **Corrections.** Say "no, I meant Firefox" or "no, the other one".
+- **"Type hello and press enter" works in one go.** When you say it, the bar first shows what it heard and which app gets the text, for two seconds (longer for long text) and then types and sends it. To stop it, say "cancel" or any other short phrase, press Esc or the talk key, or click the ×. If the microphone does not work, or it hears other speech (a television, for example), it asks before sending. The microphone is on during those seconds, without any key, only to hear that. Esc also reaches the app in front. Typed commands run at once. In a terminal, where Enter runs a command, it always asks first.
+- **Your hands come first.** While you move the mouse, Waypilot waits, then goes on. If the screen changed in between, it does not click. It never presses keys after such a pause.
+- **The screen is read while you speak**, and afterwards only the parts that changed are read again. Nothing is read while Waypilot is idle.
+
+`waypilot race` times the same five tasks by hand and by voice. `scripts/measure_listen_ahead.py` checks with synthetic speech how early a step starts.
 
 ## Global Hotkeys (Toshy macOS `⌃⌥` = Physical `Left Ctrl + Left Win`)
 
 - **Copilot key** — The main shortcut: hold it to talk and release it to send, or tap it to open the type box
 - **`⌃⌥Space`** — Open or close the type box (`Live` / `Dry run`, `/dev`, `/scan`, `/run <macro>`, `/workflows`, `/reset`)
-- **Hold `⌃⌥V`** — Push-to-Talk Voice Control (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
+- **`⌃⌥V`** — Tap in toggle mode for continuous preview. By default, hold for push-to-talk (auto-interrupts TTS, release `V` to transcribe & dispatch; replies spoken aloud)
 - **`⌃⌥D`** — Toggle **Developer Overlay Mode** (draws live cyan NPU icon boxes + green OCR text boxes + red click dots + X/Y rulers directly on screen, 100% click-through)
 - **`⌃⌥Esc`** — Instant Emergency Stop: interrupts drags, typing and held keys, and blocks app, link and Chrome actions. Stays on across a restart until you resume
 - **`⌃⌥U`** — Resume (`ARMED`)
-- **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames + keystrokes to `repro_bundles/`
+- **`⌃⌥B`** — Bookmark last 45 s of PipeWire frames to `repro_bundles/`
 - **`⌃⌥N`** — Toggle NPU mode (Option B ↔ Option A)
 
 See [SETUP_SUMMARY.md](SETUP_SUMMARY.md) for full architecture, services, and operational notes.

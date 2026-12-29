@@ -1,15 +1,17 @@
-"""Recognises a few exact commands that do not need the language model.
+"""Recognises exact commands that do not need the language model.
 
 Only phrases with one possible meaning are taken: brightness and volume with a level, switching to
-another screen, and opening or switching to an app that is known by exactly that name. Everything else, including
-any extra word, goes to the model.
+another screen, opening or switching to an app that is known by exactly that name, websites, web searches,
+scrolling, common browser buttons, single keys and typing. Everything else, including any extra word, goes to the model.
 """
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote_plus
 
+from waypilot.close_guard import closing
 from waypilot.screen_guard import requested_monitor
 
 STEP = 10  # for "volume up" without a number
@@ -96,3 +98,156 @@ def app_call(request: str, aliases: dict[str, list[str]], entries: Callable[[], 
     if any(str(w.get("cls", "")).lower() in ids for w in windows()):
         return "focus_window", {"query": name}
     return ("launch_app", {"query": name}) if may_start else None
+
+
+BROWSER = re.compile("chrom|firefox|browser|edge", re.I)
+TERMINAL = re.compile("konsole|terminal|kitty|alacritty|wezterm|ghostty|xterm|foot|tilix", re.I)
+_DOMAIN = r"(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|edu|gov|co|uk|de|tv|app|info)(?:/\S*)?"
+# Where a name leads, and how that site searches.
+SITES = {
+    "youtube": ("https://www.youtube.com", "https://www.youtube.com/results?search_query="),
+    "google": ("https://www.google.com", "https://www.google.com/search?q="),
+    "wikipedia": ("https://en.wikipedia.org", "https://en.wikipedia.org/w/index.php?search="),
+    "github": ("https://github.com", "https://github.com/search?q="),
+    "amazon": ("https://www.amazon.com", "https://www.amazon.com/s?k="),
+    "reddit": ("https://www.reddit.com", "https://www.reddit.com/search/?q="),
+    "gmail": ("https://mail.google.com", ""),
+    "google maps": ("https://www.google.com/maps", "https://www.google.com/maps/search/"),
+}
+_SITE = "|".join(SITES)
+_GO = re.compile(rf"(?:open|go to|visit|load|take me to|bring up)(?: up)? (?:the )?(?:(?P<domain>{_DOMAIN})|(?P<site>{_SITE})(?: website| site)?)")
+# "Search lo-fi music" is as clear as "search for lo-fi music", unless the words name a place or a thing on the screen.
+_FOR = (rf"(?:for |(?!(?:for|the|this|that|these|my|our|all|in|on|through|inside|within|it|here|again|online|{_SITE})\b"
+        r"|(?:downloads|documents|(?:e-?)?mails?|inbox|bookmarks)\b|(?:history|photos|pictures|desktop|notes)(?:$| (?:from|by|in|with)\b)"
+        r"|(?:.* )?(?:downloads|documents|history|inbox|bookmarks)$"
+        r"|(?:bar|box|button|field|icon|results?|settings|engine|menu|page|tab)$|.* for ))")
+_SEARCH = [re.compile(p) for p in (
+    rf"search (?:on )?(?P<site>{_SITE}|the web|the internet|online) for (?P<what>.+)",
+    rf"search {_FOR}(?P<what>.+?) (?:on|in|with) (?P<site>{_SITE}|the web|the internet)",
+    rf"search {_FOR}(?P<what>.+)",
+    r"google (?P<what>(?!maps\b).+)",
+)]
+_ELSEWHERE = re.compile(r"\b(?:in|on|inside|within) (?:this|that|the|my|here)\b|\b(?:it|this|that)$|\b(?:files?|folders?|emails?|messages?)\b")
+_SCROLL = re.compile(r"(?:scroll|page) (?P<way>up|down)(?: (?P<much>a bit|a little|a little bit|some more|more|a lot|again))?")
+_BROWSER_KEYS = [(re.compile(p), keys) for p, keys in (
+    (r"(?:open |make |create )?(?:a |another )?new tab|open another tab", "ctrl+t"),
+    (r"(?:go to |switch to )?(?:the )?next tab", "ctrl+tab"),
+    (r"(?:go to |switch to )?(?:the )?previous tab", "ctrl+shift+tab"),
+    (r"go back(?: a page| one page)?", "alt+left"),
+    (r"go forward(?: a page| one page)?", "alt+right"),
+    (r"(?:reload|refresh)(?: (?:the|this) page)?", "f5"),
+)]
+_APP_KEYS = {
+    "copy": "ctrl+c", "copy this": "ctrl+c", "copy that": "ctrl+c", "paste": "ctrl+v", "paste it": "ctrl+v", "select all": "ctrl+a",
+    "select everything": "ctrl+a", "undo": "ctrl+z", "undo that": "ctrl+z", "redo": "ctrl+shift+z",
+}
+_KEY_NAMES = {
+    "enter": "enter", "return": "enter", "escape": "esc", "esc": "esc", "tab": "tab", "space": "space", "the space bar": "space",
+    "page down": "pagedown", "page up": "pageup", "up": "up", "down": "down", "left": "left", "right": "right", "home": "home", "end": "end",
+}
+_PRESS = re.compile(r"(?:press|hit)(?: the)? (?P<keys>.+?)(?: key)?")
+_MODIFIER = {"control": "ctrl", "ctrl": "ctrl", "alt": "alt", "shift": "shift"}
+_TYPE = re.compile(r"^type\s+(?P<text>.+)$", re.I | re.S)
+_NOT_TEXT = re.compile(r"^(?:in|into|it|this|that|the (?:text|name|address|password|same)|my|a|an|something|here)\b|\b(?:in|into|to) (?:the|that|this|my|\w+'s) [\w ]+$", re.I)
+
+
+def typed_text(request: str) -> str:
+    """The text of "type hello", or '' if this is anything else or the text is only described."""
+    if (m := _TYPE.match(_POLITE.sub("", request.strip()))) is None:
+        return ""
+    words = m["text"].strip()
+    quoted = re.fullmatch(r"[\"“'‘](.+)[\"”'’][.!]?", words, re.S)
+    if not quoted and _NOT_TEXT.search(words):
+        return ""
+    return quoted[1] if quoted else re.sub(r"(?<=\w)\.$", "", words)  # speech recognition ends every sentence with a full stop
+
+
+def presses_enter(request: str) -> bool:
+    m = _PRESS.fullmatch(_clean(request))
+    return bool(m) and _key(m["keys"]) == "enter"
+
+
+def _key(name: str) -> str:
+    """The key combination for "enter" or "control shift t", or ''."""
+    name = name.strip().replace("+", " ").replace(" arrow", "")
+    if name in _KEY_NAMES:
+        return _KEY_NAMES[name]
+    *held, last = name.split()
+    if held and all(h in _MODIFIER for h in held) and (last in _KEY_NAMES or re.fullmatch(r"[a-z0-9]|f\d{1,2}", last)):
+        return "+".join([*(_MODIFIER[h] for h in held), _KEY_NAMES.get(last, last)])
+    return ""
+
+
+def site_in(caption: str) -> str:
+    """The searchable site that a browser window shows, judged by its title, or ''."""
+    page = re.sub(r"\s+[-—–]\s+(google chrome|chromium|mozilla firefox|[^-—–]*browser)\W*$", "", caption.lower())
+    last = re.split(r"\s+[-—–|·:]\s+", page)[-1].strip()
+    return last if last in SITES and SITES[last][1] else ""
+
+
+def parse_visit(request: str) -> tuple[str, str] | None:
+    """(address, the name of the site if it was named), or None."""
+    text = re.sub(r"\s+dot\s+(?=\w)", ".", _clean(request))
+    if (m := _GO.fullmatch(text)) is None:
+        return None
+    if domain := m["domain"]:
+        return f"https://{domain}", next((name for name in SITES if domain.removeprefix("www.") in (f"{name}.com", f"{name}.org")), "")
+    return SITES[m["site"]][0], m["site"]
+
+
+def act_call(request: str, front: dict[str, Any] | None) -> tuple[str, dict[str, Any]] | None:
+    """The tool call for scrolling, searching, typing and keys in the window that is in front, or None."""
+    text = _clean(request)
+    cls = str((front or {}).get("cls", ""))
+    in_browser = bool(BROWSER.search(cls))
+    if m := _SCROLL.fullmatch(text):
+        clicks = {"a bit": 3, "a little": 3, "a little bit": 3, "a lot": 15}.get(m["much"] or "", 6)
+        return "scroll", {"clicks": clicks if m["way"] == "up" else -clicks}
+    for pattern in _SEARCH:
+        if m := pattern.fullmatch(text):
+            what, site = m["what"].strip(" \"'"), m.groupdict().get("site") or ""
+            if _ELSEWHERE.search(what):
+                return None
+            if pattern is _SEARCH[2]:
+                if not in_browser:
+                    return None  # perhaps in the files or the text in front
+                site = site_in(str((front or {}).get("caption", ""))) or "google"
+            address = SITES.get(site, SITES["google"])[1]
+            return ("open_url", {"url": address + quote_plus(what)}) if address else None
+    if in_browser:
+        for pattern, keys in _BROWSER_KEYS:
+            if pattern.fullmatch(text):
+                return "hold_key", {"key": keys}
+    if not cls or TERMINAL.search(cls):
+        return None  # a wrong word in a terminal does more harm, so the model looks at it first
+    if text in _APP_KEYS:
+        return "hold_key", {"key": _APP_KEYS[text]}
+    if m := _PRESS.fullmatch(text):
+        keys = _key(m["keys"])
+        return ("hold_key", {"key": keys}) if keys and not closing(keys) else None
+    if words := typed_text(request):
+        return "paste_text", {"text": words, "window": cls}
+    return None
+
+
+def searches_here(request: str) -> bool:
+    """True for "search for cats", which means the site that was opened just before."""
+    text = _clean(request)
+    return bool(_SEARCH[2].fullmatch(text)) and not _SEARCH[1].fullmatch(text) and not _ELSEWHERE.search(text)
+
+
+def search_on(request: str, site: str) -> str:
+    return f"{re.sub(r'[ .!?]+$', '', request.strip())} on {site}"
+
+
+def done_text(tool: str, args: dict[str, Any]) -> str:
+    if tool == "open_url":
+        site = re.sub(r"^https?://(www\.)?|[/?].*$", "", args["url"])
+        return f"Searching {site}." if re.search(r"[?&/](q|k|search|search_query)=|/search/", args["url"]) else f"Opening {site}."
+    if tool == "scroll":
+        return f"Scrolled {'up' if args['clicks'] > 0 else 'down'}."
+    if tool == "hold_key":
+        return f"Pressed {args['key']}."
+    if tool == "paste_text":
+        return f'Typed "{args["text"][:60]}".'
+    return "Done."
