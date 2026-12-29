@@ -345,17 +345,19 @@ def test_steady_noise_is_judged_when_the_time_is_up(monkeypatch, words, want):
 
 
 @pytest.mark.parametrize("words,want", [
-    ("Cancel.", True), ("Kanto", True), ("", True), ("No, cancel that.", True), ("don't send it", True), ("Never mind", True), ("Stop", True),
+    ("Cancel.", True), ("Kanto", False), ("", True), ("Council.", True), ("Copy", False), ("Screenshot", False), ("Firefox", False), ("No, cancel that.", True), ("don't send it", True), ("Never mind", True), ("Stop", True),
     ("No, I meant goodbye", False), ("undo", False), ("cancel my subscription on Netflix", False), ("open Firefox", False),
 ])
 def test_what_only_cancels_again(words, want):
     assert sending.only_cancels(words) == want
 
 
-@pytest.mark.parametrize("text,problem,sent", [
-    ("Kanto", "Unclear", False), ("Cancel.", "", False), ("No, I meant goodbye.", "", True), ("No, I meant good buy maybe", "Unclear", False),
+@pytest.mark.parametrize("text,problem,sent,said", [
+    ("Kanto", "Unclear", False, "Cancelled. Nothing was typed. I didn't catch the rest."), ("Open Dolphin", "Unclear", False, "Cancelled. Nothing was typed. I didn't catch the rest."),
+    ("Cancel.", "", False, "Cancelled. Nothing was typed."), ("Cancel", "Unclear", False, "Cancelled. Nothing was typed."), ("", "No speech detected", False, "Cancelled. Nothing was typed."),
+    ("No, I meant goodbye.", "", True, None), ("Copy", "", True, None), ("No, I meant good buy maybe", "Unclear", False, "Unclear"),
 ])
-def test_the_talk_key_cancels_without_asking_for_a_repeat(hotkeys, monkeypatch, tmp_path, text, problem, sent):  # noqa: F811
+def test_the_talk_key_cancels_without_asking_for_a_repeat(hotkeys, monkeypatch, tmp_path, text, problem, sent, said):  # noqa: F811
     monkeypatch.setattr(hotkey_daemon, "TAIL_S", 0.0)
     wav = tmp_path / "ptt.wav"
     wav.write_bytes(b"")
@@ -371,9 +373,19 @@ def test_the_talk_key_cancels_without_asking_for_a_repeat(hotkeys, monkeypatch, 
     while wav.exists() and time.monotonic() < limit:
         time.sleep(0.01)
     assert asked == ([text] if sent else [])
-    long_and_unclear = bool(problem) and len(text.split()) > 3
-    assert (toasts[-1] == "Cancelled. Nothing was typed.") == (not sent and not long_and_unclear)
-    assert ("say" in spoken) == long_and_unclear
+    assert said is None or toasts[-1] == said
+    assert ("say" in spoken) == (said == "Unclear")
+
+
+@pytest.mark.parametrize("goal,listens", [
+    (SAID, True), ("No, I meant hi there.", True), ("not hello but goodbye", True), ("yes", True), ("open Dolphin", False), ("no, the other one", False),
+])
+def test_a_correction_is_listened_to_as_well(hotkeys, monkeypatch, goal, listens):  # noqa: F811
+    monkeypatch.setattr(hotkey_daemon, "send_daemon_request", lambda *_a, **_kw: {})
+    started = threading.Event()
+    hotkeys._listen_for_cancel = started.set
+    hotkeys._dispatch_qwen4(goal, source_label="Heard", from_voice=True)
+    assert started.wait(0.5 if listens else 0.1) == listens
 
 
 def test_the_listener_gives_up_without_a_countdown():
@@ -460,6 +472,7 @@ def test_an_unread_count_does_not_ask_again():
 @pytest.mark.parametrize("request_,want", [
     ("open Dolphin, then go to youtube.com and search lo-fi music", "open dolphin, then open https://www.youtube.com/results?search_query=lo-fi+music"),
     ("open Chrome and search lo-fi music", "switch to chrome, then open https://www.google.com/search?q=lo-fi+music"),
+    ("search history of Rome on YouTube", "open https://www.youtube.com/results?search_query=history+of+rome"),
     ("search lo-fi music on YouTube", "open https://www.youtube.com/results?search_query=lo-fi+music"),
 ])
 def test_search_without_for(engine, request_, want):  # noqa: F811
@@ -467,7 +480,7 @@ def test_search_without_for(engine, request_, want):  # noqa: F811
 
 
 @pytest.mark.parametrize("request_", [
-    "search the page", "search this", "search downloads for the invoice", "search bar", "search button", "search in Firefox", "search my files", "search YouTube", "search it", "search for",
+    "search the page", "search this", "search downloads for the invoice", "search bar", "search button", "search in Firefox", "search my files", "search YouTube", "search it", "search for", "search downloads", "search history", "search photos", "search desktop", "search mail from Bob", "search my browser history", "search recent downloads",
 ])
 def test_searches_that_are_not_for_the_web(request_):
     assert quick_commands.act_call(request_, {"cls": "google-chrome", "caption": ""}) is None
@@ -499,7 +512,7 @@ def test_app_names(cls, want):
 
 @pytest.mark.parametrize("said,want", [
     ("No, I'm at Firefox.", "open Firefox"), ("No I’m at Firefox", "open Firefox"), ("No, I mean Firefox", "open Firefox"), ("No, I'm at home", ""),
-    ("I'm at Firefox", ""), ("No, I'm at the office", ""), ("No, I'm fine", ""),
+    ("I'm at Firefox", ""), ("Sorry, I'm at dinner", ""), ("Sorry, no, I'm at Firefox", "open Firefox"), ("No, I'm at the office", ""), ("No, I'm fine", ""),
 ])
 def test_a_misheard_correction(said, want):
     assert corrections.rewrite(said, "open Chrome") == want
