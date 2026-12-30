@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#what-you-can-say">What you can say</a> ·
   <a href="#how-it-works">How it works</a> ·
+  <a href="#under-the-hood">Under the hood</a> ·
   <a href="#measured-speed">Speed</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="docs/GUIDE.md">User guide</a>
@@ -70,6 +71,30 @@ Safety checks sit in front of the actions, whichever path a request takes. Waypi
 
 More detail: [architecture](docs/ARCHITECTURE.md) · [how clicking by sight works](docs/VISUAL_CLICKING.md)
 
+## Under the hood
+
+**Three processors, no cloud.** Each model runs where it fits, so listening and looking don't compete with the language model for the GPU.
+
+| Job | Model or tool | Runs on |
+|---|---|---|
+| Understand speech | faster-whisper `base.en` | Zen 5 CPU |
+| Find icons and buttons | OmniParser v2, compiled for the NPU | XDNA 2 NPU |
+| Read text on screen | RapidOCR | Zen 5 CPU |
+| Reason about open-ended requests | Qwen4-35B-A3B, 4-bit, through Lemonade and Loom | Radeon 8060S GPU |
+| Speak replies | Piper, about 74 ms once warm | Zen 5 CPU |
+
+**Some of the problems it solves**
+
+- **Acting mid-sentence, safely.** While you hold the key, the speech model rereads the recording about three times a second. An app opens early only if two readings in a row agree and the sentence clearly continues, so "open Chrome settings" doesn't open the wrong thing.
+- **Reading only what changed.** Reading a whole screen takes about a second. Waypilot compares frames pixel by pixel and reads only the parts that differ. A stored result is reused only where the picture is identical.
+- **Fast frames on Wayland.** A PipeWire stream is decoded once and shared through memory in `/dev/shm`. That takes 3 to 7 ms, compared with about 215 ms for launching a screenshot tool.
+- **Pixels to pointer on mixed screens.** KDE stretches a virtual pointer over the whole desktop, while a captured frame shows one monitor in physical pixels. Waypilot converts between the two for any mix of scaling, and refuses to click if it can't tell which monitor it sees.
+- **Fitting a model to the NPU.** The NPU runtime needs at least two object classes, but OmniParser has one. The export adds a second class that can never win, so the detections stay the same and no extra operations are needed.
+- **Not reading its own interface.** On Plasma 6.6 and newer, the bar asks KDE to leave it out of screen capture.
+- **Guards in code, not in prompts.** Checks on clicks, closing windows, volume and brightness are ordinary Python. A wrong guess from the model still has to get past them.
+
+It's about 14,500 lines of Python, with more than 1,100 automated tests and 39 tools for other AI assistants over MCP.
+
 ## Measured speed
 
 Measured on an ASUS ROG Flow Z13 with a Ryzen AI Max+ 395 and 64 GB of memory.
@@ -78,6 +103,7 @@ Measured on an ASUS ROG Flow Z13 with a Ryzen AI Max+ 395 and 64 GB of memory.
 |---|---|---|
 | Capture the screen | 3 to 7 ms | CPU |
 | Find icons (OmniParser v2, 640 px) | 63 ms | NPU |
+| Find icons (OmniParser v2, 320 px) | 29 ms | NPU |
 | Turn speech into text | about 0.12 s | CPU |
 | Run an exact command | 0.2 to 0.3 s | CPU |
 | Click something by name | about 1.2 s | NPU and CPU |
@@ -87,7 +113,7 @@ Measured on an ASUS ROG Flow Z13 with a Ryzen AI Max+ 395 and 64 GB of memory.
 
 Waypilot is a working prototype, built for and tested on one machine. Most testing still happens in dry run. Current work is on making harder clicks more accurate and proving voice control on two monitors. The long-term goal is to be faster than a person with a mouse and keyboard.
 
-More than 1,100 automated tests cover the logic without needing the special hardware.
+The automated tests cover the logic without needing the special hardware.
 
 ## Getting started
 
