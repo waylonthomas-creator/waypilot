@@ -2,7 +2,7 @@
 
 This guide visually walks through what happens from the moment you say **"click the search bar and type electronics"** until the mouse cursor moves and clicks on your KDE Wayland screen.
 
-![Waypilot Visual Clicking Anatomy](visual_clicking_diagram.png)
+> This page covers the clicks that the language model decides. A request that names one clear thing on the screen, such as "click Export", is normally matched from the screen text and icons without the model. See the [architecture](ARCHITECTURE.md).
 
 ---
 
@@ -60,7 +60,9 @@ sequenceDiagram
 
 ---
 
-## 3. Why "Click Chrome Icon" Works Great — While "Click Amazon Search Bar" Struggles
+## 3. Why "Click Chrome Icon" Was Easy and "Click Amazon Search Bar" Was Hard
+
+This was the design before the changes in section 5, and it explains why they were made.
 
 ```mermaid
 flowchart TD
@@ -68,13 +70,13 @@ flowchart TD
     Q1 -- "Yes (icons, buttons, logos)" --> A1["click_element(id)<br/>Python looks up exact (cx, cy)<br/>DEAD-CENTER ACCURACY"]
     Q1 -- "Box is too tiny / crowded" --> A2["zoom_region(x, y, 640)<br/>4x sharp crop + X & Y rulers<br/>then click_element / click_xy"]
     Q1 -- "No box (wide white search bar)" --> A3["click_xy(x, y)<br/>Qwen4 must read rulers itself"]
-    A3 --> P1["PROBLEM TODAY:<br/>see_screen only has a TOP X ruler<br/>(no LEFT Y ruler) -> Y is guessed!"]
+    A3 --> P1["THE PROBLEM:<br/>see_screen only had a TOP X ruler<br/>(no LEFT Y ruler) -> Y was guessed"]
 ```
 
-### The 3 Specific Bottlenecks on Pages Like Amazon
+### The 3 bottlenecks on pages like Amazon at that time
 
 1. **OmniParser v2 is an *icon* detector, not a *text-box* detector:** Buttons (`Go`, `Cart`, Chrome icon, Start logo) get clean cyan boxes `[id]` and exact red dots. Wide, flat white input bars (`Search Amazon...`) often get **no cyan box**, pushing Qwen4 into raw `click_xy(x, y)` guessing.
-2. **Missing Left Y Ruler on `see_screen`:** Currently `see_screen` draws pixel ticks across the **top (X)**, while only `zoom_region` draws **both X and Y rulers**. Without a Y ruler, Qwen4 frequently misses vertically on thin search bars.
+2. **Missing Left Y Ruler on `see_screen`:** `see_screen` drew pixel ticks across the **top (X)**, while only `zoom_region` drew **both X and Y rulers**. Without a Y ruler, Qwen4 frequently missed vertically on thin search bars.
 3. **Thinking Token Budget (`max_tokens = 512`):** When Qwen4 thinks over an image with a long conversation history, it can exhaust 512 tokens inside its reasoning block before emitting the click tool call.
 
 ---
@@ -92,7 +94,7 @@ On a single monitor, KDE Plasma 6 maps `[0..32767]` cleanly 1-to-1 across the en
 
 ---
 
-## 5. Active Fixes & Live Developer Overlay Mode
+## 5. The Fixes & Live Developer Overlay Mode
 
 All 4 visual-clicking upgrades and Developer Overlay Mode are now **LIVE**:
 

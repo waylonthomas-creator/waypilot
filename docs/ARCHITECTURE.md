@@ -1,6 +1,6 @@
-# Waypilot Setup & Architecture Summary (Strix Halo XDNA 2 NPU + Loom)
+# Waypilot architecture
 
-*Updated: 2026-12-28 · Workspace: `~/Projects/Linux General/waypilot`*
+*Updated: 2026-12-28*
 
 ---
 
@@ -119,9 +119,9 @@ Registered in `~/.gemini/config/mcp_config.json` (portable template in `mcp_conf
 
 ---
 
-## 7. Project Directory Map (`~/Projects/Linux General/waypilot`)
+## 7. Project Directory Map
 
-- **`AGENTS.md` / `README.md`** — Agent handoff & rules (`AGENTS.md`), user guide (`README.md`), visual clicking walkthrough (`docs/VISUAL_CLICKING.md`).
+- **`AGENTS.md` / `README.md`** — Agent handoff & rules (`AGENTS.md`), introduction (`README.md`), user guide (`docs/GUIDE.md`), visual clicking walkthrough (`docs/VISUAL_CLICKING.md`).
 - **`env.sh` & `opt/xrt/usr/`** — Locally built matched XRT `2.28.0` + `libxrt_driver_xdna.so.2.28.0` (`-nokmod`).
 - **`models/` & `data/`** — Static ONNX models (`omniparser-icon-640/320`, `yolov8n-320`) and persistent XDNA 2 `.rai` cache (not in Git).
 - **`tests/`** — 21 pytest suites (`pytest -q`, isolated from real desktop, NPU, mic, and input devices via `tests/conftest.py`).
@@ -139,7 +139,7 @@ Registered in `~/.gemini/config/mcp_config.json` (portable template in `mcp_conf
 1. **Master Dry-Run Switch:** `live_execute = false` in `~/.config/waypilot/config.toml` blocks all real desktop/browser/input actions across voice, typed, CLI, workflows, and MCP without restarting.
 2. **Exclusive NPU Access:** Only one runtime holds `/dev/accel/accel0` at a time (`Option B waypilot-npu-vision`, `Option A waypilot-flm`, or `Loom NPU`). Switch via `waypilot mode` or `⌃⌥N`.
 3. **Unlimited Memlock:** `/etc/security/limits.d/99-npu-memlock.conf` and `/etc/systemd/system/user@.service.d/99-npu-memlock.conf` set `memlock = unlimited`.
-4. **Lemonade Models After Reboot:** `~/.cache/huggingface/hub/` Loom models symlink to the Windows NTFS partition (`/run/media/way/303ADDAA3ADD6CFA`); mount it before restarting `lemond.service`.
+4. **Lemonade Models After Reboot:** `~/.cache/huggingface/hub/` Loom models symlink to a Windows NTFS partition on the development machine; mount it before restarting `lemond.service`.
 5. **Diagnostics & Tracing:**
    - Summary history (no secrets): `~/.cache/waypilot/agent_history.log` & `last_agent_run.log`
    - Detailed trace (opt-in): `waypilot trace on` → `~/.cache/waypilot/trace.log` (`waypilot trace off` / `clear`)
