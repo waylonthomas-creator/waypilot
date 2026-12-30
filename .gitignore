@@ -31,3 +31,36 @@ repro_bundles/
 .env
 
 !assets/*.png
+
+# Private app state, credentials, voice profiles and diagnostic exports
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.log.*
+*.jsonl
+*.db
+*.db-*
+*.sqlite*
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.pcm
+*.webm
+*.mp4
+*.mkv
+campplus-*.bin
+config.toml
+memory.json
+workflows.json
+cookies.json
+storage_state.json
+portal_restore_token
+bar_position.json
+replays/
+captures/
+recordings/
+browser-profile/
