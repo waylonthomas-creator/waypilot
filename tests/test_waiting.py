@@ -109,6 +109,10 @@ def test_a_no_at_the_end_of_the_line_above_counts():
     assert waiting.shows("Connected", [line("Your device is now", 1, 100), below])
     assert waiting.shows("Connected", [line("Your device is not yet", 1, 40), below])  # too far above
     assert waiting.shows("Connected", [line("Your device is not yet", 1, 100, 900), below])  # another column
+    split = [line("Your device", 1, 100), line("is not yet", 3, 100, 218), below]
+    assert not waiting.shows("Connected", split)
+    assert waiting.shows("Connected", [*split[:1], line("is now", 3, 100, 218), below])
+    assert waiting.shows("Connected", [line("No errors. Connected", 1, 100)])
 
 
 def test_words_in_two_boxes():
@@ -295,9 +299,17 @@ def test_waiting_follows_the_active_window(tv):
     agent_daemon.switch_monitor.assert_called_once_with("HDMI-A-1")
 
 
-def test_words_on_this_screen_are_waited_for_here(tv):
-    tv.screens = [["Uploading"], ["Uploading"], ["File"]]
-    assert tv.run_goal("wait until Uploading is gone", False)["final"] == '"Uploading" is gone.'
+def test_the_wait_and_the_step_after_it_use_the_same_screen(tv):
+    tv.screens = [["Save"]]  # on the built-in screen, but the user works on the TV
+    tv.run_goal("wait until Save appears", False)
+    assert tv.watched == "HDMI-A-1"
+
+
+def test_a_chosen_screen_is_waited_on(tv):
+    tv.run_goal("switch to the TV", False)
+    tv.watched, tv.screens = "eDP-1", [["Save"]]
+    agent_daemon.switch_monitor.reset_mock()
+    assert tv.run_goal("wait until Save appears", False)["final"] == '"Save" is there.'
     agent_daemon.switch_monitor.assert_not_called()
 
 

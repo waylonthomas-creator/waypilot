@@ -410,16 +410,14 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                 say(waiting_for)
             return not covered
 
+        # The step after the wait acts where the user works, so the words must be looked for there too.
+        if self._screens.may_offer() and (problem := self._follow_user([])):
+            return {"ok": False, "error": problem}
         started = time.monotonic()
         waiting_for = action_check.step_text("wait_for_text", {"text": text, "gone": gone})
         say(waiting_for)  # for as long as the wait can last
         if not gone:
             already = bool(seen())
-        if self._screens.may_offer() and not seen():  # the words are not here, so look where the user works
-            if problem := self._follow_user([]):
-                return {"ok": False, "error": problem}
-            last = None  # that was perhaps another screen
-            already = not gone and bool(seen())
         how = waiting.watch(seen, gone, limit_s, lambda: self._stopped(not self.op.input.dry_run), sure)
         waited = time.monotonic() - started
         self._deadline += waited

@@ -762,7 +762,7 @@ def test_going_back_to_a_window_ends_the_choice(tv):
     assert tv.watched["name"] == "HDMI-A-1"
 
 
-@pytest.mark.parametrize("request_", ["In the email it says Donate.", "On the website it says Donate."])
+@pytest.mark.parametrize("request_", ["In the email it says Donate.", "On the website it says Donate.", "On top of that, it says Donate.", "Over the weekend it says Donate.", "In the middle of the article it says Donate."])
 def test_an_ordinary_sentence_after_a_miss_is_no_click(engine, request_):
     engine.windows = [{"cls": "org.kde.kate", "caption": "x", "active": True}]
     engine.run_goal("click the gift card button", False)
@@ -785,13 +785,13 @@ def test_a_description_after_a_miss_is_a_new_try(engine):
     assert engine.op.click_element.call_count == 1  # nothing was missed this time
 
 
-@pytest.mark.parametrize("first", ["Ima", "Free images of cats and dogs"])
+@pytest.mark.parametrize("first", ["Ima", "Ima ges", "Free images of cats and dogs"])
 @pytest.mark.parametrize("later,final", [("white", 'Dry run: I would click "Images".'), ("black", "The screen changed while I was reading it, so nothing was clicked. Please ask again.")])
 def test_small_text_on_a_4k_screen_is_read_again(engine, monkeypatch, first, later, final):
     seen = []
 
     def look(op, _region, **_k):
-        op.last_elements, op.last_image = [text(1, first, 2000, 700)], Image.new("RGB", (3840, 2160), "white")
+        op.last_elements, op.last_image = [text(1, first, 2000, 700)] if first != "Ima ges" else [text(1, "Ima", 2000, 700), text(2, "ges", 2032, 700)], Image.new("RGB", (3840, 2160), "white")
         return "Annotated", "aW1n"
 
     def read(_op, _img, box):
@@ -807,3 +807,10 @@ def test_small_text_on_a_4k_screen_is_read_again(engine, monkeypatch, first, lat
     engine.op.capturer.capture.return_value = (Image.new("RGB", (3840, 2160), later), 1.0)
     assert engine.run_goal("click Images", False)["final"] == final
     assert seen == [(0, 0, 2080, 2160), (1760, 0, 3840, 2160)]
+
+
+@pytest.mark.parametrize("place", ["Just below the search bar,", "At the top of the page", "On the left,", "In the top right corner", "It's in the middle of the screen,", "Next to Images"])
+def test_a_place_after_a_miss_is_a_new_try(engine, place):
+    engine.windows = [{"cls": "org.kde.kate", "caption": "x", "active": True}]
+    engine.run_goal("click the gift card button", False)
+    assert engine.run_goal(f"{place} it says Donate.", False)["final"] == 'Dry run: I would click "Donate".'
