@@ -164,7 +164,9 @@ class ClickMixin:
                     self._image_message([img]),
                 ]
         # Words within a longer text may be the wrong place, if the item itself was too small to be read.
-        exact = any(click_target.key(i.label) == click_target.key(target.missing_name) for i in found.items)
+        # So may a name put together from pieces such as "Ima" and "ges".
+        read = {e.id: click_target.key(click_target.visible_text(e)) for e in self.op.last_elements} if tool == "click_element" else {}
+        exact = any(read.get(i.id) == click_target.key(target.missing_name) for i in found.items)
         if tool == "click_element" and target.missing_name and not exact:
             found, changed = self._look_closer(target, found, log_lines)
             if changed:
