@@ -1,5 +1,5 @@
 # Source this file to put the matched XRT 2.28.0 + amdxdna plugin on PATH & LD_LIBRARY_PATH:
-#   source "~/Projects/Linux General/waypilot/env.sh"
+#   source "/path/to/waypilot/env.sh"
 
 _XDNA_STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export XILINX_XRT="${_XDNA_STACK_DIR}/opt/xrt/usr"

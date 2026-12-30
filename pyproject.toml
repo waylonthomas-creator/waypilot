@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "waypilot"
 version = "0.2.0"
-description = "Fast local Wayland desktop & game co-pilot powered by AMD XDNA 2 NPU vision + local LLM (Loom / Lemonade)"
+description = "Local voice copilot for the Linux desktop, using the AMD XDNA 2 NPU and a local language model"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
