@@ -75,7 +75,7 @@ from waypilot.hands import Hands
 from waypilot.level_guard import LevelGuard
 from waypilot.private_files import private_stream, private_text
 from waypilot.memory_store import find_recent_files, forget_fact, format_memory_context, read_clipboard, remember_fact
-from waypilot.monitors import switch_monitor
+from waypilot.monitors import is_built_in, is_shared, switch_monitor
 from waypilot.qwen4_agent import _render_som_image, _render_zoom_image, _to_bool, make_screen_map
 from waypilot.reflex_engine import REFLEX_STEP_FIELDS, ThreeSpeedOperator, check_reflex_steps
 from waypilot.screen_layout import find_output, get_outputs, read_stream_frame
@@ -145,6 +145,9 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
     _simulated = False  # whether an action of this request was only pretended
     _from_voice = _read_back = _typed = _may_run = False
     _assumed_front: dict[str, Any] | None = None
+    # The window that was active when the user chose a screen: (class, monitor). Kept when the conversation is
+    # forgotten, because the choice of screen is kept as well.
+    _chosen_over: tuple[str, str] | None = None
 
     def __init__(self) -> None:
         self.cfg = load_config()
@@ -407,13 +410,14 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                 say(waiting_for)
             return not covered
 
+        # The step after the wait acts where the user works, so the words must be looked for there too.
+        if self._screens.may_offer() and (problem := self._follow_user([])):
+            return {"ok": False, "error": problem}
         started = time.monotonic()
         waiting_for = action_check.step_text("wait_for_text", {"text": text, "gone": gone})
         say(waiting_for)  # for as long as the wait can last
         if not gone:
             already = bool(seen())
-        if self._works_elsewhere() and not seen():
-            return {"ok": False, "error": f'The window in front is on the other screen, and I don\'t see "{text}" on this one. Say "switch to the other monitor" first.'}
         how = waiting.watch(seen, gone, limit_s, lambda: self._stopped(not self.op.input.dry_run), sure)
         waited = time.monotonic() - started
         self._deadline += waited
@@ -427,15 +431,6 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
             "late": f'I stopped waiting: after {_spoken_time(limit_s)}, "{text}" {"is still on the screen" if gone else "has not appeared"}.',
         }[how]
         return {"ok": False, "error": why}
-
-    @staticmethod
-    def _works_elsewhere() -> bool:
-        """Whether the active window is on a screen that Waypilot is not looking at."""
-        outputs = get_outputs()
-        frame = read_stream_frame() if len(outputs) > 1 else None
-        watched = find_output(frame, outputs) if frame else None
-        active = next((w for w in list_windows() if w.get("active")), {}) if watched else {}
-        return bool(active.get("monitor")) and watched is not None and active["monitor"] != watched.name
 
     def _wait_step(self, wait: waiting.Wait, log_lines: list[str]) -> str:
         """Carry out "wait until Save appears" and word the answer."""
@@ -612,6 +607,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
             res = switch_monitor(target)
             if res.get("ok"):
                 self._screens.record_switch()
+                self._chosen_over = self._active_place()
             return json.dumps(res), None
 
         if name == "set_level":
@@ -1134,6 +1130,7 @@ class WarmAgentEngine(ClickMixin, StepsMixin):
                     if self._before_question is not None:
                         self.messages = list(self._before_question)
                     if res.get("ok"):
+                        self._chosen_over = self._active_place()
                         # Now do what was asked for before the question, on the other screen.
                         goal = self._said = earlier
                         self._was_action = self._was_question = False

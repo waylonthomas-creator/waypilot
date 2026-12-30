@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from waypilot.desktop_ops import app_name
+from waypilot.quick_commands import search_text
 
 # Tools that only look. A request to do something needs at least one call to any other tool.
 LOOKING = {
@@ -200,6 +201,8 @@ def would_do(tool: str, args: dict[str, Any]) -> str:
         return f'{"double-" if a("double") else ""}click "{a("label")}" at {a("x")}, {a("y")}'
     if tool == "click_xy":
         return f"{a('button') or 'left'}-click at {a('x')}, {a('y')}"
+    if tool in ("open_url", "browser_navigate") and (search := search_text(str(a("url") or ""))):
+        return f"search {search}" + (" in Chrome" if tool == "browser_navigate" else "")
     if tool in simple:
         phrase, key = simple[tool]
         return phrase.format(a(key))
