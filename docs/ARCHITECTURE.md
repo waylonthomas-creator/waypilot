@@ -8,13 +8,10 @@
 
 | Component | Details |
 |---|---|
-| **Machine** | ASUS ROG Flow Z13 (`GZ302EA`, BIOS `GZ302EA.314`) |
-| **APU / CPU** | AMD Ryzen AI Max+ 395 ("Strix Halo", Zen 5, 32 threads) |
-| **GPU** | AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs, `rdna://0`) |
-| **NPU** | AMD XDNA 2 (`1022:17f0:11`, `0000:c5:00.1`, `aie2p`, `6×8` array, `/dev/accel/accel0`, GID `987`) |
-| **NPU Firmware / Driver** | Mainline `amdxdna` (`v0.10`), FW `1.1.2.65` |
-| **Memory** | 64 GB unified RAM (`61.9 GiB` usable) |
-| **OS / Desktop** | CachyOS (Arch-based), Kernel `7.4.0-1-cachyos`, KDE Plasma 6 Wayland (`eDP-1` `2560×1600` @ 1.75× scale + optional HDMI TV), `/` `201 GiB` Btrfs |
+| **CPU / GPU** | AMD Ryzen AI Max+ 395 and Radeon 8060S (Zen 5, RDNA 3.5) |
+| **NPU** | AMD XDNA 2 with the mainline amdxdna driver and access to `/dev/accel/accel0` |
+| **Memory** | 64 GB unified RAM in the benchmark setup |
+| **OS / Desktop** | Arch-based Linux, KDE Plasma 6 Wayland, mixed-scale displays |
 | **Key Remapper** | Toshy (`xwaykeyz`) — macOS shortcuts active; `waypilot-keyboard` added to Toshy `ignore_devices` |
 
 ---
@@ -139,7 +136,7 @@ Registered in `~/.gemini/config/mcp_config.json` (portable template in `mcp_conf
 1. **Master Dry-Run Switch:** `live_execute = false` in `~/.config/waypilot/config.toml` blocks all real desktop/browser/input actions across voice, typed, CLI, workflows, and MCP without restarting.
 2. **Exclusive NPU Access:** Only one runtime holds `/dev/accel/accel0` at a time (`Option B waypilot-npu-vision`, `Option A waypilot-flm`, or `Loom NPU`). Switch via `waypilot mode` or `⌃⌥N`.
 3. **Unlimited Memlock:** `/etc/security/limits.d/99-npu-memlock.conf` and `/etc/systemd/system/user@.service.d/99-npu-memlock.conf` set `memlock = unlimited`.
-4. **Lemonade Models After Reboot:** `~/.cache/huggingface/hub/` Loom models symlink to a Windows NTFS partition on the development machine; mount it before restarting `lemond.service`.
+4. **Lemonade Models After Reboot:** `~/.cache/huggingface/hub/` Loom models may point to external storage. Mount it before restarting `lemond.service`.
 5. **Diagnostics & Tracing:**
    - Summary history (no secrets): `~/.cache/waypilot/agent_history.log` & `last_agent_run.log`
    - Detailed trace (opt-in): `waypilot trace on` → `~/.cache/waypilot/trace.log` (`waypilot trace off` / `clear`)
