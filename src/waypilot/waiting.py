@@ -106,11 +106,10 @@ def in_order(request: str) -> str:
     return f"{wait} and {do}"
 
 
-def _before(item: Item, items: list[Item]) -> str:
-    """The text right before this one, if the reading step split a sentence there, or the line above ends with "not yet"."""
-    words: list[str] = []
-    start = item
-    while item.bbox and len(words) < 5:
+def _pieces_before(item: Item, items: list[Item]) -> list[Item]:
+    """The texts right before this one in the same line, if the reading step split it there."""
+    out: list[Item] = []
+    while item.bbox and len(out) < 5:
         x1, y1, _x2, y2 = item.bbox
         left = [
             i for i in items if i.bbox and i.label and i.bbox[0] < x1 and -0.3 * (y2 - y1) <= x1 - i.bbox[2] <= (3 if _NOT.search(i.label) else 0.6) * (y2 - y1)
@@ -119,13 +118,26 @@ def _before(item: Item, items: list[Item]) -> str:
         if not left:
             break
         item = max(left, key=lambda i: i.bbox[0] if i.bbox else 0)
-        words.insert(0, item.label.lower())
-    if not words and start.bbox:
-        x1, y1, x2, y2 = start.bbox
-        for i in items:
-            if i.bbox and len(i.label.split()) >= 3 and _NOT.search(i.label) and -0.3 * (y2 - y1) <= y1 - i.bbox[3] <= y2 - y1 and i.bbox[0] < x2 and x1 < i.bbox[2]:
-                return i.label.lower() + " "
-    return " ".join(words) + " " if words else ""
+        out.insert(0, item)
+    return out
+
+
+def _before(item: Item, items: list[Item]) -> str:
+    """The text right before this one: in the same line, or the line above if that ends with "not yet"."""
+    if pieces := _pieces_before(item, items):
+        return " ".join(i.label.lower() for i in pieces) + " "
+    if item.bbox is None:
+        return ""
+    x1, y1, x2, y2 = item.bbox
+    for last in items:
+        if last.bbox is None or not _NOT.search(last.label) or not -0.3 * (y2 - y1) <= y1 - last.bbox[3] <= y2 - y1:
+            continue
+        line = [*_pieces_before(last, items), last]
+        text = " ".join(i.label.lower() for i in line)
+        start = line[0].bbox[0] if line[0].bbox else last.bbox[0]
+        if len(text.split()) >= 3 and start < x2 and x1 < last.bbox[2]:
+            return text + " "
+    return ""
 
 
 def _denied(before: str, name: str) -> bool:

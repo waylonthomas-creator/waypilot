@@ -39,7 +39,11 @@ _ORDER = {
 }
 _ORDINAL = r"first|1st|top|upper|second|2nd|third|3rd|fourth|4th|last|bottom|lower|left|right"
 _SAYS = re.compile(r"^.*\b(?:it|that|which) (?:just )?says (?P<name>.+)$", re.I)  # "just below the search bar, it says Shopping"
-_PLACE = re.compile(r"^(?:(?:no|it['’]?s|it is|just|right|directly)[\s,]+)*(?:below|under|underneath|above|over|next to|beside|near|between|(?:(?:at|in|on|to) )?(?:the )?(?:very |far )?(?:left|right|top|bottom|middle|corner|upper|lower))\b", re.I)
+_PLACE = re.compile(  # "in the middle of the article it says ..." is about what is written, not where to click
+    r"^(?:(?:no|it['’]?s|it is|just|right|directly)[\s,]+)*(?:(?:below|under|underneath|above|next to|beside|near|between)\b"
+    r"|(?:(?:at|in|on|to) )?(?:the )?(?:very |far )?(?:(?:left|right|top|bottom|middle|corner|upper|lower|side|hand)\b[ -]?)+"
+    r"(?:of (?:the |this |my )?(?:screen|page|window))?[\s,]*(?:it|that|which)\b)", re.I
+)
 _LEADING = re.compile(rf"^(?P<where>{_ORDINAL}) (?P<name>.+)$", re.I)
 _TRAILING = re.compile(r"^(?P<name>.+?) (?:at|in|on|near) (?:the )?(?:very )?(?P<where>top|bottom|left|right|header|footer)(?: of .*)?$", re.I)
 _LOOKS = re.compile(r"^(?:(?:red|green|blue|yellow|orange|purple|pink|black|white|gr[ae]y|dark|light|big|small|little|large|round)\s+)+(?=\w)", re.I)
