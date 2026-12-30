@@ -12,7 +12,7 @@ from PIL import Image
 
 from test_click_target import engine as click_engine  # noqa: F401
 from test_click_target import icon, text
-from waypilot import agent_daemon, corrections, hands, listen_ahead, quick_commands, race, steps, timeline
+from waypilot import action_check, agent_daemon, corrections, hands, listen_ahead, quick_commands, race, steps, timeline
 from waypilot.screen_map import ScreenMap, areas_to_read, changed_areas
 
 CHROME = {"cls": "google-chrome", "caption": "Cats - YouTube - Google Chrome", "active": True}
@@ -100,7 +100,7 @@ def test_steps_run_in_order_without_the_model(engine):
 
 def test_search_after_opening_a_site_is_one_step(engine):
     res = engine.run_goal("Open YouTube and search for cats", False)
-    assert res["final"] == "Dry run: I would open https://www.youtube.com/results?search_query=cats."
+    assert res["final"] == "Dry run: I would search YouTube for \"cats\"."
 
 
 @pytest.mark.parametrize("request_", ["go to youtube.com", "Open YouTube.", "scroll down", "new tab", "type hello"])
@@ -314,3 +314,10 @@ def test_reset_drops_early_app_and_previous_click(engine):
     answer = engine.run_goal("no, the other one", False)
     assert "full command" in answer["final"]
     engine.op.click_element.assert_not_called()
+
+
+def test_the_answer_names_the_search_words():
+    url = "https://www.youtube.com/results?search_query=low+by+music"
+    assert quick_commands.done_text("open_url", {"url": url}) == 'Searching YouTube for "low by music".'
+    assert action_check.would_do("open_url", {"url": url}) == 'search YouTube for "low by music"'
+    assert action_check.would_do("open_url", {"url": "https://www.youtube.com"}) == "open https://www.youtube.com"

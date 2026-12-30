@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote_plus
 
 from waypilot.close_guard import closing
 from waypilot.screen_guard import requested_monitor
@@ -240,8 +240,20 @@ def search_on(request: str, site: str) -> str:
     return f"{re.sub(r'[ .!?]+$', '', request.strip())} on {site}"
 
 
+def search_text(url: str) -> str:
+    """'YouTube for "lo-fi music"' for a results page, or ''. Naming the words lets the user notice a mishearing."""
+    for name, (_home, results) in SITES.items():
+        if results and url.startswith(results) and (words := unquote_plus(url[len(results):].partition("&")[0]).strip()):
+            words = words if len(words) <= 80 else words[:80].rstrip() + "..."
+            shown = {"youtube": "YouTube", "github": "GitHub"}.get(name, name.title())
+            return f'{shown} for "{words}"'
+    return ""
+
+
 def done_text(tool: str, args: dict[str, Any]) -> str:
     if tool == "open_url":
+        if search := search_text(args["url"]):
+            return f"Searching {search}."
         site = re.sub(r"^https?://(www\.)?|[/?].*$", "", args["url"])
         return f"Searching {site}." if re.search(r"[?&/](q|k|search|search_query)=|/search/", args["url"]) else f"Opening {site}."
     if tool == "scroll":
