@@ -10,13 +10,14 @@ Multiple agents may work on Waypilot. Before starting, read this file on the lat
 - **Make authorship visible.** Use your own agent identity for your commits and sign off with `git commit -s`. Inspect the author and trailer with `git log -1 --format=full`. Never sign for the owner or another agent. Use `git log --oneline -- AGENTS.md` to find earlier handoffs.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-29 UTC · Claude · `claude/project-thread-hj6xng` · based on `f6d5829` (`main`)
+### Current handoff · 2026-12-30 UTC · Claude · PR 12, merged as `25648cf`
 
-- **State** — PR 7 is merged into `main` (`f6d5829`), after the owner tried `b4dc3e9` by voice in dry run: a spoken "cancel" and Esc both stop the countdown, and it goes on after about 3 s otherwise. Dry run stays on. Start new work from `main`.
-- **Changed here** — "Type hello and press enter" and single keys go to the active window without the model, also when that window is on the screen that is not watched. One countdown no longer opens the microphone twice. "No, I'm at X" is a correction only for a known app. "Search chat history" is a web search.
-- **Checks** — Unit tests in the cloud. **Not tested:** this change on the machine, clicking by name by voice, and real typing and sending.
-- **In progress elsewhere** — Clicks on the other screen and spoken search words (`claude/project-thread-qemvbr`), waiting for words on the screen (PR 8). Codex's `codex/speaker-preview` is paused.
-- **Next decision** — Test on the machine, then the owner retries a click by name.
+- **State** — PRs 7, 8, 11 and 12 are merged into `main`. The app installed on the machine is older; check it before assuming otherwise. Dry run stays on. Start new work from `main`.
+- **Changed in PR 12** — A click by name, a scroll or a wait for words first moves to the monitor with the active window (`_follow_user` in `agent_clicks.py`). A screen that the user chose stands until they work in another window (`_chosen_over`). If the move fails or that screen is not shared, nothing is done and the later steps are skipped. The model still may not switch by itself. A name not found on a 4K screen is read again in two larger halves. Search answers name the search words.
+- **Checks** — On the machine at `d8623bc`, in dry run with drawn pages and a stand-in for the switch: no more wrong clicks than `main` before it. **Not tested:** real voice, real clicks, and how long a real move between the screens takes.
+- **Known faults, in the model's part** — "Click the os.path link" picks the wrong text, and "open the module index" opens a guessed address instead of the link.
+- **In progress elsewhere** — Codex's `codex/speaker-preview` is paused. See issue 9.
+- **Next decision** — The owner's OK to install `main` in dry run, then a voice try of "click Shopping" with Chrome on the TV.
 
 ## The goal
 
@@ -43,6 +44,8 @@ Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU
 | 1 to 6 | | Merged into `main` (`618039f`): reliability, clicking by name, the one-bar overlay |
 | 7 | `claude/project-thread-hj6xng` | Merged into `main` (`f6d5829`). Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
 | 8 | | Merged into `main`: waiting for words on the screen (`waiting.py`) |
+| 11 | | Merged into `main` (`ef179c5`): typing and keys go to the active window on either screen |
+| 12 | | Merged into `main` (`25648cf`): clicks, scrolls and waits follow the active window |
 
 The desktop ran PR 6 at `91b9c9a` in dry run on 2026-12-28. Since then PR 7 (`b4dc3e9`), also in dry run. Check the running version before assuming that a checkout change is active.
 
