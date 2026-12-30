@@ -11,14 +11,12 @@ Multiple agents may work on Waypilot. Before starting, read this file on the lat
 - **Public repository.** Use a GitHub noreply address or the existing local agent identity. Omit private session links from commits and PRs. Before pushing, run `python3 scripts/check_privacy.py origin/main` and inspect any media manually. Never merge pre-cleanup history into a rewritten branch.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-30 UTC · Claude · PR 12, merged as `eae90ee`
+### Current handoff · 2026-12-30 UTC · Codex · PR 15 · `codex/privacy-guards` from `60ee47f`
 
-- **State** — PRs 7, 8, 11 and 12 are merged into `main`. The app installed on the machine is older; check it before assuming otherwise. Dry run stays on. Start new work from `main`.
-- **Changed in PR 12** — A click by name, a scroll or a wait for words first moves to the monitor with the active window (`_follow_user` in `agent_clicks.py`). A screen that the user chose stands until they work in another window (`_chosen_over`). If the move fails or that screen is not shared, nothing is done and the later steps are skipped. The model still may not switch by itself. A name not found on a 4K screen is read again in two larger halves. Search answers name the search words.
-- **Checks** — On the machine at `e2d7839`, in dry run with drawn pages and a stand-in for the switch: no more wrong clicks than `main` before it. **Not tested:** real voice, real clicks, and how long a real move between the screens takes.
-- **Known faults, in the model's part** — "Click the os.path link" picks the wrong text, and "open the module index" opens a guessed address instead of the link.
-- **In progress elsewhere** — Codex's `codex/speaker-preview` is paused. See issue 9.
-- **Next decision** — The owner's OK to install `main` in dry run, then a voice try of "click Shopping" with Chrome on the TV.
+- **Cleanup** — All 12 original public branches were rewritten and verified. Start from a fresh checkout of the cleaned main. Do not merge pre-cleanup history. Check issue 9 before editing.
+- **Safeguards** — New pre-push privacy check and PR workflow, expanded ignore rules, reduced local setup detail. GitHub secret scanning, push protection and Dependabot security updates enabled. Check media and PR descriptions manually.
+- **Checks** — Isolated local suite and GitHub tests passed on the safeguards. The installed app and desktop were left alone. Historical pull request references need separate follow-up with GitHub Support.
+- **Next decision** — Speaker preview remains paused. Obtain owner approval before installing or restarting. Known gaps from PR 12 include clicks on ambiguous documentation links and untested real input across monitors.
 
 ## The goal
 
