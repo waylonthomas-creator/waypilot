@@ -23,7 +23,7 @@ Multiple agents may work on Waypilot. Before starting, read this file on the lat
 
 Waypilot is a voice and text assistant for one Linux PC. It turns "open Chrome and search for cats" into real clicks, keys and app switches. Everything runs locally. The owner wants something like ChatGPT Skydive, but private and tuned to this hardware, and in the end **faster than a person with mouse and keyboard**. The parts they care about most: it acts while they talk, they can steer it mid-task, and it already knows what is on the screen. Drawing (on the screen, then in apps such as Krita) comes later.
 
-Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU), 64 GB, CachyOS, KDE Plasma 6 on Wayland, Toshy key remapping, built-in screen plus an HDMI TV. More in `SETUP_SUMMARY.md` (dated 2026-12-23, partly outdated).
+Machine: ASUS ROG Flow Z13, Ryzen AI Max+ 395 (CPU, Radeon 8060S GPU, XDNA 2 NPU), 64 GB, CachyOS, KDE Plasma 6 on Wayland, Toshy key remapping, built-in screen plus an HDMI TV. More in `docs/ARCHITECTURE.md`.
 
 ## Rules that must not be broken
 
@@ -77,14 +77,13 @@ Coordinates: KWin stretches an absolute pointer over the whole workspace, so a p
 ```text
 waypilot/                  the repository; on the machine: ~/Projects/Linux General/waypilot
 ├── AGENTS.md              this guide
-├── README.md              for the user: commands, hotkeys, settings
-├── SETUP_SUMMARY.md       hardware and installation notes
+├── README.md              the introduction that visitors see; keep it short
 ├── pyproject.toml         package and dependencies
 ├── src/waypilot/          the app itself, one flat folder of Python files (map above)
 ├── tests/                 one file per area; conftest.py keeps the real desktop out
 ├── scripts/               start_*.sh and stop_*.sh for each service, npu_mode.sh, setup, measurements
 ├── assets/                logo and icons
-├── docs/                  how clicking by sight works
+├── docs/                  GUIDE.md (commands, hotkeys, settings), ARCHITECTURE.md (hardware, services), VISUAL_CLICKING.md
 ├── models/                icon detector (.onnx); not in git, made by scripts/export_models.py
 ├── repro_bundles/         saved debug captures; private, not in git
 ├── data/, build/, opt/    NPU cache and driver builds; not in git
@@ -112,7 +111,7 @@ python3.12 -m venv .venv && .venv/bin/pip install -e ".[test]"   # a fresh insta
 .venv/bin/python -m pytest -q                                      # about 40 s
 ```
 
-The tests need no NPU, desktop, microphone or model, and `tests/conftest.py` blocks real actions. They do not prove that something works on KDE. There is no CI, so run them before each push. Add a test for each bug you fix.
+The tests need no NPU, desktop, microphone or model, and `tests/conftest.py` blocks real actions. They do not prove that something works on KDE. GitHub also runs them on each pull request (`.github/workflows/tests.yml`); run them before each push too. Add a test for each bug you fix.
 
 On the machine, `.venv` already exists and works (Python 3.13); do not rebuild it. `waypilot stop` and `waypilot start` load new code; ask first, since the bar appears. Restart Antigravity after changing branch or dry run, because its own `waypilot mcp` keeps the old code. For a check without touching the running services, use a separate `git worktree` with `PYTHONPATH=<worktree>/src`.
 

@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "waypilot": {
-      "command": "/home/way/Projects/Linux General/waypilot/.venv/bin/waypilot",
+      "command": "/path/to/waypilot/.venv/bin/waypilot",
       "args": ["mcp"]
     }
   }

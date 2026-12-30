@@ -3,7 +3,7 @@
 # on a separate port (default 8003) so it runs alongside your GPU Qwen4 Loom server (8002).
 set -euo pipefail
 
-LOOM_BIN="${LOOM_BIN:-/home/way/.cache/lemonade/bin/loom/releases/v0.3.0}"
+LOOM_BIN="${LOOM_BIN:-${HOME}/.cache/lemonade/bin/loom/releases/v0.3.0}"
 PORT="${LOOM_NPU_PORT:-8003}"
 STATE_DIR="${HOME}/.cache/loom-serve"
 MODEL_ARG="${1:-}"

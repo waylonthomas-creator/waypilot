@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LOOM_BIN="${LOOM_BIN:-/home/way/.cache/lemonade/bin/loom/releases/v0.3.0}"
+LOOM_BIN="${LOOM_BIN:-${HOME}/.cache/lemonade/bin/loom/releases/v0.3.0}"
 PROBE_PORT="${PROBE_PORT:-18199}"
 
 echo "=== 1. Kernel Driver & Device Node ==="
