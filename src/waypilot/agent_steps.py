@@ -36,6 +36,14 @@ class StepsMixin:
             tool, args = "open_url", {"url": visit[0]}
         elif (call := None if self._app(goal) else self._act_call(goal)) is not None:
             tool, args = call
+            if tool == "scroll":
+                # The wheel turns whatever is under the pointer, so it must be on the user's screen.
+                if self._assumed_front is None and self._screens.may_offer() and (problem := self._follow_user(log_lines)):
+                    self._failed = True
+                    return problem
+                if (frame := d.read_stream_frame()) is not None:
+                    self.op.input.frame = frame
+                    args.update(x=frame.width // 2, y=frame.height // 2)
         elif (parsed := quick_commands.parse_app(goal)) is not None:
             if re.search(rf"\b{re.escape(parsed[0])}\b", d.format_memory_context(), re.I):
                 return None  # the user has told Waypilot something about this name
@@ -114,9 +122,6 @@ class StepsMixin:
             if front is None or not front.get("active", True):  # keys go to the active window, also if that is on the screen that is not watched
                 front = next((w for w in windows if w.get("active")), None)
             call = quick_commands.act_call(goal, front) if front else None
-        if call is not None and call[0] == "scroll" and (frame := d.read_stream_frame()) is not None:
-            self.op.input.frame = frame
-            call[1].update(x=frame.width // 2, y=frame.height // 2)
         return call
 
     def _is_step(self, text: str) -> bool:
