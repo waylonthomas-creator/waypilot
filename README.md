@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/waylonthomas-creator/waypilot/actions/workflows/tests.yml"><img src="https://github.com/waylonthomas-creator/waypilot/actions/workflows/tests.yml/badge.svg?branch=main" alt="Test status"></a>
+  <a href="https://github.com/waysai/waypilot/actions/workflows/tests.yml"><img src="https://github.com/waysai/waypilot/actions/workflows/tests.yml/badge.svg?branch=main" alt="Test status"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11 or newer">
   <img src="https://img.shields.io/badge/KDE_Plasma_6-Wayland-1D99F3?logo=kde&logoColor=white" alt="KDE Plasma 6 on Wayland">
   <img src="https://img.shields.io/badge/AMD-XDNA_2_NPU-ED1C24?logo=amd&logoColor=white" alt="AMD XDNA 2 NPU">
@@ -120,7 +120,7 @@ The automated tests cover the logic without needing the special hardware.
 You need Linux with KDE Plasma 6 on Wayland, an AMD XDNA 2 NPU, and a local model server such as [Lemonade](https://lemonade-server.ai). The setup scripts are written for Arch-based systems, and setup is still hands-on.
 
 ```bash
-git clone https://github.com/waylonthomas-creator/waypilot.git
+git clone https://github.com/waysai/waypilot.git
 cd waypilot
 python3.12 -m venv .venv
 .venv/bin/pip install -e ".[export]"
