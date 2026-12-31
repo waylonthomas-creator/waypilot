@@ -11,9 +11,9 @@ Multiple agents may work on Waypilot. Before starting, read this file on the lat
 - **Public repository.** Use a GitHub noreply address or the existing local agent identity. Omit private session links from commits and PRs. Before pushing, run `python3 scripts/check_privacy.py origin/main` and inspect any media manually. Never merge pre-cleanup history into a rewritten branch.
 - **Publish carefully.** Before an authorized push, fetch and recheck the remote head. If it moved, review the intervening work and reconcile the handoff before proceeding. Never overwrite another agent's push. Verify the remote commit after publishing. If work stays local, tell the owner which branch has it.
 
-### Current handoff · 2026-12-30 UTC · Codex · PR 15 · `codex/privacy-guards` from `60ee47f`
+### Current handoff · 2026-12-30 UTC · Codex · PR 15 · `codex/privacy-guards` from `1e97113`
 
-- **Cleanup** — All 12 original public branches were rewritten and verified. Start from a fresh checkout of the cleaned main. Do not merge pre-cleanup history. Check issue 9 before editing.
+- **Cleanup** — All 12 original public branches were rewritten and verified. Start from a fresh checkout of the cleaned main. On 2026-12-31 UTC the owner had commit credits changed, which gave every commit a new id: older clones and branches, including ones made after the privacy cleanup, must not be merged or pushed. Do not merge pre-cleanup history. Check issue 9 before editing.
 - **Safeguards** — New pre-push privacy check and PR workflow, expanded ignore rules, reduced local setup detail. GitHub secret scanning, push protection and Dependabot security updates enabled. Check media and PR descriptions manually.
 - **Checks** — Isolated local suite and GitHub tests passed on the safeguards. The installed app and desktop were left alone. Historical pull request references need separate follow-up with GitHub Support.
 - **Next decision** — Speaker preview remains paused. Obtain owner approval before installing or restarting. Known gaps from PR 12 include clicks on ambiguous documentation links and untested real input across monitors.
@@ -40,13 +40,13 @@ Machine: AMD Ryzen AI Max+ (Radeon GPU and XDNA 2 NPU), KDE Plasma 6 on Wayland,
 
 | PR | Branch | State |
 |---|---|---|
-| 1 to 6 | | Merged into `main` (`622f739`): reliability, clicking by name, the one-bar overlay |
-| 7 | `claude/project-thread-hj6xng` | Merged into `main` (`2402ceb`). Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
+| 1 to 6 | | Merged into `main` (`18bd0df`): reliability, clicking by name, the one-bar overlay |
+| 7 | `claude/project-thread-hj6xng` | Merged into `main` (`c719317`). Speed: acts while talking, several steps per sentence, corrections, live screen map, this file, and Codex's privacy and continuous preview work |
 | 8 | | Merged into `main`: waiting for words on the screen (`waiting.py`) |
-| 11 | | Merged into `main` (`6ebb4fb`): typing and keys go to the active window on either screen |
-| 12 | | Merged into `main` (`eae90ee`): clicks, scrolls and waits follow the active window |
+| 11 | | Merged into `main` (`8840706`): typing and keys go to the active window on either screen |
+| 12 | | Merged into `main` (`0795aac`): clicks, scrolls and waits follow the active window |
 
-The desktop ran PR 6 at `a8c27c8` in dry run on 2026-12-28. Since then PR 7 (`a16e153`), also in dry run. Check the running version before assuming that a checkout change is active.
+The desktop ran PR 6 at `10ee33a` in dry run on 2026-12-28. Since then PR 7 (`8e0eba7`), also in dry run. Check the running version before assuming that a checkout change is active.
 
 ## How it fits together
 
@@ -122,12 +122,12 @@ Logs: `~/.cache/waypilot/agent_history.log` (times and results only), `trace.log
 
 ## What is measured on the machine
 
-- Real clicks: one per monitor within half a pixel; later 10 of 10 requests right on local practice pages in a test Chrome (`77120db`).
-- 56 click requests in dry run (`cff578d`): 3 wrong clicks by sight, 1 with Chrome's debugging tools, plus 8 and 5 needless questions.
-- Harder click requests in dry run (`e1de2fb`, windowless Chrome): by sight 16 of 29 right, 10 questions, 1 wrong click. With Chrome tools 17 of 23, 5 questions, 0 wrong.
+- Real clicks: one per monitor within half a pixel; later 10 of 10 requests right on local practice pages in a test Chrome (`927fa39`).
+- 56 click requests in dry run (`ccc35ab`): 3 wrong clicks by sight, 1 with Chrome's debugging tools, plus 8 and 5 needless questions.
+- Harder click requests in dry run (`402ab77`, windowless Chrome): by sight 16 of 29 right, 10 questions, 1 wrong click. With Chrome tools 17 of 23, 5 questions, 0 wrong.
 - Speech to text about 0.12 s with `base.en`. Exact commands 0.2 to 0.3 s. Clicks by name about 1.2 s, of which about 1 s is reading the screen. Icon detection about 0.06 s. Anything that needs Qwen 2 to 13 s.
 
-- PR 7 (`6c7dea2`, dry run, windowless): by sight 15 of 29 right, 2 wrong clicks; with Chrome tools 18 of 23, 1 wrong. In 12 synthetic sentences, steps started 0.4 to 1.5 s before the sentence ended, and none where it shouldn't.
+- PR 7 (`94b8a43`, dry run, windowless): by sight 15 of 29 right, 2 wrong clicks; with Chrome tools 18 of 23, 1 wrong. In 12 synthetic sentences, steps started 0.4 to 1.5 s before the sentence ended, and none where it shouldn't.
 
 - Acting on Qwen's first tool call before its reply is complete would save 0.00 s (`scripts/measure_first_step.py`, 16 requests): the calls arrive only when the reply ends. Not built. Measure again if the model server changes.
 
@@ -144,7 +144,7 @@ Logs: `~/.cache/waypilot/agent_history.log` (times and results only), `trace.log
 - `format_memory_context()` can repeat saved facts in chat history. A preference that mentions an app can divert a simple launch to the model. Prefer explicit aliases and bounded, relevant context.
 
 - One extra click of unknown origin stopped a real test run. Waypilot's log does not show it as its own. Find the source before wider real use.
-- The amber question ring was seen on a star icon but not on a bell. `2665860` centres that mark on the icon and `a8c27c8` leads the eye to it; neither is checked on the machine.
+- The amber question ring was seen on a star icon but not on a bell. `354e41e` centres that mark on the icon and `10ee33a` leads the eye to it; neither is checked on the machine.
 - Icons without a name: "the bell" was once marked on the shopping cart beside it.
 - By sight, "os.path" and "module index" on a documentation page are not clicked correctly.
 - Loom sometimes crashes with a GPU page fault and restarts. It looks like ROCm/hrx-system issue 4117. Turning off `--pool_backing=elastic` in Lemonade's options was offered; the owner has not decided. Waypilot waits up to 15 s and asks again.
